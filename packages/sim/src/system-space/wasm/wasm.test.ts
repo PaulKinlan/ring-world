@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { deltaPosS, emptyInputState, fromAbsS, type RingPos } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { system as clockSystem } from '../../clock/system.ts';
 import { stepWorld } from '../../core/sim.ts';
 import { createWorld, setRing } from '../../core/world.ts';
@@ -28,9 +28,13 @@ import {
   SYSTEM_SPACE_RETURN_DURATION_S,
 } from '../types.ts';
 import {
+  disposeSystemSpaceWasmInstance,
   ensureRingStarFrameInWasm,
   getSystemSpaceWasmKernel,
+  getSystemSpaceWasmMemoryBytes,
   isSystemSpaceWasmActive,
+  resetSystemSpaceWasmCacheForTest,
+  SYSTEM_SPACE_WASM_IDLE_MS,
   setSystemSpaceWasmDisabledForTest,
 } from './index.ts';
 
@@ -247,5 +251,66 @@ describe('sim/system-space WAT/WASM kernel (#1556)', () => {
     );
     // Real WASM orbital tick budget: < 1.5 us/tick (full system budget 150 us); 10x CI cap 15.0 us (AGENTS.md Rule 9)
     expect(usW).toBeLessThan(15.0);
+  });
+
+  it('uses fixed-width v128 SIMD with zero Relaxed SIMD and releases 64 KiB via 1,000 ms .unref() idle disposal (#6808)', () => {
+    const wasmDir = dirname(fileURLToPath(import.meta.url));
+    const watCode = readFileSync(join(wasmDir, 'space-kernel.wat'), 'utf8')
+      .split('\n')
+      .map((line) => line.replace(/;;.*$/, ''))
+      .join('\n');
+    const simdOps = watCode.match(/\b(?:v128|f64x2|f32x4|i32x4)\.[a-z0-9_]+\b/g) ?? [];
+    expect(simdOps.length).toBeGreaterThan(0);
+    expect(watCode).not.toMatch(/\brelaxed\b/i);
+
+    const wasmBytes = new Uint8Array(readFileSync(join(wasmDir, 'space-kernel.wasm')));
+    expect(wasmBytes.includes(0xfd)).toBe(true);
+
+    const indexSrc = readFileSync(join(wasmDir, 'index.ts'), 'utf8');
+    expect(indexSrc).not.toContain('Date.now');
+    expect(indexSrc).toContain('disposeSystemSpaceWasmInstance');
+
+    const { spec } = ringSpecFromName('space-idle-disposal', { ringClass: 'orbital' });
+    const ports = rimPortsForRing(spec);
+
+    vi.useFakeTimers();
+    const clearSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    try {
+      resetSystemSpaceWasmCacheForTest();
+      const k1 = getSystemSpaceWasmKernel();
+      expect(k1).not.toBeNull();
+      if (!k1) return;
+      ensureRingStarFrameInWasm(k1, spec, 42, ports);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(getSystemSpaceWasmMemoryBytes()).toBe(65_536);
+
+      vi.advanceTimersByTime(SYSTEM_SPACE_WASM_IDLE_MS - 1);
+      expect(getSystemSpaceWasmMemoryBytes()).toBe(65_536);
+
+      vi.advanceTimersByTime(1);
+      expect(getSystemSpaceWasmMemoryBytes()).toBe(0);
+
+      // Re-instantiation after idle disposal reuses cached WebAssembly.Module and re-uploads spec/ports cleanly.
+      const k2 = getSystemSpaceWasmKernel();
+      expect(k2).not.toBeNull();
+      if (!k2) return;
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      ensureRingStarFrameInWasm(k2, spec, 42, ports);
+      expect(k2.memF64[0]).toBe(spec.radiusM);
+      expect(k2.memF64[14]).toBe(ports.length);
+      expect(getSystemSpaceWasmMemoryBytes()).toBe(65_536);
+
+      // Manual disposal clears its pending idle timer.
+      const clearsBefore = clearSpy.mock.calls.length;
+      disposeSystemSpaceWasmInstance();
+      expect(clearSpy.mock.calls.length).toBeGreaterThan(clearsBefore);
+      expect(getSystemSpaceWasmMemoryBytes()).toBe(0);
+    } finally {
+      modSpy.mockRestore();
+      clearSpy.mockRestore();
+      resetSystemSpaceWasmCacheForTest();
+      vi.useRealTimers();
+    }
   });
 });

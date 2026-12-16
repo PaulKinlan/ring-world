@@ -171,14 +171,23 @@ body:has(.aw-ui.aw-clean) .aw-rim-scanner {
     color: CanvasText;
     border-color: CanvasText;
   }
-  .aw-rs-btn,
+  .aw-rs-btn {
+    border-color: ButtonText;
+    color: ButtonText;
+    background: ButtonFace;
+  }
   .aw-rs-crest,
   .aw-rs-svg {
     border-color: ButtonText;
     color: CanvasText;
     background: Canvas;
   }
-  .aw-rs-btn[aria-pressed='true'],
+  .aw-rs-btn[aria-pressed='true'] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
   .aw-rs-btn:focus-visible {
     outline: 2px solid Highlight;
   }

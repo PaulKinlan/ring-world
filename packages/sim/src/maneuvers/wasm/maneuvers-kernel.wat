@@ -30,6 +30,7 @@
   (global $C025 f64 (f64.const 0.25))
   (global $C035 f64 (f64.const 0.35))
   (global $C085 f64 (f64.const 0.85))
+  (global $Z2 v128 (v128.const f64x2 0.0 0.0))
 
   (func $cz (param $x f64) (result f64)
     (select (global.get $Z) (local.get $x) (f64.eq (local.get $x) (global.get $Z)))
@@ -157,33 +158,24 @@
     (select (f64.sub (global.get $HALF_PI) (local.get $ang)) (local.get $ang) (local.get $swap))
   )
 
-  ;; Decay $n contiguous timers starting at $addr by $dt in place.
-  (func $dec_n (param $addr i32) (param $n i32) (param $dt f64)
-    (block $d
-      (loop $l
-        (br_if $d (i32.le_s (local.get $n) (i32.const 0)))
-        (f64.store (local.get $addr) (call $cz (f64.max (global.get $Z) (f64.sub (f64.load (local.get $addr)) (local.get $dt)))))
-        (local.set $addr (i32.add (local.get $addr) (i32.const 8)))
-        (local.set $n (i32.sub (local.get $n) (i32.const 1)))
-        (br $l)
+  ;; Decay 2 contiguous f64 timers at $addr by $dt2 in SIMD lane-parallel order.
+  (func $dec2 (param $addr i32) (param $dt2 v128)
+    (v128.store align=8 (local.get $addr)
+      (f64x2.add (global.get $Z2)
+        (f64x2.max (global.get $Z2)
+          (f64x2.sub (v128.load align=8 (local.get $addr)) (local.get $dt2))
+        )
       )
     )
   )
 
   ;; Reset neutral aerobatic outputs on slot $base (offsets 184..232, gLoad=1 at 216).
   (func $reset_ab (param $base i32)
-    (local $a i32) (local $end i32)
-    (local.set $a (i32.add (local.get $base) (i32.const 184)))
-    (local.set $end (i32.add (local.get $base) (i32.const 240)))
-    (block $d
-      (loop $l
-        (br_if $d (i32.ge_s (local.get $a) (local.get $end)))
-        (f64.store (local.get $a) (global.get $Z))
-        (local.set $a (i32.add (local.get $a) (i32.const 8)))
-        (br $l)
-      )
-    )
+    (v128.store offset=184 align=8 (local.get $base) (global.get $Z2))
+    (v128.store offset=200 align=8 (local.get $base) (global.get $Z2))
+    (v128.store offset=216 align=8 (local.get $base) (global.get $Z2))
     (f64.store offset=216 (local.get $base) (global.get $ONE))
+    (f64.store offset=232 (local.get $base) (global.get $Z))
   )
 
   ;; Surge envelope peak * sin(clamp01(rem / tot) * pi/2).
@@ -196,14 +188,11 @@
 
   ;; Award combo event directly on slot $base; kind: 1=canyon-skim, 2=slingshot, 3=barrel-evade, 4=split-s.
   (func $award_combo (param $base i32) (param $prof i32) (param $kind i32)
-    (local $chain f64) (local $mult f64) (local $pts f64) (local $score f64) (local $cScore f64)
+    (local $chain f64) (local $mult f64) (local $pts f64) (local $sc v128)
     (local.set $chain (f64.add (f64.load offset=296 (local.get $base)) (global.get $ONE)))
     (local.set $mult (f64.min (f64.const 8.0) (f64.max (global.get $ONE) (local.get $chain))))
-    (f64.store offset=296 (local.get $base) (local.get $chain))
-    (f64.store offset=288 (local.get $base) (local.get $mult))
-    (local.set $pts (f64.load offset=296 (local.get $prof)))
-    (f64.store offset=304 (local.get $base) (local.get $pts))
-    (f64.store offset=312 (local.get $base) (local.get $pts))
+    (v128.store offset=288 (local.get $base) (f64x2.replace_lane 1 (f64x2.splat (local.get $mult)) (local.get $chain)))
+    (v128.store offset=304 (local.get $base) (f64x2.splat (f64.load offset=296 (local.get $prof))))
 
     (local.set $pts
       (select (f64.const 200.0)
@@ -213,12 +202,9 @@
         (i32.eq (local.get $kind) (i32.const 2)))
     )
     (local.set $pts (f64.floor (f64.add (f64.mul (local.get $pts) (local.get $mult)) (global.get $HALF))))
-    (local.set $score (f64.add (f64.load offset=320 (local.get $base)) (local.get $pts)))
-    (local.set $cScore (f64.add (f64.load offset=328 (local.get $base)) (local.get $pts)))
-    (f64.store offset=320 (local.get $base) (local.get $score))
-    (f64.store offset=328 (local.get $base) (local.get $cScore))
-    (f64.store offset=336 (local.get $base) (f64.max (local.get $score) (f64.load offset=336 (local.get $base))))
-    (f64.store offset=344 (local.get $base) (f64.max (local.get $cScore) (f64.load offset=344 (local.get $base))))
+    (local.set $sc (f64x2.add (v128.load offset=320 (local.get $base)) (f64x2.splat (local.get $pts))))
+    (v128.store offset=320 (local.get $base) (local.get $sc))
+    (v128.store offset=336 (local.get $base) (f64x2.max (local.get $sc) (v128.load offset=336 (local.get $base))))
     (f64.store offset=352 (local.get $base) (f64.max (local.get $mult) (f64.load offset=352 (local.get $base))))
     (f64.store offset=376 (local.get $base) (f64.convert_i32_s (local.get $kind)))
     (if (i32.ge_s (local.get $kind) (i32.const 2))
@@ -238,6 +224,7 @@
     (local $comboEvent i32) (local $eventFlags i32) (local $splitSExit f64) (local $doneSplitS i32)
     (local $t1 f64) (local $t2 f64) (local $u f64) (local $sinEnv f64) (local $localC f64) (local $mach f64)
     (local $odTier i32) (local $coneAng f64) (local $condAlpha f64) (local $highDrive i32) (local $recThresh f64)
+    (local $dt2 v128)
 
     (if (i32.or (i32.lt_s (local.get $base) (i32.const 640)) (i32.gt_s (i32.add (local.get $base) (i32.const 512)) (i32.const 65536)))
       (then (return))
@@ -272,12 +259,14 @@
 
     (if (f64.gt (local.get $dt) (global.get $Z))
       (then
+        (local.set $dt2 (f64x2.splat (local.get $dt)))
         ;; 1. Decay timers, cooldowns, shockwave pulse & combo expiry
         (if (i32.eqz (i32.and (local.get $inFlags) (i32.const 4)))
           (then
             (f64.store offset=64 (local.get $base) (f64.add (f64.load offset=64 (local.get $base)) (local.get $dt)))
-            (call $dec_n (i32.add (local.get $base) (i32.const 120)) (i32.const 2) (local.get $dt))
-            (call $dec_n (i32.add (local.get $base) (i32.const 264)) (i32.const 3) (local.get $dt))
+            (call $dec2 (i32.add (local.get $base) (i32.const 120)) (local.get $dt2))
+            (call $dec2 (i32.add (local.get $base) (i32.const 264)) (local.get $dt2))
+            (f64.store offset=280 (local.get $base) (call $cz (f64.max (global.get $Z) (f64.sub (f64.load offset=280 (local.get $base)) (local.get $dt)))))
             (if (f64.gt (local.get $shock) (global.get $Z))
               (then
                 (local.set $t1 (f64.mul (local.get $shock) (call $exp_neg (f64.mul (f64.const -3.2) (local.get $dt)))))
@@ -286,11 +275,12 @@
             )
             (if (f64.gt (f64.load offset=304 (local.get $base)) (global.get $Z))
               (then
-                (call $dec_n (i32.add (local.get $base) (i32.const 304)) (i32.const 1) (local.get $dt))
-                (if (f64.eq (f64.load offset=304 (local.get $base)) (global.get $Z))
+                (local.set $t1 (call $cz (f64.max (global.get $Z) (f64.sub (f64.load offset=304 (local.get $base)) (local.get $dt)))))
+                (f64.store offset=304 (local.get $base) (local.get $t1))
+                (if (f64.eq (local.get $t1) (global.get $Z))
                   (then
-                    (f64.store offset=296 (local.get $base) (global.get $Z))
                     (f64.store offset=288 (local.get $base) (global.get $ONE))
+                    (f64.store offset=296 (local.get $base) (global.get $Z))
                     (f64.store offset=328 (local.get $base) (global.get $Z))
                   )
                 )
@@ -305,8 +295,20 @@
           (i32.and (i32.ne (i32.and (local.get $inFlags) (i32.const 1)) (i32.const 0))
             (i32.and (i32.eqz (local.get $overheated)) (i32.and (i32.eqz (local.get $depleted)) (f64.gt (local.get $energy) (global.get $Z)))))
         )
-        (local.set $t1 (call $clamp01 (f64.div (local.get $rho) (global.get $C025))))
-        (local.set $t2 (call $clamp01 (f64.div (local.get $altM) (f64.const 11000.0))))
+        (local.set $dt2
+          (f64x2.add (global.get $Z2)
+            (f64x2.min (f64x2.splat (global.get $ONE))
+              (f64x2.max (global.get $Z2)
+                (f64x2.div
+                  (f64x2.replace_lane 1 (f64x2.splat (local.get $rho)) (local.get $altM))
+                  (f64x2.replace_lane 1 (f64x2.splat (global.get $C025)) (f64.const 11000.0))
+                )
+              )
+            )
+          )
+        )
+        (local.set $t1 (f64x2.extract_lane 0 (local.get $dt2)))
+        (local.set $t2 (f64x2.extract_lane 1 (local.get $dt2)))
         (if (local.get $boostEff)
           (then
             (local.set $energy
@@ -352,7 +354,7 @@
           (then
             (local.set $pulseRem (call $cz (f64.max (global.get $Z) (f64.sub (local.get $pulseRem) (local.get $dt)))))
             (if (f64.eq (local.get $pulseRem) (global.get $Z))
-              (then (f64.store offset=104 (local.get $base) (global.get $Z)) (f64.store offset=112 (local.get $base) (global.get $Z)))
+              (then (v128.store offset=104 align=8 (local.get $base) (global.get $Z2)))
             )
           )
         )
@@ -393,10 +395,9 @@
             (local.set $slingAct (f64.max (global.get $Z) (f64.sub (local.get $slingAct) (local.get $dt))))
             (if (f64.eq (local.get $slingAct) (global.get $Z))
               (then
-                (f64.store offset=256 (local.get $base) (global.get $Z))
-                (f64.store offset=248 (local.get $base) (global.get $Z))
+                (v128.store offset=248 align=8 (local.get $base) (global.get $Z2))
                 (if (i32.eq (local.get $abKind) (i32.const 3))
-                  (then (local.set $abKind (i32.const 0)) (f64.store offset=168 (local.get $base) (global.get $Z)) (f64.store offset=176 (local.get $base) (global.get $Z)))
+                  (then (local.set $abKind (i32.const 0)) (v128.store offset=168 align=8 (local.get $base) (global.get $Z2)))
                 )
               )
             )
@@ -427,8 +428,7 @@
                   )
                 )
                 (local.set $abKind (select (i32.const 3) (i32.const 0) (f64.gt (local.get $slingAct) (global.get $Z))))
-                (f64.store offset=160 (local.get $base) (global.get $Z))
-                (f64.store offset=168 (local.get $base) (global.get $Z))
+                (v128.store offset=160 (local.get $base) (global.get $Z2))
                 (f64.store offset=176 (local.get $base) (select (f64.load offset=248 (local.get $base)) (global.get $Z) (f64.gt (local.get $slingAct) (global.get $Z))))
               )
               (else
@@ -481,7 +481,7 @@
             )
             (f64.store offset=368 (local.get $base) (local.get $t2))
           )
-          (else (f64.store offset=360 (local.get $base) (global.get $Z)) (f64.store offset=368 (local.get $base) (global.get $Z)))
+          (else (v128.store offset=360 align=8 (local.get $base) (global.get $Z2)))
         )
       )
     )
@@ -590,12 +590,19 @@
 
     (if (i32.ne (i32.and (local.get $inFlags) (i32.const 2)) (i32.const 0))
       (then
-        (f64.store offset=440 (local.get $base) (call $clamp (f64.mul (f64.load offset=184 (local.get $base)) (global.get $C002)) (f64.const -0.35) (global.get $C035)))
-        (f64.store offset=448 (local.get $base) (call $clamp (f64.mul (f64.load offset=192 (local.get $base)) (global.get $C002)) (f64.const -0.055) (f64.const 0.055)))
+        (local.set $dt2 (f64x2.replace_lane 1 (f64x2.splat (global.get $C035)) (f64.const 0.055)))
+        (v128.store offset=440 align=8 (local.get $base)
+          (f64x2.add (global.get $Z2)
+            (f64x2.min (local.get $dt2)
+              (f64x2.max (f64x2.neg (local.get $dt2))
+                (f64x2.mul (v128.load offset=184 align=8 (local.get $base)) (f64x2.splat (global.get $C002)))
+              )
+            )
+          )
+        )
       )
       (else
-        (f64.store offset=440 (local.get $base) (f64.load offset=184 (local.get $base)))
-        (f64.store offset=448 (local.get $base) (f64.load offset=192 (local.get $base)))
+        (v128.store offset=440 align=8 (local.get $base) (v128.load offset=184 align=8 (local.get $base)))
       )
     )
     (f64.store offset=456 (local.get $base) (select (global.get $ONE) (f64.load offset=208 (local.get $base)) (local.get $doneSplitS)))

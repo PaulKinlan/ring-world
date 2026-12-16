@@ -33,11 +33,9 @@
 (module
   (memory (export "memory") 1 1)
 
-  ;; Register-resident RK4 step outputs (zero linear-memory traffic in inner loop).
-  (global $g_ds (mut f64) (f64.const 0.0))
-  (global $g_dh (mut f64) (f64.const 0.0))
-  (global $g_dvs (mut f64) (f64.const 0.0))
-  (global $g_dvh (mut f64) (f64.const 0.0))
+  ;; Register-resident v128 RK4 step outputs: $g_dsh = [ds, dh], $g_dvsh = [dvs, dvh].
+  (global $g_dsh (mut v128) (v128.const f64x2 0.0 0.0))
+  (global $g_dvsh (mut v128) (v128.const f64x2 0.0 0.0))
 
   ;; NaN-safe clamp: maps NaN -> lo, otherwise clamps v to [lo, hi].
   (func $clamp (param $v f64) (param $lo f64) (param $hi f64) (result f64)
@@ -135,7 +133,8 @@
     )
   )
 
-  ;; Advances (h, vs, vh) by one exact 4th-order Runge-Kutta step in the rotating cylinder frame.
+  ;; Advances (h, vs, vh) by one exact 4th-order Runge-Kutta step in the rotating cylinder frame
+  ;; using paired f64x2 SIMD state integration and derivative accumulation.
   (func $rk4_step
     (param $r f64)
     (param $omega f64)
@@ -144,116 +143,95 @@
     (param $vh f64)
     (param $dt f64)
     (local $twoOmega f64)
-    (local $halfDt f64)
-    (local $sixth f64)
-    (local $r1 f64) (local $vt1 f64)
-    (local $k1s f64) (local $k1h f64) (local $k1vs f64) (local $k1vh f64)
-    (local $h2 f64) (local $vs2 f64) (local $vh2 f64) (local $r2 f64) (local $vt2 f64)
-    (local $k2s f64) (local $k2h f64) (local $k2vs f64) (local $k2vh f64)
-    (local $h3 f64) (local $vs3 f64) (local $vh3 f64) (local $r3 f64) (local $vt3 f64)
-    (local $k3s f64) (local $k3h f64) (local $k3vs f64) (local $k3vh f64)
-    (local $h4 f64) (local $vs4 f64) (local $vh4 f64) (local $r4 f64) (local $vt4 f64)
-    (local $k4s f64) (local $k4h f64) (local $k4vs f64) (local $k4vh f64)
+    (local $halfDt2 v128)
+    (local $dt2 v128)
+    (local $two2 v128)
+    (local $sixth2 v128)
+    (local $v0 v128)
+    (local $r1 f64) (local $vt1 f64) (local $k1A v128) (local $k1B v128)
+    (local $v2 v128) (local $h2 f64) (local $vs2 f64) (local $vh2 f64) (local $r2 f64) (local $vt2 f64) (local $k2A v128) (local $k2B v128)
+    (local $v3 v128) (local $h3 f64) (local $vs3 f64) (local $vh3 f64) (local $r3 f64) (local $vt3 f64) (local $k3A v128) (local $k3B v128)
+    (local $v4 v128) (local $h4 f64) (local $vs4 f64) (local $vh4 f64) (local $r4 f64) (local $vt4 f64) (local $k4A v128) (local $k4B v128)
 
     (local.set $twoOmega (f64.mul (f64.const 2.0) (local.get $omega)))
-    (local.set $halfDt (f64.mul (f64.const 0.5) (local.get $dt)))
+    (local.set $halfDt2 (f64x2.splat (f64.mul (f64.const 0.5) (local.get $dt))))
+    (local.set $dt2 (f64x2.splat (local.get $dt)))
+    (local.set $two2 (f64x2.splat (f64.const 2.0)))
+    (local.set $v0 (f64x2.replace_lane 1 (f64x2.splat (local.get $vs)) (local.get $vh)))
 
-    ;; Stage 1
+    ;; Stage 1: kA = [ds, dh], kB = [dvs, dvh]
     (local.set $r1 (call $r_eff (local.get $r) (local.get $h)))
     (local.set $vt1 (f64.add (f64.mul (local.get $omega) (local.get $r1)) (local.get $vs)))
-    (local.set $k1s (f64.mul (local.get $vs) (f64.div (local.get $r) (local.get $r1))))
-    (local.set $k1h (local.get $vh))
-    (local.set $k1vs
-      (f64.add
-        (f64.mul (local.get $twoOmega) (local.get $vh))
-        (f64.div (f64.mul (local.get $vs) (local.get $vh)) (local.get $r1))
+    (local.set $k1A (f64x2.replace_lane 1 (f64x2.splat (f64.mul (local.get $vs) (f64.div (local.get $r) (local.get $r1)))) (local.get $vh)))
+    (local.set $k1B
+      (f64x2.replace_lane 1
+        (f64x2.splat (f64.add (f64.mul (local.get $twoOmega) (local.get $vh)) (f64.div (f64.mul (local.get $vs) (local.get $vh)) (local.get $r1))))
+        (f64.neg (f64.div (f64.mul (local.get $vt1) (local.get $vt1)) (local.get $r1)))
       )
     )
-    (local.set $k1vh (f64.neg (f64.div (f64.mul (local.get $vt1) (local.get $vt1)) (local.get $r1))))
 
     ;; Stage 2
-    (local.set $h2 (f64.add (local.get $h) (f64.mul (local.get $halfDt) (local.get $k1h))))
-    (local.set $vs2 (f64.add (local.get $vs) (f64.mul (local.get $halfDt) (local.get $k1vs))))
-    (local.set $vh2 (f64.add (local.get $vh) (f64.mul (local.get $halfDt) (local.get $k1vh))))
+    (local.set $h2 (f64.add (local.get $h) (f64.mul (f64x2.extract_lane 0 (local.get $halfDt2)) (f64x2.extract_lane 1 (local.get $k1A)))))
+    (local.set $v2 (f64x2.add (local.get $v0) (f64x2.mul (local.get $halfDt2) (local.get $k1B))))
+    (local.set $vs2 (f64x2.extract_lane 0 (local.get $v2)))
+    (local.set $vh2 (f64x2.extract_lane 1 (local.get $v2)))
     (local.set $r2 (call $r_eff (local.get $r) (local.get $h2)))
     (local.set $vt2 (f64.add (f64.mul (local.get $omega) (local.get $r2)) (local.get $vs2)))
-    (local.set $k2s (f64.mul (local.get $vs2) (f64.div (local.get $r) (local.get $r2))))
-    (local.set $k2h (local.get $vh2))
-    (local.set $k2vs
-      (f64.add
-        (f64.mul (local.get $twoOmega) (local.get $vh2))
-        (f64.div (f64.mul (local.get $vs2) (local.get $vh2)) (local.get $r2))
+    (local.set $k2A (f64x2.replace_lane 1 (f64x2.splat (f64.mul (local.get $vs2) (f64.div (local.get $r) (local.get $r2)))) (local.get $vh2)))
+    (local.set $k2B
+      (f64x2.replace_lane 1
+        (f64x2.splat (f64.add (f64.mul (local.get $twoOmega) (local.get $vh2)) (f64.div (f64.mul (local.get $vs2) (local.get $vh2)) (local.get $r2))))
+        (f64.neg (f64.div (f64.mul (local.get $vt2) (local.get $vt2)) (local.get $r2)))
       )
     )
-    (local.set $k2vh (f64.neg (f64.div (f64.mul (local.get $vt2) (local.get $vt2)) (local.get $r2))))
 
     ;; Stage 3
-    (local.set $h3 (f64.add (local.get $h) (f64.mul (local.get $halfDt) (local.get $k2h))))
-    (local.set $vs3 (f64.add (local.get $vs) (f64.mul (local.get $halfDt) (local.get $k2vs))))
-    (local.set $vh3 (f64.add (local.get $vh) (f64.mul (local.get $halfDt) (local.get $k2vh))))
+    (local.set $h3 (f64.add (local.get $h) (f64.mul (f64x2.extract_lane 0 (local.get $halfDt2)) (f64x2.extract_lane 1 (local.get $k2A)))))
+    (local.set $v3 (f64x2.add (local.get $v0) (f64x2.mul (local.get $halfDt2) (local.get $k2B))))
+    (local.set $vs3 (f64x2.extract_lane 0 (local.get $v3)))
+    (local.set $vh3 (f64x2.extract_lane 1 (local.get $v3)))
     (local.set $r3 (call $r_eff (local.get $r) (local.get $h3)))
     (local.set $vt3 (f64.add (f64.mul (local.get $omega) (local.get $r3)) (local.get $vs3)))
-    (local.set $k3s (f64.mul (local.get $vs3) (f64.div (local.get $r) (local.get $r3))))
-    (local.set $k3h (local.get $vh3))
-    (local.set $k3vs
-      (f64.add
-        (f64.mul (local.get $twoOmega) (local.get $vh3))
-        (f64.div (f64.mul (local.get $vs3) (local.get $vh3)) (local.get $r3))
+    (local.set $k3A (f64x2.replace_lane 1 (f64x2.splat (f64.mul (local.get $vs3) (f64.div (local.get $r) (local.get $r3)))) (local.get $vh3)))
+    (local.set $k3B
+      (f64x2.replace_lane 1
+        (f64x2.splat (f64.add (f64.mul (local.get $twoOmega) (local.get $vh3)) (f64.div (f64.mul (local.get $vs3) (local.get $vh3)) (local.get $r3))))
+        (f64.neg (f64.div (f64.mul (local.get $vt3) (local.get $vt3)) (local.get $r3)))
       )
     )
-    (local.set $k3vh (f64.neg (f64.div (f64.mul (local.get $vt3) (local.get $vt3)) (local.get $r3))))
 
     ;; Stage 4
-    (local.set $h4 (f64.add (local.get $h) (f64.mul (local.get $dt) (local.get $k3h))))
-    (local.set $vs4 (f64.add (local.get $vs) (f64.mul (local.get $dt) (local.get $k3vs))))
-    (local.set $vh4 (f64.add (local.get $vh) (f64.mul (local.get $dt) (local.get $k3vh))))
+    (local.set $h4 (f64.add (local.get $h) (f64.mul (local.get $dt) (f64x2.extract_lane 1 (local.get $k3A)))))
+    (local.set $v4 (f64x2.add (local.get $v0) (f64x2.mul (local.get $dt2) (local.get $k3B))))
+    (local.set $vs4 (f64x2.extract_lane 0 (local.get $v4)))
+    (local.set $vh4 (f64x2.extract_lane 1 (local.get $v4)))
     (local.set $r4 (call $r_eff (local.get $r) (local.get $h4)))
     (local.set $vt4 (f64.add (f64.mul (local.get $omega) (local.get $r4)) (local.get $vs4)))
-    (local.set $k4s (f64.mul (local.get $vs4) (f64.div (local.get $r) (local.get $r4))))
-    (local.set $k4h (local.get $vh4))
-    (local.set $k4vs
-      (f64.add
-        (f64.mul (local.get $twoOmega) (local.get $vh4))
-        (f64.div (f64.mul (local.get $vs4) (local.get $vh4)) (local.get $r4))
+    (local.set $k4A (f64x2.replace_lane 1 (f64x2.splat (f64.mul (local.get $vs4) (f64.div (local.get $r) (local.get $r4)))) (local.get $vh4)))
+    (local.set $k4B
+      (f64x2.replace_lane 1
+        (f64x2.splat (f64.add (f64.mul (local.get $twoOmega) (local.get $vh4)) (f64.div (f64.mul (local.get $vs4) (local.get $vh4)) (local.get $r4))))
+        (f64.neg (f64.div (f64.mul (local.get $vt4) (local.get $vt4)) (local.get $r4)))
       )
     )
-    (local.set $k4vh (f64.neg (f64.div (f64.mul (local.get $vt4) (local.get $vt4)) (local.get $r4))))
 
-    ;; Combine with exact dt / 6.0 weight.
-    (local.set $sixth (f64.div (local.get $dt) (f64.const 6.0)))
-    (global.set $g_ds
-      (f64.mul
-        (local.get $sixth)
-        (f64.add
-          (f64.add (local.get $k1s) (f64.mul (f64.const 2.0) (local.get $k2s)))
-          (f64.add (f64.mul (f64.const 2.0) (local.get $k3s)) (local.get $k4s))
+    ;; Combine with exact dt / 6.0 weight in f64x2.
+    (local.set $sixth2 (f64x2.splat (f64.div (local.get $dt) (f64.const 6.0))))
+    (global.set $g_dsh
+      (f64x2.mul
+        (local.get $sixth2)
+        (f64x2.add
+          (f64x2.add (local.get $k1A) (f64x2.mul (local.get $two2) (local.get $k2A)))
+          (f64x2.add (f64x2.mul (local.get $two2) (local.get $k3A)) (local.get $k4A))
         )
       )
     )
-    (global.set $g_dh
-      (f64.mul
-        (local.get $sixth)
-        (f64.add
-          (f64.add (local.get $k1h) (f64.mul (f64.const 2.0) (local.get $k2h)))
-          (f64.add (f64.mul (f64.const 2.0) (local.get $k3h)) (local.get $k4h))
-        )
-      )
-    )
-    (global.set $g_dvs
-      (f64.mul
-        (local.get $sixth)
-        (f64.add
-          (f64.add (local.get $k1vs) (f64.mul (f64.const 2.0) (local.get $k2vs)))
-          (f64.add (f64.mul (f64.const 2.0) (local.get $k3vs)) (local.get $k4vs))
-        )
-      )
-    )
-    (global.set $g_dvh
-      (f64.mul
-        (local.get $sixth)
-        (f64.add
-          (f64.add (local.get $k1vh) (f64.mul (f64.const 2.0) (local.get $k2vh)))
-          (f64.add (f64.mul (f64.const 2.0) (local.get $k3vh)) (local.get $k4vh))
+    (global.set $g_dvsh
+      (f64x2.mul
+        (local.get $sixth2)
+        (f64x2.add
+          (f64x2.add (local.get $k1B) (f64x2.mul (local.get $two2) (local.get $k2B)))
+          (f64x2.add (f64x2.mul (local.get $two2) (local.get $k3B)) (local.get $k4B))
         )
       )
     )
@@ -465,10 +443,10 @@
               (local.get $vh)
               (local.get $stepDt)
             )
-            (local.set $fullDs (global.get $g_ds))
-            (local.set $fullDh (global.get $g_dh))
-            (local.set $fullDvs (global.get $g_dvs))
-            (local.set $fullDvh (global.get $g_dvh))
+            (local.set $fullDs (f64x2.extract_lane 0 (global.get $g_dsh)))
+            (local.set $fullDh (f64x2.extract_lane 1 (global.get $g_dsh)))
+            (local.set $fullDvs (f64x2.extract_lane 0 (global.get $g_dvsh)))
+            (local.set $fullDvh (f64x2.extract_lane 1 (global.get $g_dvsh)))
 
             (local.set $nextH (f64.add (local.get $h) (local.get $fullDh)))
             (local.set $nextVs (f64.add (local.get $vs) (local.get $fullDvs)))
@@ -496,8 +474,8 @@
                   (local.get $vh)
                   (f64.mul (local.get $stepDt) (local.get $apexFrac))
                 )
-                (local.set $hApex (f64.add (local.get $h) (global.get $g_dh)))
-                (local.set $vsApex (f64.add (local.get $vs) (global.get $g_dvs)))
+                (local.set $hApex (f64.add (local.get $h) (f64x2.extract_lane 1 (global.get $g_dsh))))
+                (local.set $vsApex (f64.add (local.get $vs) (f64x2.extract_lane 0 (global.get $g_dvsh))))
                 (local.set $rApex (call $r_eff (local.get $radiusM) (local.get $hApex)))
                 (local.set $vtApex
                   (f64.add (f64.mul (local.get $omega) (local.get $rApex)) (local.get $vsApex))
@@ -547,8 +525,8 @@
                   (local.get $vh)
                   (f64.mul (local.get $stepDt) (local.get $frac))
                 )
-                (local.set $errH (f64.sub (f64.add (local.get $h) (global.get $g_dh)) (local.get $groundH)))
-                (local.set $slopeH (f64.add (local.get $vh) (global.get $g_dvh)))
+                (local.set $errH (f64.sub (f64.add (local.get $h) (f64x2.extract_lane 1 (global.get $g_dsh))) (local.get $groundH)))
+                (local.set $slopeH (f64.add (local.get $vh) (f64x2.extract_lane 1 (global.get $g_dvsh))))
                 (if (f64.gt (f64.abs (local.get $slopeH)) (f64.const 1e-6))
                   (then
                     (local.set $frac
@@ -573,11 +551,11 @@
                 )
                 (local.set $hitDt (f64.mul (local.get $stepDt) (local.get $frac)))
                 (local.set $t (f64.add (local.get $t) (local.get $hitDt)))
-                (local.set $dsTotal (f64.add (local.get $dsTotal) (global.get $g_ds)))
+                (local.set $dsTotal (f64.add (local.get $dsTotal) (f64x2.extract_lane 0 (global.get $g_dsh))))
                 (local.set $duTotal (f64.add (local.get $duTotal) (f64.mul (local.get $velUMps) (local.get $hitDt))))
                 (local.set $h (local.get $groundH))
-                (local.set $vs (f64.add (local.get $vs) (global.get $g_dvs)))
-                (local.set $vh (f64.add (local.get $vh) (global.get $g_dvh)))
+                (local.set $vs (f64.add (local.get $vs) (f64x2.extract_lane 0 (global.get $g_dvsh))))
+                (local.set $vh (f64.add (local.get $vh) (f64x2.extract_lane 1 (global.get $g_dvsh))))
                 (local.set $landed (i32.const 1))
                 (br $loop_exit)
               )

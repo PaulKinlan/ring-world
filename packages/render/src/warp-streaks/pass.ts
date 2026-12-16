@@ -1,5 +1,5 @@
 // Auto-discovered pulse-drive peripheral velocity speed-lines & relativistic star-streaks pass
-// (`?flags=warp-streaks`, order 358, Refs #736).
+// (`?flags=warp-streaks`, order 359, Refs #736).
 // Coalesces directly into `ctx.sharedColorPass` (both depthless and depth-attached hosts via
 // `createSharedColorPipelines`), enables conditional `shader-f16` with pure-`f32` fallback,
 // enforces strict central viewport exclusion (`r < 0.42 -> 0.0`), fast-skips with 0 draws when

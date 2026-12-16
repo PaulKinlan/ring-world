@@ -19,7 +19,7 @@ export type PhotoPostcardDecorator = (
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
-) => void;
+) => void | Promise<void>;
 
 export interface PhotoBeforeComposeDetail {
   readonly spec: RingSpec;

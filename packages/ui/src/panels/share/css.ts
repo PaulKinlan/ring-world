@@ -1,4 +1,6 @@
 // Full CSS stylesheet for `panels/share` including Saved Vistas drawer (#301, #5374, #5796).
+import { SHARE_BAR_CSS } from './trigger-style.ts';
+
 export const SHARE_STYLE_ID = 'aw-share-style';
 
 export const SHARE_CSS = `
@@ -14,17 +16,9 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share,
   padding: 0.65em 0.8em;
   border-radius: var(--aw-radius);
 }
-.aw-p-share .aw-share-bar {
-  display: inline-flex;
-  align-items: center;
-}
+${SHARE_BAR_CSS}
 .aw-p-share .aw-share-live[aria-pressed="true"] {
   color: #8bf7be;
-}
-@media (max-width: 560px) {
-  .aw-p-share .aw-share-compact-label {
-    display: none;
-  }
 }
 .aw-p-share .aw-share-sep {
   width: 1px;

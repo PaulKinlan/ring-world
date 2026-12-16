@@ -18,21 +18,39 @@ export function testCoordinator(env: Env) {
   return { room, namespace };
 }
 
-export async function repairMembers(env: Pick<Env, 'ENV' | 'IDENTITY_SECRET'>) {
+export async function repairMembers(
+  env: Pick<Env, 'ENV' | 'IDENTITY_SECRET'>,
+  includeWaterHouse = false,
+) {
   const catalog = resolveRingFaultCatalog('amber-hollow', '?class=small');
   if (!catalog) throw new Error('missing fixture ring');
   const roles: Record<string, string> = {};
   async function issue(role?: string) {
     const player = await resolveServerIdentity(new Request('https://arcward.app/'), env as Env);
     if (!player.ok || !player.setCookie || !catalog) throw new Error('missing fixture identity');
-    if (role) roles[await hashRepairIdentity(catalog.ringKey, player.playerId)] = role;
+    if (role) {
+      roles[await hashRepairIdentity(catalog.ringKey, player.playerId)] = role;
+      if (includeWaterHouse) {
+        const water = resolveRingFaultCatalog('sill-weir', '?class=small&terrainVersion=2');
+        if (!water) throw new Error('missing water house');
+        roles[await hashRepairIdentity(water.ringKey, player.playerId)] = role;
+      }
+    }
     return player.setCookie.split(';')[0] ?? '';
   }
-  const [owner, collaborator, spectator, visitor] = await Promise.all([
+  const [owner, collaborator, spectator, visitor, secondCollaborator] = await Promise.all([
     issue('owner'),
     issue('collaborator'),
     issue('spectator'),
     issue(),
+    issue('collaborator'),
   ]);
-  return { owner, collaborator, spectator, visitor, grants: JSON.stringify(roles) };
+  return {
+    owner,
+    collaborator,
+    spectator,
+    visitor,
+    secondCollaborator,
+    grants: JSON.stringify(roles),
+  };
 }

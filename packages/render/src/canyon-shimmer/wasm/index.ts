@@ -2,6 +2,7 @@
 // (`packages/render/src/canyon-shimmer/placement.ts`).
 // Uses pure-JS Int16Array B64_LUT decoding and fixed 2-page static linear memory
 // with transparent TypeScript fallback when WebAssembly compilation is unavailable.
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import { CANYON_SHIMMER_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const CANYON_SHIMMER_MAX_WASM_CELLS = 256;
@@ -94,8 +95,23 @@ export interface CanyonShimmerWasmKernel {
   offsetsLoaded: boolean;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedKernel: CanyonShimmerWasmKernel | null | undefined;
 let forceFallback = false;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedKernel = undefined;
+}, RENDER_WASM_TIER1B_IDLE_MS);
+
+/** Releases the 2-page canyon-shimmer WASM instance while keeping the compiled Module cached. */
+export function disposeCanyonShimmerWasmInstance(): void {
+  idleCtrl.dispose();
+}
+
+/** Returns live WASM linear memory bytes held by the cached canyon-shimmer instance (0 when idle-disposed). */
+export function getCanyonShimmerWasmMemoryBytesForTest(): number {
+  return cachedKernel ? cachedKernel.exports.mem.buffer.byteLength : 0;
+}
 
 function initKernel(): CanyonShimmerWasmKernel | null {
   try {
@@ -107,9 +123,10 @@ function initKernel(): CanyonShimmerWasmKernel | null {
     ) {
       return null;
     }
-    const bytes = getCanyonShimmerWasmBytes();
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(getCanyonShimmerWasmBytes());
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as Partial<CanyonShimmerWasmExports>;
     if (
       !exp.mem ||
@@ -161,6 +178,7 @@ export function getCanyonShimmerWasmKernel(): CanyonShimmerWasmKernel | null {
   if (cachedKernel === undefined) {
     cachedKernel = initKernel();
   }
+  if (cachedKernel !== null) idleCtrl.touch();
   return cachedKernel;
 }
 
@@ -171,6 +189,8 @@ export function setCanyonShimmerWasmFallbackForTest(disabled: boolean): void {
 
 /** Clears cached WASM instance state so runtime availability can be re-tested cleanly. */
 export function resetCanyonShimmerWasmCacheForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedKernel = undefined;
   cachedBytes = null;
 }

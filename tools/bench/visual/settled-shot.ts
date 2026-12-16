@@ -29,8 +29,8 @@ export async function resetVisualPage(page: Page): Promise<void> {
 /**
  * Shot readiness includes terrain uploads, not the cloud/shadow history built AFTER
  * those uploads. On a real GPU the low-res run can reach this point mid-transition
- * (#6373). Space samples by roughly one cloud history (16 frames at 60 Hz) and
- * require two quiet intervals for the plate, three for high day where a transition
+ * (#6373). Require two quiet cloud-history intervals (16 frames at 60 Hz) for
+ * the plate, three longer intervals for high day where a transition
  * can outlast the old three-shot window (#6680). Keep single-shot capture for `ref-into-the-ground`
  * whose low-res baseline reflects the fixed 1200 ms settle under ExposureStage (#6591).
  */
@@ -44,14 +44,16 @@ export async function captureSettledShot(
     return screenshot();
   }
 
-  const requiredFrames = sceneId === 'ref-high-day' ? 4 : 3;
+  const highDay = sceneId === 'ref-high-day';
+  const requiredFrames = highDay ? 4 : 3;
+  // High day can drift too slowly to trip the quiet checks over 900 ms (#6842).
+  // Span one slow exposure time constant (post/exposure.ts: adaptDownTauS)
+  // in every four-shot window, including any rebuilt after a late transition.
+  const intervalMs = highDay ? 3000 / (requiredFrames - 1) : 300;
   const quietFrames: RgbaImage[] = [];
-  const maxSamples = 10;
-  // High day can hold a quiet preliminary image for a whole window (#6730).
-  // Observe through the last sample that can start a fresh four-shot window
-  // within the existing budget. A late change still needs three quiet intervals.
-  const earliestFinish =
-    sceneId === 'ref-high-day' ? maxSamples - requiredFrames + 1 : requiredFrames;
+  const observationSamples = 10;
+  const firstCandidate = observationSamples - requiredFrames + 1;
+  let maxSamples = observationSamples;
   let lastChange = '';
   const isQuiet = (current: RgbaImage, earlier: RgbaImage) => {
     // Catch both local changes and broad shifts below the per-channel threshold.
@@ -60,7 +62,7 @@ export async function captureSettledShot(
     return diff.passed && diff.meanAbsDiff <= 2;
   };
   for (let sample = 1; sample <= maxSamples; sample++) {
-    await pause(300);
+    await pause(intervalMs);
     const bytes = await screenshot();
     const current = decodePng(bytes);
     // Small steps can add up (#6441). Keep the longest consecutive suffix
@@ -69,7 +71,12 @@ export async function captureSettledShot(
     if (lastNoisy >= 0) quietFrames.splice(0, lastNoisy + 1);
     quietFrames.push(current);
     if (quietFrames.length === requiredFrames) {
-      if (sample >= earliestFinish) return bytes;
+      // A preliminary plateau can outlast seven samples (#6730, #6774).
+      // Confirm high day through the full observation period. Only if we saw
+      // a quiet window can a late transition get time to rebuild it; never
+      // extend again or give a continuously noisy scene extra attempts.
+      if (!highDay || sample >= observationSamples) return bytes;
+      if (sample >= firstCandidate) maxSamples = observationSamples + requiredFrames - 1;
       quietFrames.shift();
     }
   }

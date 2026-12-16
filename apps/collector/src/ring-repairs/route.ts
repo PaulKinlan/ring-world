@@ -14,7 +14,7 @@ import {
 } from '../lib/rate-limit.ts';
 import type { StreamArgs, WorkArgs } from './notices.ts';
 import { parseRingRepairsPath } from './path.ts';
-import { resolveRingFaultCatalog } from './ring.ts';
+import { requestCatalog } from './ring.ts';
 import { hashRepairIdentity, type RecordRepairWorkResult, readRingRepairs } from './store.ts';
 import {
   MAX_WORK_PER_IDENTITY_PER_HOUR,
@@ -71,7 +71,7 @@ async function handleRepairsGet(
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return methodNotAllowed('GET, HEAD');
   }
-  const catalog = resolveRingFaultCatalog(rawRing, parsedUrl.search);
+  const catalog = requestCatalog(rawRing, parsedUrl, request);
   if (!catalog) {
     return noStoreJson({ ok: false, code: 'invalid_ring', error: 'invalid ring address' }, 400);
   }
@@ -104,7 +104,7 @@ async function handleRepairsEvents(
   if (request.method !== 'GET') {
     return methodNotAllowed('GET');
   }
-  const catalog = resolveRingFaultCatalog(rawRing, parsedUrl.search);
+  const catalog = requestCatalog(rawRing, parsedUrl, request);
   if (!catalog) {
     return noStoreJson({ ok: false, code: 'invalid_ring', error: 'invalid ring address' }, 400);
   }
@@ -150,7 +150,7 @@ async function handleRepairWorkPost(
   }
 
   // 1. Resolve ring & verify fault id exists on that ring BEFORE touching D1.
-  const catalog = resolveRingFaultCatalog(rawRing, parsedUrl.search);
+  const catalog = requestCatalog(rawRing, parsedUrl, request);
   if (!catalog) {
     return noStoreJson({ ok: false, code: 'invalid_ring', error: 'invalid ring address' }, 400);
   }
@@ -189,9 +189,14 @@ async function handleRepairWorkPost(
     }
     return noStoreJson({ ok: false, code: 'invalid_body', error: 'unable to read body' }, 400);
   }
-  const parsedBody = parseWorkBody(rawBody);
+  // The named v2 alias must not bypass canonical step checks.
+  const stepped = parsedUrl.pathname.startsWith('/_/w/') || catalog.spec.terrainVersion === 2;
+  const parsedBody = parseWorkBody(rawBody, stepped ? { catalog, fault } : null);
   if (!parsedBody.ok) {
-    return noStoreJson({ ok: false, code: parsedBody.code, error: parsedBody.error }, 400);
+    return noStoreJson(
+      { ok: false, code: parsedBody.code, error: parsedBody.error },
+      parsedBody.code === 'outside_site' ? 422 : 400,
+    );
   }
 
   // 3. Server-issued HMAC identity cookie (#4859; fails closed 503 outside dev without secret, 401 on tamper).
@@ -248,6 +253,8 @@ async function handleRepairWorkPost(
     parsedBody.amount,
     nowMs,
     opts?.capPerHour ?? MAX_WORK_PER_IDENTITY_PER_HOUR,
+    parsedBody.clientOpId,
+    parsedBody.expectedWork,
   ];
   const reply = await stub.fetch('https://repairs.internal/work', {
     method: 'POST',
@@ -264,7 +271,7 @@ async function handleRepairWorkPost(
     return res;
   }
 
-  return noStoreJson(result, 201);
+  return noStoreJson(result, result.workAdded === 0 ? 200 : 201);
 }
 
 /** Main entry point lazily loaded from `router.ts` for `/r/:ring/repairs*` paths. */

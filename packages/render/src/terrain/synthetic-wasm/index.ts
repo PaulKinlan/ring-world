@@ -2,6 +2,7 @@
 // Environments blocking runtime Wasm compilation (e.g. Cloudflare Workers / CSP) or disabling WebAssembly
 // fall back cleanly to the pure TypeScript reference implementations.
 import { TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import { SYNTHETIC_KERNEL_WASM_B64 } from './bytes.ts';
 
 const HEIGHTS_BYTE_OFFSET = 1024;
@@ -56,15 +57,32 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out.subarray(0, p) as Uint8Array<ArrayBuffer>;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: SyntheticWasmRuntime | null | undefined;
 let forceTsFallback = false;
+
+/** Drops the cached 64 KiB synthetic terrain WASM instance while keeping the compiled Module cached. */
+export function disposeSyntheticWasmInstance(): void {
+  idleCtrl.clear();
+  if (cachedRuntime) {
+    cachedRuntime = undefined;
+  }
+}
+
+const idleCtrl = createWasmIdleController(disposeSyntheticWasmInstance, RENDER_WASM_TIER1B_IDLE_MS);
 
 export function setForceSyntheticWasmFallback(fallback: boolean): void {
   forceTsFallback = fallback;
 }
 
 export function resetSyntheticWasmCacheForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedRuntime = undefined;
+}
+
+export function hasSyntheticWasmInstanceForTests(): boolean {
+  return cachedRuntime != null;
 }
 
 export function hasSyntheticWasmRuntime(): boolean {
@@ -73,7 +91,11 @@ export function hasSyntheticWasmRuntime(): boolean {
 
 export function getSyntheticWasmRuntime(): SyntheticWasmRuntime | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
+  if (cachedRuntime === null) return null;
+  if (cachedRuntime !== undefined) {
+    idleCtrl.touch();
+    return cachedRuntime;
+  }
   if (
     typeof WebAssembly !== 'object' ||
     WebAssembly === null ||
@@ -84,9 +106,11 @@ export function getSyntheticWasmRuntime(): SyntheticWasmRuntime | null {
     return null;
   }
   try {
-    const bytes = decodeBase64(SYNTHETIC_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (cachedModule === null) {
+      const bytes = decodeBase64(SYNTHETIC_KERNEL_WASM_B64);
+      cachedModule = new WebAssembly.Module(bytes);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as unknown as SyntheticKernelExports;
     if (
       !exp.mem ||
@@ -103,6 +127,7 @@ export function getSyntheticWasmRuntime(): SyntheticWasmRuntime | null {
       heightsView: new Float32Array(buf, HEIGHTS_BYTE_OFFSET, HEIGHTS_COUNT),
       materialView: new Uint8Array(buf, MATERIAL_BYTE_OFFSET, MATERIAL_COUNT),
     };
+    idleCtrl.touch();
     return cachedRuntime;
   } catch {
     cachedRuntime = null;

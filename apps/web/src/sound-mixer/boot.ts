@@ -395,23 +395,14 @@ body:has(.aw-ui.aw-clean) .aw-sm-root,
   .aw-sm-root {
     forced-color-adjust: auto;
   }
-  .aw-sm-panel,
-  .aw-sm-badge,
-  .aw-sm-chip,
-  .aw-sm-chip[data-active="true"],
-  .aw-sm-chip[data-chip="mute"][data-active="true"],
-  .aw-sm-atmo-pill,
-  .aw-sm-atmo-pill[data-atmosphere="vacuum"],
-  .aw-sm-atmo-pill[data-atmosphere="wrecked"],
-  .aw-sm-strip-pill,
-  .aw-sm-strip-pill[data-strip="land-strip"],
-  .aw-sm-strip-pill[data-strip="window-strip"],
-  .aw-sm-soundscape,
-  .aw-sm-layer-chip,
-  .aw-sm-layer-chip[data-muted="true"] {
-    background: Canvas;
-    color: CanvasText;
-    border-color: CanvasText;
+  .aw-sm-panel, .aw-sm-badge, .aw-sm-soundscape {
+    background: Canvas; color: CanvasText; border-color: CanvasText;
+  }
+  .aw-sm-chip, .aw-sm-chip[data-active="true"], .aw-sm-chip[data-chip="mute"][data-active="true"],
+  .aw-sm-atmo-pill, .aw-sm-atmo-pill[data-atmosphere="vacuum"], .aw-sm-atmo-pill[data-atmosphere="wrecked"],
+  .aw-sm-strip-pill, .aw-sm-strip-pill[data-strip="land-strip"], .aw-sm-strip-pill[data-strip="window-strip"],
+  .aw-sm-layer-chip, .aw-sm-layer-chip[data-muted="true"] {
+    background: ButtonFace; color: ButtonText; border-color: ButtonText;
   }
   .aw-sm-title,
   .aw-sm-badge-title,

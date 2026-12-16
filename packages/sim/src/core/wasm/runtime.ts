@@ -98,9 +98,49 @@ export function decodeCoreKernelBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+export const CORE_MATH_WASM_IDLE_MS = 1000;
+
+let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: CoreMathWasmRuntime | null | undefined;
 let cachedBuffer: ArrayBufferLike | null = null;
 let forceTsFallback = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const next = setTimeout(() => {
+    idleTimer = null;
+    disposeCoreMathWasmInstance();
+  }, CORE_MATH_WASM_IDLE_MS);
+  if (typeof next === 'object' && next !== null && 'unref' in next) {
+    (next as { unref?: () => void }).unref?.();
+  }
+  idleTimer = next;
+}
+
+/** Releases the live 64 KiB linear memory instance on idle while retaining the compiled Module. */
+export function disposeCoreMathWasmInstance(): void {
+  clearIdleTimer();
+  cachedRuntime = undefined;
+  cachedBuffer = null;
+}
+
+/** Clears cached Module and instance state cleanly for unit tests. */
+export function resetCoreMathWasmCacheForTests(): void {
+  clearIdleTimer();
+  forceTsFallback = false;
+  cachedModule = null;
+  cachedRuntime = undefined;
+  cachedBuffer = null;
+}
 
 /** Forces pure-TS fallback (used for differential & fallback testing). */
 export function setForceCoreTsFallback(fallback: boolean): void {
@@ -140,8 +180,11 @@ function bindRuntimeViews(exports: CoreMathKernelExports, byteLength: number): C
 export function getCoreMathWasmRuntime(): CoreMathWasmRuntime | null {
   if (forceTsFallback) return null;
   if (cachedRuntime !== undefined) {
-    if (cachedRuntime !== null && cachedRuntime.exports.mem.buffer !== cachedBuffer) {
-      cachedRuntime = bindRuntimeViews(cachedRuntime.exports, cachedRuntime.byteLength);
+    if (cachedRuntime !== null) {
+      if (cachedRuntime.exports.mem.buffer !== cachedBuffer) {
+        cachedRuntime = bindRuntimeViews(cachedRuntime.exports, cachedRuntime.byteLength);
+      }
+      touchIdleTimer();
     }
     return cachedRuntime;
   }
@@ -151,10 +194,13 @@ export function getCoreMathWasmRuntime(): CoreMathWasmRuntime | null {
   }
   try {
     const bytes = decodeCoreKernelBase64(CORE_MATH_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(bytes);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as CoreMathKernelExports;
     cachedRuntime = bindRuntimeViews(exports, bytes.byteLength);
+    touchIdleTimer();
     return cachedRuntime;
   } catch {
     cachedRuntime = null;

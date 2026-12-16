@@ -6,6 +6,7 @@ import type { RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../../debug/ring.ts';
+import { RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import {
   LAGOON_SHAFTS_INSTANCE_FLOATS,
   LAGOON_SHAFTS_MAX_INSTANCES,
@@ -16,8 +17,10 @@ import {
 } from '../placement.ts';
 import { LAGOON_SHAFTS_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  disposeLagoonShaftsWasmInstance,
   getLagoonShaftsWasmBytes,
   getLagoonShaftsWasmKernel,
+  getLagoonShaftsWasmMemoryBytesForTest,
   resetLagoonShaftsWasmCacheForTests,
   setLagoonShaftsWasmFallbackForTest,
 } from './index.ts';
@@ -51,6 +54,7 @@ function assertF32BitwiseEqual(a: Float32Array, b: Float32Array, floatCount: num
 
 describe('lagoon-shafts zero-import WAT/WASM placement kernel', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     setLagoonShaftsWasmFallbackForTest(false);
@@ -239,5 +243,42 @@ describe('lagoon-shafts zero-import WAT/WASM placement kernel', () => {
     // Real budgets: warm <= 0.1 ms (10x CI cap 1.0 ms), cold <= 0.3 ms (10x CI cap 3.0 ms).
     expect(warmWasmMs).toBeLessThan(1.0);
     expect(coldWasmMs).toBeLessThan(3.0);
+  });
+
+  it('uses fixed-width SIMD and disposes cached instance after idle timeout while keeping Module cached', () => {
+    const stripped = readFileSync(join(wasmDir, 'lagoon-shafts-kernel.wat'), 'utf8').replace(
+      /;;.*$/gm,
+      '',
+    );
+    expect(stripped).toMatch(/\bv128\b/);
+    expect(stripped).not.toMatch(/\brelaxed_/);
+    try {
+      const dis = execFileSync('wasm-objdump', ['-d', join(wasmDir, 'lagoon-shafts-kernel.wasm')], {
+        encoding: 'utf8',
+      });
+      expect(dis).toMatch(/\b(?:v128|i32x4|f64x2|f32x4|i8x16)\b/);
+      expect(dis).not.toMatch(/relaxed/);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    expect(readFileSync(join(wasmDir, 'index.ts'), 'utf8')).not.toMatch(/\bDate\.now\s*\(/);
+
+    vi.useFakeTimers();
+    expect(getLagoonShaftsWasmMemoryBytesForTest()).toBe(0);
+    expect(getLagoonShaftsWasmKernel()).not.toBeNull();
+    expect(getLagoonShaftsWasmMemoryBytesForTest()).toBe(3 * 65_536);
+
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS - 1);
+    expect(getLagoonShaftsWasmMemoryBytesForTest()).toBe(3 * 65_536);
+    vi.advanceTimersByTime(1);
+    expect(getLagoonShaftsWasmMemoryBytesForTest()).toBe(0);
+
+    expect(getLagoonShaftsWasmKernel()).not.toBeNull();
+    expect(getLagoonShaftsWasmMemoryBytesForTest()).toBe(3 * 65_536);
+    expect(modSpy).toHaveBeenCalledTimes(0);
+
+    disposeLagoonShaftsWasmInstance();
+    expect(getLagoonShaftsWasmMemoryBytesForTest()).toBe(0);
   });
 });

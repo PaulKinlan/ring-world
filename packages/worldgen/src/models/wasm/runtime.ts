@@ -6,6 +6,7 @@
 // Environments disallowing dynamic Wasm compilation fall back transparently to pure TS.
 import type { ModelKind } from '@arcward/core';
 import type { RingContext } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { SITES_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const SITES_MAX_BATCH_CANDS = 1024;
@@ -186,6 +187,14 @@ let cachedModule: WebAssembly.Module | null = null;
 let runtime: SitesKernelRuntime | null = null;
 let wasmUnavailable = false;
 let forceTsFallback = false;
+const idleController = createWasmIdleController(() => {
+  runtime = null;
+});
+
+/** Releases the 1-page model-sites WASM instance while keeping the compiled Module cached. */
+export function disposeSitesWasmInstance(): void {
+  idleController.dispose();
+}
 
 /** Returns the raw compiled `sites-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getSitesWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -208,7 +217,10 @@ export function getSitesWasmModule(): WebAssembly.Module | null {
 
 function getRuntime(): SitesKernelRuntime | null {
   if (forceTsFallback || wasmUnavailable) return null;
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    idleController.touch();
+    return runtime;
+  }
   const mod = getSitesWasmModule();
   if (mod === null) return null;
   try {
@@ -227,6 +239,7 @@ function getRuntime(): SitesKernelRuntime | null {
       inCU: new Int32Array(buf, OFF_IN_CU, SITES_MAX_BATCH_CANDS),
       outChance: new Float64Array(buf, OFF_OUT_CHANCE, SITES_MAX_BATCH_CANDS),
     };
+    idleController.touch();
     return runtime;
   } catch {
     wasmUnavailable = true;

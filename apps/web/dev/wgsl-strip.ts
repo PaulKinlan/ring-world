@@ -20,18 +20,10 @@ const WGSL_RAW_RE = /\.wgsl\?(?:[^#]*&)?raw(?:&|$)/;
 const KEPT_WGSL_COMMENT_PREFIXES: readonly string[] = ['// @'];
 
 /**
- * Sources left byte-for-byte untouched because runtime code splices them with multi-line block
- * anchors that include comment or blank lines (found by `wgsl-strip.test.ts`):
- * - `terrain/terrain.wgsl`: `TERRAIN_LAND_SPEC_ANCHOR` (`terrain/shader-compose.ts`) and the
- *   clipmap tail slice (`terrain-clipmap/terrain-shader.ts`).
- * - `groundcover/scatter.wgsl`: the clump-compaction block in `groundcover/hiz-cull.ts`.
- * - `vegetation-look/foliage.wgsl`: the foliage lighting blocks in `vegetation-look/foliage.ts`.
+ * Sources left byte-for-byte untouched by build stripping. All render WGSL sources now use
+ * `// @...` or single-code-line anchors (`#6867`), leaving zero unstripped shaders.
  */
-export const UNSTRIPPED_WGSL_FILES: readonly string[] = [
-  'packages/render/src/terrain/terrain.wgsl',
-  'packages/render/src/groundcover/scatter.wgsl',
-  'packages/render/src/vegetation-look/foliage.wgsl',
-];
+export const UNSTRIPPED_WGSL_FILES: readonly string[] = [];
 
 /** True when `file` (absolute or repo-relative, any separator) is stripped at build time. */
 export function stripsWgslFile(file: string): boolean {
@@ -57,13 +49,46 @@ export function isRemovableWgslLine(line: string): boolean {
 }
 
 /**
- * Removes blank lines and whole-line `//` comments, keeping every other line byte-identical and
- * in order, and keeping the trailing newline if the source had one.
+ * Strips unblocked trailing inline `// ...` comments (preserving `// @...` markers and ignoring
+ * lines/spans inside block comments) and trims trailing horizontal whitespace, leaving leading
+ * indentation intact so indented runtime shader anchors stay exact.
+ */
+function stripInlineCommentAndTrailingWs(raw: string, blockDepthIn: number): [string, number] {
+  let blockDepth = blockDepthIn;
+  let cut = raw.length;
+  for (let i = 0; i < raw.length; ) {
+    if (raw.startsWith('/*', i)) {
+      blockDepth += 1;
+      i += 2;
+    } else if (raw.startsWith('*/', i) && blockDepth > 0) {
+      blockDepth -= 1;
+      i += 2;
+    } else if (blockDepth === 0 && raw.startsWith('//', i)) {
+      if (!raw.startsWith('// @', i)) cut = i;
+      break;
+    } else {
+      i += 1;
+    }
+  }
+  return [raw.slice(0, cut).trimEnd(), blockDepth];
+}
+
+/**
+ * Removes blank lines, whole-line `//` comments, unblocked trailing inline `//` comments, and
+ * trailing horizontal whitespace while keeping `// @...` markers, block comments, leading
+ * indentation, line order, and trailing newline state intact.
  */
 export function stripWgslSource(src: string): string {
   const kept: string[] = [];
+  let blockDepth = 0;
   for (const line of src.split('\n')) {
-    if (!isRemovableWgslLine(line)) kept.push(line);
+    const cr = line.endsWith('\r');
+    const raw = cr ? line.slice(0, -1) : line;
+    if (isRemovableWgslLine(raw)) continue;
+    const [clean, nextDepth] = stripInlineCommentAndTrailingWs(raw, blockDepth);
+    blockDepth = nextDepth;
+    if (clean.length === 0) continue;
+    kept.push(cr ? `${clean}\r` : clean);
   }
   if (kept.length === 0) return '';
   const body = kept.join('\n');

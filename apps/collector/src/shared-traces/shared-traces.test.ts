@@ -31,16 +31,21 @@ const A = 'p_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const B = 'p_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const NOW = 1_800_000_000_000;
 
-function makeDb(): { db: D1Database; sqlite: DatabaseSync } {
+function makeDb(beforeStatement?: (sql: string) => Promise<void>): {
+  db: D1Database;
+  sqlite: DatabaseSync;
+} {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(migration('2026-12-09-shared-world.sql'));
   sqlite.exec(migration('2026-12-13-player-reports.sql'));
   sqlite.exec(migration('2026-12-14-shared-traces.sql'));
   sqlite.exec(migration('2026-12-14-trace-moderation.sql'));
+  sqlite.exec(migration('2026-12-16-trace-report-networks.sql'));
   const wrap = (sql: string, params: unknown[]): D1PreparedStatement =>
     ({
       bind: (...next: unknown[]) => wrap(sql, next),
       async first<T>() {
+        await beforeStatement?.(sql);
         return (sqlite.prepare(sql).get(...(params as never[])) as T | undefined) ?? null;
       },
       async all<T>() {
@@ -51,6 +56,7 @@ function makeDb(): { db: D1Database; sqlite: DatabaseSync } {
         };
       },
       async run() {
+        await beforeStatement?.(sql);
         const info = sqlite.prepare(sql).run(...(params as never[]));
         return { results: [], success: true, meta: { changes: Number(info.changes) } };
       },
@@ -240,6 +246,38 @@ describe('shared-world expedition traces', () => {
     });
   });
 
+  it('counts a report that overtakes another just before its trace update', async () => {
+    let overtake = false;
+    const { db, sqlite } = makeDb(async (sql) => {
+      if (!overtake || !/UPDATE shared_traces SET/i.test(sql)) return;
+      overtake = false;
+      await reportTrace(db, RING, 'trace-0001', 'p_cccccccccccccccccccccccccccccccc', 'spam', NOW, {
+        networkHash: 'network2',
+      });
+    });
+    seed(sqlite);
+    await publishTrace(db, RING, input('trace-0001', ['cairn-a1', 'cairn-a2']), opts);
+    await reportTrace(db, RING, 'trace-0001', B, 'spam', NOW, { networkHash: 'network1' });
+    overtake = true;
+    const result = await reportTrace(
+      db,
+      RING,
+      'trace-0001',
+      'p_dddddddddddddddddddddddddddddddd',
+      'spam',
+      NOW,
+      {
+        networkHash: 'network3',
+      },
+    );
+    expect(sqlite.prepare('SELECT report_count, hidden, rev FROM shared_traces').get()).toEqual({
+      report_count: 3,
+      hidden: 1,
+      rev: 2, // Only the request that hid the trace advances the publication revision.
+    });
+    expect(result).toMatchObject({ hiddenGlobally: true });
+  });
+
   it('serves a moderation-filtered snapshot: removal, reports, cairn moderation, expiry, rings', async () => {
     const { db, sqlite } = makeDb();
     seed(sqlite);
@@ -262,24 +300,27 @@ describe('shared-world expedition traces', () => {
     sqlite.prepare('UPDATE world_ops SET hidden = 1 WHERE author_id = ?').run(A);
     expect(await read(B)).toEqual([]);
     sqlite.prepare('UPDATE world_ops SET hidden = 0 WHERE author_id = ?').run(A);
-    // Reports: hidden for the reporter at once, for everyone at three reporters.
-    const r1 = await reportTrace(db, RING, 'trace-0001', B, 'spam', NOW);
+    // Three identities sharing a network only hide the trace for themselves.
+    const report = (id: string, networkHash: string) =>
+      reportTrace(db, RING, 'trace-0001', id, 'spam', NOW, { networkHash });
+    const r1 = await report(B, 'network1');
     expect(r1).toMatchObject({ ok: true, reported: true, hiddenGlobally: false });
     expect(await read(B)).toEqual([]);
     expect(await read('p_cccccccccccccccccccccccccccccccc')).toHaveLength(1);
-    expect(await reportTrace(db, RING, 'trace-0001', B, 'spam', NOW)).toMatchObject({
+    expect(await report(B, 'network2')).toMatchObject({
       duplicate: true,
     });
-    await reportTrace(db, RING, 'trace-0001', 'p_cccccccccccccccccccccccccccccccc', 'other', NOW);
-    const r3 = await reportTrace(
-      db,
-      RING,
-      'trace-0001',
-      'p_dddddddddddddddddddddddddddddddd',
-      'offensive',
-      NOW,
-    );
-    expect(r3).toMatchObject({ hiddenGlobally: true });
+    for (const id of ['p_cccccccccccccccccccccccccccccccc', 'p_dddddddddddddddddddddddddddddddd']) {
+      expect(await report(id, 'network1')).toMatchObject({ hiddenGlobally: false });
+      expect(await read(id)).toEqual([]);
+    }
+    expect(await read(null)).toHaveLength(1);
+    expect(await report('p_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', 'network3')).toMatchObject({
+      hiddenGlobally: false,
+    });
+    expect(await report('p_ffffffffffffffffffffffffffffffff', 'network2')).toMatchObject({
+      hiddenGlobally: true,
+    });
     expect(await read(null)).toEqual([]);
     // Expiry and author removal.
     const { db: db2, sqlite: s2 } = makeDb();

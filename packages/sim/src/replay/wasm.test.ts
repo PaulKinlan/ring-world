@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
@@ -10,7 +12,10 @@ import {
   type CrashReplayTrace,
 } from './types.ts';
 import {
+  disposeReplayCodecWasmInstance,
   getReplayCodecWasmBytes,
+  getReplayCodecWasmMemoryBytes,
+  REPLAY_WASM_IDLE_MS,
   resetReplayCodecWasmCacheForTests,
   tryEncodeCrashReplayWasm,
 } from './wasm.ts';
@@ -238,12 +243,101 @@ describe('sim/replay WASM binary RLE/delta-varint & base64url encoder', () => {
     expect(Number.isFinite(decoded.anchor.spec.atmosphere.density)).toBe(true);
   });
 
-  it('bounds WASM linear memory to 64 pages (4 MiB) and fails closed above cap (#5831)', () => {
+  it('bounds WASM linear memory to 2 initial pages (128 KiB), grows cleanly above 2,048 ticks, and fails closed above 64 pages (#5831, #6791)', () => {
     const mod = new WebAssembly.Module(getReplayCodecWasmBytes());
     const inst = new WebAssembly.Instance(mod);
     const mem = inst.exports.mem as WebAssembly.Memory;
-    expect(mem.buffer.byteLength).toBe(8 * 65_536);
+    expect(mem.buffer.byteLength).toBe(2 * 65_536);
     expect(() => mem.grow(64)).toThrow(RangeError);
     expect(tryEncodeCrashReplayWasm(new Uint8Array(200), 0, 0, 0, [], 200_000)).toBeNull();
+
+    // Growing dynamically beyond the 2-page 2,048-tick capacity stays bit-exact with TS.
+    resetReplayCodecWasmCacheForTests();
+    const grownTrace: CrashReplayTrace = {
+      anchor: makeAnchor({ initialButtons: 0 }),
+      ticks: makeRichTicks(2_600, false),
+    };
+    expect(encodeCrashReplay(grownTrace)).toBe(encodeCrashReplayTs(grownTrace));
+    expect(getReplayCodecWasmMemoryBytes()).toBeGreaterThan(2 * 65_536);
+    disposeReplayCodecWasmInstance();
+    expect(getReplayCodecWasmMemoryBytes()).toBe(0);
+  });
+
+  it('uses fixed-width v128 SIMD with zero Relaxed SIMD opcodes and bit-exact 64-alphabet base64url parity (#6791)', () => {
+    const watSrc = readFileSync(resolve(import.meta.dirname, 'wasm/codec-kernel.wat'), 'utf8');
+    const watCode = watSrc.replace(/;;.*$/gm, '');
+    expect(watCode).toMatch(/\b(v128|i8x16|i16x8|i32x4)\b/);
+    expect(watCode).not.toMatch(/\brelaxed\b/i);
+
+    const bytes = getReplayCodecWasmBytes();
+    const diskBytes = new Uint8Array(
+      readFileSync(resolve(import.meta.dirname, 'wasm/codec-kernel.wasm')),
+    );
+    expect(bytes).toEqual(diskBytes);
+    expect(bytes.includes(0xfd)).toBe(true);
+
+    // Exhaustively test SIMD 12B->16B base64url + scalar tail across lengths 0..64 and all 0..63 indices.
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+    const exp = inst.exports as {
+      mem: WebAssembly.Memory;
+      encodeBase64Url(n: number): number;
+    };
+    const rawU8 = new Uint8Array(exp.mem.buffer, 0x00200, 16_384);
+    const strU8 = new Uint8Array(exp.mem.buffer, 0x04200, 22_528);
+    const dec = new TextDecoder('ascii');
+    for (let len = 0; len <= 64; len++) {
+      const input = new Uint8Array(len);
+      for (let j = 0; j < len; j++) {
+        input[j] = ((j * 41 + len * 17) ^ 0xa5) & 0xff;
+      }
+      rawU8.set(input, 0);
+      const outLen = exp.encodeBase64Url(len);
+      const actual = dec.decode(strU8.subarray(0, outLen));
+      const expected = Buffer.from(input).toString('base64url');
+      expect(actual, `base64url parity len=${len}`).toBe(expected);
+    }
+    // High-value triplets covering 52..63 ('0'-'9', '-', '_') explicitly in a > 16-byte buffer.
+    const special = new Uint8Array([
+      0xff, 0xff, 0xff, 0xfb, 0xef, 0xbe, 0xd7, 0x1c, 0x71, 0x00, 0x00, 0x00, 0x69, 0xa6, 0x99,
+      0xdf, 0xff, 0xff,
+    ]);
+    rawU8.set(special, 0);
+    const sLen = exp.encodeBase64Url(special.length);
+    expect(dec.decode(strU8.subarray(0, sLen))).toBe(Buffer.from(special).toString('base64url'));
+  });
+
+  it('disposes linear memory after 1,000 ms idle via .unref() timer without Date.now and re-instantiates from cached Module (#6791)', () => {
+    const wasmTsSrc = readFileSync(resolve(import.meta.dirname, 'wasm.ts'), 'utf8');
+    expect(wasmTsSrc).not.toContain('Date.now');
+    expect(wasmTsSrc).toContain('disposeReplayCodecWasmInstance');
+
+    vi.useFakeTimers();
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    try {
+      resetReplayCodecWasmCacheForTests();
+      const trace: CrashReplayTrace = {
+        anchor: makeAnchor(),
+        ticks: makeRichTicks(40, false),
+      };
+      const expected = encodeCrashReplayTs(trace);
+      expect(encodeCrashReplay(trace)).toBe(expected);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(getReplayCodecWasmMemoryBytes()).toBe(2 * 65_536);
+
+      vi.advanceTimersByTime(REPLAY_WASM_IDLE_MS - 1);
+      expect(getReplayCodecWasmMemoryBytes()).toBe(2 * 65_536);
+
+      vi.advanceTimersByTime(1);
+      expect(getReplayCodecWasmMemoryBytes()).toBe(0);
+
+      // Re-instantiating after idle disposal must NOT recompile WebAssembly.Module.
+      expect(encodeCrashReplay(trace)).toBe(expected);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+      expect(getReplayCodecWasmMemoryBytes()).toBe(2 * 65_536);
+    } finally {
+      modSpy.mockRestore();
+      resetReplayCodecWasmCacheForTests();
+      vi.useRealTimers();
+    }
   });
 });

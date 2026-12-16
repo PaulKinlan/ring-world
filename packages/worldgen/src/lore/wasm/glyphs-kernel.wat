@@ -93,14 +93,22 @@
           (f64.convert_i32_s (local.get $n)))))
   )
 
+  (func $quant_i2 (param $v v128) (result v128)
+    (local $x v128)
+    (local $fl v128)
+    (local.set $x (f64x2.mul (local.get $v) (f64x2.splat (f64.const 1000.0))))
+    (local.set $fl (f64x2.floor (local.get $x)))
+    (i32x4.trunc_sat_f64x2_s_zero
+      (f64x2.add
+        (local.get $fl)
+        (v128.bitselect
+          (f64x2.splat (f64.const 1.0))
+          (f64x2.splat (f64.const 0.0))
+          (f64x2.ge (f64x2.sub (local.get $x) (local.get $fl)) (f64x2.splat (f64.const 0.5))))))
+  )
+
   (func $quant_i (param $v f64) (result i32)
-    (local $x f64)
-    (local $fl f64)
-    (local.set $x (f64.mul (local.get $v) (f64.const 1000.0)))
-    (local.set $fl (f64.floor (local.get $x)))
-    (if (f64.ge (f64.sub (local.get $x) (local.get $fl)) (f64.const 0.5))
-      (then (return (i32.trunc_f64_s (f64.add (local.get $fl) (f64.const 1.0))))))
-    (i32.trunc_f64_s (local.get $fl))
+    (i32x4.extract_lane 0 (call $quant_i2 (f64x2.splat (local.get $v))))
   )
 
   (func $hash2 (param $s i32) (param $x i32) (param $y i32) (result i32)
@@ -155,23 +163,22 @@
 
   (func $push_line (param $x1 f64) (param $y1 f64) (param $x2 f64) (param $y2 f64) (result i32)
     (local $m0 i32) (local $m1 i32) (local $m2 i32) (local $m3 i32)
-    (local $dx f64) (local $dy f64)
+    (local $q01 v128) (local $q23 v128) (local $dxy v128) (local $sq v128)
     (local $ax i32) (local $ay i32) (local $bx i32) (local $by i32)
     (local $fwd i32) (local $key i64)
-    (local.set $m0 (call $quant_i (local.get $x1)))
-    (local.set $m1 (call $quant_i (local.get $y1)))
-    (local.set $m2 (call $quant_i (local.get $x2)))
-    (local.set $m3 (call $quant_i (local.get $y2)))
-    (local.set $dx
-      (f64.sub
-        (f64.div (f64.convert_i32_s (local.get $m2)) (f64.const 1000.0))
-        (f64.div (f64.convert_i32_s (local.get $m0)) (f64.const 1000.0))))
-    (local.set $dy
-      (f64.sub
-        (f64.div (f64.convert_i32_s (local.get $m3)) (f64.const 1000.0))
-        (f64.div (f64.convert_i32_s (local.get $m1)) (f64.const 1000.0))))
+    (local.set $q01 (call $quant_i2 (f64x2.replace_lane 1 (f64x2.splat (local.get $x1)) (local.get $y1))))
+    (local.set $q23 (call $quant_i2 (f64x2.replace_lane 1 (f64x2.splat (local.get $x2)) (local.get $y2))))
+    (local.set $m0 (i32x4.extract_lane 0 (local.get $q01)))
+    (local.set $m1 (i32x4.extract_lane 1 (local.get $q01)))
+    (local.set $m2 (i32x4.extract_lane 0 (local.get $q23)))
+    (local.set $m3 (i32x4.extract_lane 1 (local.get $q23)))
+    (local.set $dxy
+      (f64x2.sub
+        (f64x2.div (f64x2.convert_low_i32x4_s (local.get $q23)) (f64x2.splat (f64.const 1000.0)))
+        (f64x2.div (f64x2.convert_low_i32x4_s (local.get $q01)) (f64x2.splat (f64.const 1000.0)))))
+    (local.set $sq (f64x2.mul (local.get $dxy) (local.get $dxy)))
     (if (f64.lt
-          (f64.sqrt (f64.add (f64.mul (local.get $dx) (local.get $dx)) (f64.mul (local.get $dy) (local.get $dy))))
+          (f64.sqrt (f64.add (f64x2.extract_lane 0 (local.get $sq)) (f64x2.extract_lane 1 (local.get $sq))))
           (f64.const 0.12))
       (then (return (i32.const 0))))
     (local.set $fwd
@@ -199,10 +206,13 @@
   (func $push_arc (param $cx f64) (param $cy f64) (param $r f64) (param $sr f64) (param $er f64) (result i32)
     (local $m0 i32) (local $m1 i32) (local $m2 i32) (local $m3 i32) (local $m4 i32)
     (local $key i64)
-    (local.set $m0 (call $quant_i (local.get $cx)))
-    (local.set $m1 (call $quant_i (local.get $cy)))
-    (local.set $m2 (call $quant_i (local.get $r)))
-    (local.set $m3 (call $quant_i (local.get $sr)))
+    (local $q01 v128) (local $q23 v128)
+    (local.set $q01 (call $quant_i2 (f64x2.replace_lane 1 (f64x2.splat (local.get $cx)) (local.get $cy))))
+    (local.set $q23 (call $quant_i2 (f64x2.replace_lane 1 (f64x2.splat (local.get $r)) (local.get $sr))))
+    (local.set $m0 (i32x4.extract_lane 0 (local.get $q01)))
+    (local.set $m1 (i32x4.extract_lane 1 (local.get $q01)))
+    (local.set $m2 (i32x4.extract_lane 0 (local.get $q23)))
+    (local.set $m3 (i32x4.extract_lane 1 (local.get $q23)))
     (local.set $m4 (call $quant_i (local.get $er)))
     (local.set $key
       (i64.or
@@ -222,8 +232,10 @@
   (func $push_dot (param $cx f64) (param $cy f64) (param $r f64) (result i32)
     (local $m0 i32) (local $m1 i32) (local $m2 i32)
     (local $key i64)
-    (local.set $m0 (call $quant_i (local.get $cx)))
-    (local.set $m1 (call $quant_i (local.get $cy)))
+    (local $q01 v128)
+    (local.set $q01 (call $quant_i2 (f64x2.replace_lane 1 (f64x2.splat (local.get $cx)) (local.get $cy))))
+    (local.set $m0 (i32x4.extract_lane 0 (local.get $q01)))
+    (local.set $m1 (i32x4.extract_lane 1 (local.get $q01)))
     (local.set $m2 (call $quant_i (local.get $r)))
     (local.set $key
       (i64.or
@@ -433,18 +445,26 @@
             (local.set $match (i32.const 1))
             (local.set $i (i32.const 0))
             (block $cmp_done
-              (loop $cmp_lp
-                (br_if $cmp_done (i32.ge_s (local.get $i) (local.get $n)))
-                (if (i64.ne
-                      (i64.load (i32.add (local.get $base) (i32.add (i32.const 8) (i32.shl (local.get $i) (i32.const 3)))))
-                      (i64.load (i32.add (i32.const 512) (i32.shl (local.get $i) (i32.const 3)))))
+              (loop $cmp2_lp
+                (br_if $cmp_done (i32.gt_s (i32.add (local.get $i) (i32.const 2)) (local.get $n)))
+                (if (i32.eqz
+                      (i64x2.all_true
+                        (i64x2.eq
+                          (v128.load (i32.add (local.get $base) (i32.add (i32.const 8) (i32.shl (local.get $i) (i32.const 3)))))
+                          (v128.load (i32.add (i32.const 512) (i32.shl (local.get $i) (i32.const 3)))))))
                   (then
                     (local.set $match (i32.const 0))
                     (br $cmp_done)))
-                (local.set $i (i32.add (local.get $i) (i32.const 1)))
-                (br $cmp_lp)
+                (local.set $i (i32.add (local.get $i) (i32.const 2)))
+                (br $cmp2_lp)
               )
             )
+            (if (i32.and (local.get $match) (i32.lt_s (local.get $i) (local.get $n)))
+              (then
+                (if (i64.ne
+                      (i64.load (i32.add (local.get $base) (i32.add (i32.const 8) (i32.shl (local.get $i) (i32.const 3)))))
+                      (i64.load (i32.add (i32.const 512) (i32.shl (local.get $i) (i32.const 3)))))
+                  (then (local.set $match (i32.const 0))))))
             (if (local.get $match) (then (return (i32.const 1))))
           )
         )
@@ -471,12 +491,8 @@
         (br_if $done (i32.ge_s (local.get $k) (local.get $n)))
         (local.set $src (i32.add (i32.const 256) (i32.mul (local.get $k) (i32.const 32))))
         (local.set $dst (i32.add (local.get $outBase) (i32.add (i32.const 8) (i32.mul (local.get $k) (i32.const 24)))))
-        (i32.store (local.get $dst) (i32.load (local.get $src)))
-        (i32.store (i32.add (local.get $dst) (i32.const 4)) (i32.load (i32.add (local.get $src) (i32.const 4))))
-        (i32.store (i32.add (local.get $dst) (i32.const 8)) (i32.load (i32.add (local.get $src) (i32.const 8))))
-        (i32.store (i32.add (local.get $dst) (i32.const 12)) (i32.load (i32.add (local.get $src) (i32.const 12))))
-        (i32.store (i32.add (local.get $dst) (i32.const 16)) (i32.load (i32.add (local.get $src) (i32.const 16))))
-        (i32.store (i32.add (local.get $dst) (i32.const 20)) (i32.load (i32.add (local.get $src) (i32.const 20))))
+        (v128.store (local.get $dst) (v128.load (local.get $src)))
+        (i64.store (i32.add (local.get $dst) (i32.const 16)) (i64.load (i32.add (local.get $src) (i32.const 16))))
         (i64.store
           (i32.add (local.get $accBase) (i32.add (i32.const 8) (i32.shl (local.get $k) (i32.const 3))))
           (i64.load (i32.add (i32.const 512) (i32.shl (local.get $k) (i32.const 3)))))

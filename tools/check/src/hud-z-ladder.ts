@@ -39,16 +39,9 @@ export const HUD_Z_SYSTEM_ALLOWLIST: readonly string[] = [
 ] as const;
 
 /**
- * Strictly-capped pre-#4734 legacy non-ladder `z-index` counts remaining after `#4742`, `#4744`,
- * and Wave 3 pill drainage: only 3 inert `pointer-events: none` full-screen effect overlays remain.
- * Zero occurrences are allowed anywhere else; removing legacy occurrences passes automatically.
+ * Legacy pre-#4734 non-ladder `z-index` allowlist (ratcheted down to 0 entries under #6822).
  */
-export const LEGACY_HUD_Z_ALLOWLIST: Readonly<Record<string, number>> = {
-  // Pre-#4734 secondary pointer-events:none full-screen effect overlays.
-  'apps/web/src/photo-studio/boot.ts': 1,
-  'apps/web/src/quick-jump/boot.ts': 1,
-  'apps/web/src/weather/profiles.ts': 1,
-};
+export const LEGACY_HUD_Z_ALLOWLIST: Readonly<Record<string, number>> = {};
 
 export interface HudZLadderOptions {
   readonly dirs?: readonly string[];

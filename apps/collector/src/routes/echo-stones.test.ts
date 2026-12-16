@@ -34,6 +34,12 @@ function makeTestEnv(withR2 = false): {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(migrationSql);
   sqlite.exec(
+    readFileSync(
+      join(here, '..', '..', 'migrations', '2026-12-16-echo-report-networks.sql'),
+      'utf8',
+    ),
+  );
+  sqlite.exec(
     readFileSync(join(here, '..', '..', 'migrations', '2026-12-14-echo-removals.sql'), 'utf8'),
   );
   const r2Map = new Map<string, Uint8Array>();
@@ -399,6 +405,23 @@ describe('HTTP routes: /_/w/:ringKey/echo-stones/* (#193)', () => {
         env,
       );
       expect(((await hiddenForRep.json()) as { stones: unknown[] }).stones).toHaveLength(0);
+
+      // The first (no edge IP) report does not vote. Fresh cookies on one /24 only hide locally.
+      for (const ip of ['192.0.2.1', '192.0.2.2', '192.0.2.3', '198.51.100.1', '203.0.113.1']) {
+        const response = await handleEchoStones(
+          new Request('https://arcward.app/_/w/amber-hollow/echo-stones/route-stone-1/report', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+            body: JSON.stringify({ reason: 'spam', networkHash: ip }),
+          }),
+          env,
+        );
+        expect(await response.json()).toMatchObject({
+          reported: true,
+          hiddenForReporter: true,
+          hiddenGlobally: ip === '203.0.113.1',
+        });
+      }
 
       // Rotating X-Arcward-Author-Id cannot bypass CF-Connecting-IP quota on PUT /audio (#4763)
       const ipAudioLimiter = new HourlyEchoRateLimiter(2, 1);

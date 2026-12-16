@@ -1,5 +1,5 @@
 // High-altitude orbital cargo contrails & stratospheric glider vapor arcs curving along the Arch
-// (`?flags=sky-trails`, order 348, Refs #736).
+// (`?flags=sky-trails`, order 353, Refs #736).
 // Auto-discovered by `packages/render/src/frame/passes.ts` (`src/*/pass.ts`). Coalesces
 // into `ctx.sharedColorPass`, reads `depthTex` for reversed-Z occlusion, allocates zero objects
 // in `encode()`, and emits zero GPU work when dormant, empty, or out of range.

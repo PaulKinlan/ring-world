@@ -45,12 +45,37 @@ export interface CraftAuxState {
 }
 
 const MAX_I32 = 0x7fffffff;
+const IDLE_DISPOSE_MS = 1000;
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedExports: CraftWasmExports | null = null;
 let cachedBuffer: ArrayBufferLike | null = null;
 let cachedF64: Float64Array | null = null;
 let wasmUnavailable = false;
 let forceFallback = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+/** Releases the live 64 KiB craft WASM instance + linear memory while keeping Module cached. */
+export function disposeCraftWasmInstance(): void {
+  clearIdleTimer();
+  cachedExports = null;
+  cachedBuffer = null;
+  cachedF64 = null;
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  const timer = setTimeout(disposeCraftWasmInstance, IDLE_DISPOSE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  idleTimer = timer;
+}
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
@@ -68,15 +93,18 @@ function getKernel(): { exp: CraftWasmExports; f64: Float64Array } | null {
         cachedBuffer = buf;
         cachedF64 = new Float64Array(buf);
       }
+      touchIdleTimer();
       return { exp: cachedExports, f64: cachedF64 };
     } catch {
       return null;
     }
   }
   try {
-    const bytes = decodeBase64(CRAFT_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (cachedModule === null) {
+      const bytes = decodeBase64(CRAFT_KERNEL_WASM_B64);
+      cachedModule = new WebAssembly.Module(bytes);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as unknown as CraftWasmExports;
     if (!exp.mem || typeof exp.stepCraftTicks !== 'function') {
       wasmUnavailable = true;
@@ -85,11 +113,22 @@ function getKernel(): { exp: CraftWasmExports; f64: Float64Array } | null {
     cachedExports = exp;
     cachedBuffer = exp.mem.buffer;
     cachedF64 = new Float64Array(cachedBuffer);
+    touchIdleTimer();
     return { exp, f64: cachedF64 };
   } catch {
     wasmUnavailable = true;
     return null;
   }
+}
+
+/** Test-only helper returning current active WASM linear-memory bytes (`0` when idle-disposed). */
+export function getCraftWasmMemoryBytesForTest(): number {
+  return cachedExports ? cachedExports.mem.buffer.byteLength : 0;
+}
+
+/** Test-only helper returning whether the compiled `WebAssembly.Module` is currently cached. */
+export function hasCraftWasmCompiledModuleForTest(): boolean {
+  return cachedModule !== null;
 }
 
 /** Decodes the bundled synchronous WASM module bytes (`<= 4,096 B`). */
@@ -109,6 +148,8 @@ export function setCraftWasmFallbackForTests(disabled: boolean): void {
 
 /** Test-only helper to reset compiled module caches. */
 export function resetCraftWasmForTests(): void {
+  clearIdleTimer();
+  cachedModule = null;
   cachedExports = null;
   cachedBuffer = null;
   cachedF64 = null;

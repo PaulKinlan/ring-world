@@ -7,7 +7,7 @@ import { type RingSpec, tilesAround } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { generateFaunaCatalog } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createWorld } from '../../core/world.ts';
 import { getEcologyGrid, stepEcologySim } from '../../ecology/state.ts';
 import { ECOLOGY_SIM_FLAG } from '../../ecology/types.ts';
@@ -27,7 +27,11 @@ import { getFaunaSteeringWasmKernel, setFaunaWasmDisabledForTest } from '../wasm
 import { HERD_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeHerdWasmBase64,
+  disposeFaunaHerdWasmInstance,
+  FAUNA_HERD_WASM_IDLE_MS,
   getFaunaHerdWasmKernel,
+  getFaunaHerdWasmMemoryBytes,
+  resetFaunaHerdWasmCacheForTest,
   setFaunaHerdWasmDisabledForTest,
 } from './runtime.ts';
 
@@ -455,6 +459,65 @@ describe('sim/fauna/herd-wasm WAT kernel', () => {
         expect(f32Bits(sWasm.creatures.gaitPhase, i)).toBe(f32Bits(sNoWasm.creatures.gaitPhase, i));
         expect(sWasm.creatures.behaviorId[i]).toBe(sNoWasm.creatures.behaviorId[i]);
       }
+    }
+  });
+
+  it('disposes herd WASM instance after 1000 ms idle, flushes deferred residency, and retains Module', () => {
+    vi.useFakeTimers();
+    const spec = ringSpecFromName('fauna-herd-idle-dispose', presets.small).spec;
+    const world = makeRichWorld(spec, [SIM_FAUNA_FLAG], { ts0: 64, s: 12, u: 5, h: 10 });
+    const tsWorld = makeRichWorld(spec, [SIM_FAUNA_FLAG], { ts0: 64, s: 12, u: 5, h: 10 });
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    try {
+      resetFaunaHerdWasmCacheForTest();
+      modSpy.mockClear();
+      expect(getFaunaHerdWasmMemoryBytes()).toBe(0);
+
+      for (let k = 0; k < 6; k++) {
+        world.tick++;
+        world.clock.timeS += 1 / 60;
+        stepFauna(world, 1 / 60);
+      }
+      expect(getFaunaHerdWasmMemoryBytes()).toBeGreaterThan(0);
+      const compilesAfterWarmup = modSpy.mock.calls.length;
+      expect(compilesAfterWarmup).toBeGreaterThanOrEqual(1);
+
+      vi.advanceTimersByTime(FAUNA_HERD_WASM_IDLE_MS - 1);
+      expect(getFaunaHerdWasmMemoryBytes()).toBeGreaterThan(0);
+
+      // Ticks 2..6 set `touched = true`, so the first expiry re-arms and true idle disposes by 2x window.
+      vi.advanceTimersByTime(2);
+      expect(getFaunaHerdWasmMemoryBytes()).toBeGreaterThan(0);
+      vi.advanceTimersByTime(FAUNA_HERD_WASM_IDLE_MS);
+      expect(getFaunaHerdWasmMemoryBytes()).toBe(0);
+
+      // Next simulation steps re-instantiate herd WASM from cached Module without recompiling.
+      for (let k = 0; k < 4; k++) {
+        world.tick++;
+        world.clock.timeS += 1 / 60;
+        stepFauna(world, 1 / 60);
+      }
+      expect(getFaunaHerdWasmMemoryBytes()).toBeGreaterThan(0);
+      expect(modSpy).toHaveBeenCalledTimes(compilesAfterWarmup);
+
+      // Compare all 10 steps against pure-TS reference to prove deferred residency flushed cleanly on dispose.
+      setFaunaHerdWasmDisabledForTest(true);
+      for (let k = 0; k < 10; k++) {
+        tsWorld.tick++;
+        tsWorld.clock.timeS += 1 / 60;
+        stepFauna(tsWorld, 1 / 60);
+      }
+      const hWasm = getFaunaHerdsBufferForTest(world);
+      const hTs = getFaunaHerdsBufferForTest(tsWorld);
+      expect(hWasm && hTs).toBeTruthy();
+      if (hWasm && hTs) expectHerdsBitExact(hWasm, hTs);
+
+      disposeFaunaHerdWasmInstance();
+      expect(getFaunaHerdWasmMemoryBytes()).toBe(0);
+    } finally {
+      modSpy.mockRestore();
+      vi.useRealTimers();
+      setFaunaHerdWasmDisabledForTest(false);
     }
   });
 });

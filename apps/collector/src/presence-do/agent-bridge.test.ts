@@ -799,16 +799,19 @@ describe('Server-minted agent owner validation in trusted agent bridge (#5570)',
       ).toBe(false);
     }
 
-    // WS socket attachments do not permit server-minted agent IDs (bridge-only).
-    expect(
-      isValidAttachment({
-        entityId: 1,
-        authorId: VALID_SERVER_MINTED,
-        actorKind: 'agent',
-        readOnly: false,
-        hideAgents: false,
-      }),
-    ).toBe(false);
+    // The Worker now authenticates delegated agents before the DO creates the attachment.
+    const attachment = {
+      entityId: 1,
+      authorId: VALID_SERVER_MINTED,
+      actorKind: 'agent',
+      readOnly: false,
+      hideAgents: false,
+    };
+    expect(isValidAttachment(attachment)).toBe(true);
+    expect(isValidAttachment({ ...attachment, actorKind: 'human' })).toBe(false);
+    for (const authorId of invalidIds) {
+      expect(isValidAttachment({ ...attachment, authorId }), authorId).toBe(false);
+    }
   });
 
   it('supports server-minted agent owners end-to-end across emitAgentPresencePose, DO hibernation, and /internal/agent-leave', async () => {

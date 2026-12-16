@@ -1290,6 +1290,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Option B O'Neill cylinder window-strip cutout: runs after all fragment derivatives (uniform-safe)
   // and keeps a 2.5% strip-width (0.0125 phase) structural retaining-wall lip along 0.0 / 0.5
   // matching `oneill.ts` (`0.015` border rib) so external solar mirrors & deep space shine through.
+  // @terrain-tail-begin
   if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0) {
     let wPhase = fract(in.waterState.w);
     if (wPhase > 0.5125 && wPhase < 0.9875) {
@@ -1348,6 +1349,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     var landSpec = tv3(0.0);
     if (shoreWater < 0.999 && ndoth > 1e-4) {
       if (!TER_LOW_QUALITY || distM < 2500.0) {
+        // @terrain-land-spec-begin
         let r2Spec = f32(roughness * roughness);
         let a = clamp(mix(0.10, 0.28, r2Spec) + 0.04 * smoothstep(90.0, 1200.0, distM), 0.10, 0.55);
         let a2 = a * a;
@@ -1369,6 +1371,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let farSpecCalm = tf(1.0 - smoothstep(180.0, 1200.0, distM) * 0.55);
         let lowSpecFade = select(tf(1.0), tf(1.0 - smoothstep(1600.0, 2500.0, distM)), TER_LOW_QUALITY);
         landSpec = sunCol * (tf(ctTerm) * roughSpecScale * farSpecCalm * lowSpecFade * sunVisH);
+        // @terrain-land-spec-end
       }
     }
     spec = landSpec;
