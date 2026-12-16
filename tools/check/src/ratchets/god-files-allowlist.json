@@ -85,7 +85,6 @@
   "apps/web/src/ringworld-flight/tools-dock.ts": 929,
   "apps/web/src/scale-guide/overlay.ts": 611,
   "apps/web/src/scenic-tour/boot.ts": 1150,
-  "apps/web/src/scenic-tour/routes.ts": 1510,
   "apps/web/src/shared-directory/boot.ts": 1258,
   "apps/web/src/shared-directory/model.ts": 613,
   "apps/web/src/shared-edits/boot.ts": 1235,
