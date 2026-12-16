@@ -2,6 +2,7 @@
 // (`packages/render/src/canopy-spores/placement.ts`).
 // Uses pure-JS Int16Array B64_LUT decoding and fixed 2-page static linear memory
 // with transparent TypeScript fallback when WebAssembly compilation is unavailable.
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import { CANOPY_SPORES_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const CANOPY_SPORES_MAX_WASM_CELLS = 256;
@@ -99,8 +100,23 @@ export interface CanopySporesWasmKernel {
   offsetsLoaded: boolean;
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedKernel: CanopySporesWasmKernel | null | undefined;
 let forceFallback = false;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedKernel = undefined;
+}, RENDER_WASM_TIER1B_IDLE_MS);
+
+/** Releases the 2-page canopy-spores WASM instance while keeping the compiled Module cached. */
+export function disposeCanopySporesWasmInstance(): void {
+  idleCtrl.dispose();
+}
+
+/** Returns live WASM linear memory bytes held by the cached canopy-spores instance (0 when idle-disposed). */
+export function getCanopySporesWasmMemoryBytesForTest(): number {
+  return cachedKernel ? cachedKernel.exports.mem.buffer.byteLength : 0;
+}
 
 function initKernel(): CanopySporesWasmKernel | null {
   try {
@@ -112,9 +128,10 @@ function initKernel(): CanopySporesWasmKernel | null {
     ) {
       return null;
     }
-    const bytes = getCanopySporesWasmBytes();
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(getCanopySporesWasmBytes());
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as Partial<CanopySporesWasmExports>;
     if (
       !exp.mem ||
@@ -162,6 +179,7 @@ export function getCanopySporesWasmKernel(): CanopySporesWasmKernel | null {
   if (cachedKernel === undefined) {
     cachedKernel = initKernel();
   }
+  if (cachedKernel !== null) idleCtrl.touch();
   return cachedKernel;
 }
 
@@ -172,6 +190,8 @@ export function setCanopySporesWasmFallbackForTest(disabled: boolean): void {
 
 /** Clears cached WASM instance state so runtime availability can be re-tested cleanly. */
 export function resetCanopySporesWasmCacheForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedKernel = undefined;
   cachedBytes = null;
 }

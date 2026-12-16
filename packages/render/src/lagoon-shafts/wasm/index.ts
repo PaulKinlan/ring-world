@@ -2,6 +2,7 @@
 // (`packages/render/src/lagoon-shafts/placement.ts`).
 // Uses pure-JS Int16Array B64_LUT decoding and fixed 3-page static linear memory
 // with transparent TypeScript fallback when WebAssembly compilation is unavailable.
+import { createWasmIdleController, RENDER_WASM_TIER1B_IDLE_MS } from '../../wasm-idle.ts';
 import { LAGOON_SHAFTS_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const LAGOON_SHAFTS_MAX_WASM_CELLS = 1024;
@@ -93,8 +94,23 @@ export interface LagoonShaftsWasmKernel {
   readonly outSlices: readonly Float32Array[];
 }
 
+let cachedModule: WebAssembly.Module | null = null;
 let cachedKernel: LagoonShaftsWasmKernel | null | undefined;
 let forceFallback = false;
+
+const idleCtrl = createWasmIdleController(() => {
+  cachedKernel = undefined;
+}, RENDER_WASM_TIER1B_IDLE_MS);
+
+/** Releases the 3-page lagoon-shafts WASM instance while keeping the compiled Module cached. */
+export function disposeLagoonShaftsWasmInstance(): void {
+  idleCtrl.dispose();
+}
+
+/** Returns live WASM linear memory bytes held by the cached lagoon-shafts instance (0 when idle-disposed). */
+export function getLagoonShaftsWasmMemoryBytesForTest(): number {
+  return cachedKernel ? cachedKernel.exports.mem.buffer.byteLength : 0;
+}
 
 function initKernel(): LagoonShaftsWasmKernel | null {
   try {
@@ -106,9 +122,10 @@ function initKernel(): LagoonShaftsWasmKernel | null {
     ) {
       return null;
     }
-    const bytes = getLagoonShaftsWasmBytes();
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(getLagoonShaftsWasmBytes());
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as Partial<LagoonShaftsWasmExports>;
     if (
       !exp.mem ||
@@ -153,6 +170,7 @@ export function getLagoonShaftsWasmKernel(): LagoonShaftsWasmKernel | null {
   if (cachedKernel === undefined) {
     cachedKernel = initKernel();
   }
+  if (cachedKernel !== null) idleCtrl.touch();
   return cachedKernel;
 }
 
@@ -163,6 +181,8 @@ export function setLagoonShaftsWasmFallbackForTest(disabled: boolean): void {
 
 /** Clears cached WASM instance state so runtime availability can be re-tested cleanly. */
 export function resetLagoonShaftsWasmCacheForTests(): void {
+  idleCtrl.clear();
+  cachedModule = null;
   cachedKernel = undefined;
   cachedBytes = null;
 }
