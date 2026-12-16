@@ -41,9 +41,49 @@ export interface CapsuleWasmRuntime {
   readonly slideF64: Float64Array;
 }
 
+export const CAPSULE_WASM_IDLE_MS = 1000;
+
+let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: CapsuleWasmRuntime | null | undefined;
 let cachedBuffer: ArrayBufferLike | null = null;
 let forceTsFallback = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const next = setTimeout(() => {
+    idleTimer = null;
+    disposeCapsuleWasmInstance();
+  }, CAPSULE_WASM_IDLE_MS);
+  if (typeof next === 'object' && next !== null && 'unref' in next) {
+    (next as { unref?: () => void }).unref?.();
+  }
+  idleTimer = next;
+}
+
+/** Releases the live 64 KiB linear memory instance on idle while retaining the compiled Module. */
+export function disposeCapsuleWasmInstance(): void {
+  clearIdleTimer();
+  cachedRuntime = undefined;
+  cachedBuffer = null;
+}
+
+/** Clears cached Module and instance state cleanly for unit tests. */
+export function resetCapsuleWasmCacheForTests(): void {
+  clearIdleTimer();
+  forceTsFallback = false;
+  cachedModule = null;
+  cachedRuntime = undefined;
+  cachedBuffer = null;
+}
 
 export function setForceCapsuleTsFallback(fallback: boolean): void {
   forceTsFallback = Boolean(fallback);
@@ -75,8 +115,11 @@ function bindRuntimeViews(exports: CapsuleKernelExports, byteLength: number): Ca
 export function getCapsuleWasmRuntime(): CapsuleWasmRuntime | null {
   if (forceTsFallback) return null;
   if (cachedRuntime !== undefined) {
-    if (cachedRuntime !== null && cachedRuntime.exports.mem.buffer !== cachedBuffer) {
-      cachedRuntime = bindRuntimeViews(cachedRuntime.exports, cachedRuntime.byteLength);
+    if (cachedRuntime !== null) {
+      if (cachedRuntime.exports.mem.buffer !== cachedBuffer) {
+        cachedRuntime = bindRuntimeViews(cachedRuntime.exports, cachedRuntime.byteLength);
+      }
+      touchIdleTimer();
     }
     return cachedRuntime;
   }
@@ -86,10 +129,13 @@ export function getCapsuleWasmRuntime(): CapsuleWasmRuntime | null {
   }
   try {
     const bytes = decodeBase64(CAPSULE_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod);
+    if (!cachedModule) {
+      cachedModule = new WebAssembly.Module(bytes);
+    }
+    const inst = new WebAssembly.Instance(cachedModule);
     const exports = inst.exports as unknown as CapsuleKernelExports;
     cachedRuntime = bindRuntimeViews(exports, bytes.byteLength);
+    touchIdleTimer();
     return cachedRuntime;
   } catch {
     cachedRuntime = null;
