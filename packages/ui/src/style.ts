@@ -1,5 +1,3 @@
-// The overlay's CSS, kept with the code so the package has no asset pipeline. Every rule
-// is under `.aw-ui`, so nothing leaks into the page.
 import { ARRIVAL_CSS } from './arrival-style.ts';
 import { MOBILE_PORTRAIT_CSS } from './mobile-portrait-style.ts';
 

@@ -183,7 +183,7 @@ async function bootRoute(
 function checkHud(label: string): void {
   const boxes = [
     ...document.querySelectorAll(
-      '.aw-panel, .aw-first-light, .aw-water-house, .aw-lock-hint.aw-show, .aw-sw-entry__pill, .aw-report-trigger, .aw-eh-trigger, .aw-sd-pill, .aw-se-pill',
+      '.aw-panel, .aw-first-light, .aw-water-house, .aw-lock-hint.aw-show, .aw-sw-entry__pill, .aw-report-trigger, .aw-eh-trigger, .aw-sd-pill, .aw-se-pill, .aw-live-presence',
     ),
   ].flatMap((el) => {
     const rect = visibleRect(el);
@@ -197,7 +197,7 @@ function checkHud(label: string): void {
     }
   }
   for (const button of document.querySelectorAll<HTMLButtonElement>(
-    '.aw-water-house button, .aw-privacy-trigger, .aw-privacy-card button, .aw-tooldock-open, .aw-fl-dismiss, .aw-report-trigger, .aw-sw-entry__pill',
+    '.aw-water-house button, .aw-privacy-trigger, .aw-privacy-card button, .aw-tooldock-open, .aw-fl-dismiss, .aw-report-trigger, .aw-sw-entry__pill, .aw-live-presence button',
   )) {
     const r = visibleRect(button);
     if (!r) continue;
@@ -405,7 +405,9 @@ describe('minimal default HUD on bare / (#5224)', () => {
   });
 
   it('keeps Report and Back to solo in reach on a shared arrival (#6894)', async () => {
-    sk = await bootRoute('?telemetry=off', { pathname: '/w/sill-weir/fon-bol/21.855,-29.768' });
+    sk = await bootRoute('?flags=live-presence,shared-edits&telemetry=off', {
+      pathname: '/w/sill-weir/fon-bol/21.855,-29.768',
+    });
     const report = mountReportPanel({ doc: document, candidates: () => [], send: vi.fn() });
     try {
       const back = await vi.waitFor(() => {
@@ -422,6 +424,7 @@ describe('minimal default HUD on bare / (#5224)', () => {
       ] as const) {
         await page.viewport(w, h);
         await new Promise((r) => setTimeout(r, 60));
+        expect(visibleRect(document.querySelector('.aw-live-presence'))).not.toBeNull();
         expect(visibleRect(back)).not.toBeNull();
         expect(visibleRect(report.trigger)).not.toBeNull();
         checkHud(`shared ${w}x${h}`);
@@ -434,6 +437,29 @@ describe('minimal default HUD on bare / (#5224)', () => {
     } finally {
       report.destroy();
     }
+  });
+
+  it('moves focus into idle Craft from Tools and returns it on collapse (#6894)', async () => {
+    sk = await bootRoute('?telemetry=off');
+    const tools = document.querySelector<HTMLButtonElement>('.aw-tooldock-open');
+    const craft = document.querySelector<HTMLButtonElement>('.aw-p-craft .aw-collapse');
+    assert(tools && craft);
+    expect(visibleRect(craft)).toBeNull();
+    tools.focus();
+    tools.click();
+    const action = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>(
+        'dialog[open] button[data-tool-id="craft"]',
+      );
+      assert(button);
+      return button;
+    });
+    action.click();
+    await vi.waitFor(() => expect(document.activeElement).toBe(craft));
+    expect(visibleRect(craft)).not.toBeNull();
+    craft.click();
+    expect(visibleRect(craft)).toBeNull();
+    expect(document.activeElement).toBe(tools);
   });
 
   it('opens tucked History from Tools search and returns keyboard focus (#6894)', async () => {

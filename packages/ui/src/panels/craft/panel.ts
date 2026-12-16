@@ -297,6 +297,14 @@ const panel: Panel = {
     let piloting = false;
     const header = collapsibleHeader('Craft', body, false);
     el.append(styleEl, header.heading, body);
+    header.button.addEventListener('click', () => {
+      if (destroyed || piloting) return;
+      const tools = el
+        .closest('.aw-ui:not(.aw-phone)')
+        ?.querySelector<HTMLButtonElement>('.aw-p-tool-dock:not([hidden]) .aw-tooldock-open');
+      // The collapsed idle disclosure has no resting hit target when Tools is present.
+      if (tools) (header.isExpanded() ? header.button : tools).focus();
+    });
 
     let lastScaleX = '';
     return {
