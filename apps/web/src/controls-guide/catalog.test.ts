@@ -1,5 +1,8 @@
 import { defaultBindings } from '@arcward/input';
 import { expect, it } from 'vitest';
+import { shouldToggleFlightAutopilotKey } from '../flight-autopilot/model.ts';
+import { shouldIgnoreFlightDeckHotkey } from '../flight-deck/boot.ts';
+import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import { buildControlGroups, DEFAULT_CONTROLS_A11Y } from './bindings.ts';
 import { conflicts, keyboardCatalog } from './catalog.ts';
 
@@ -13,6 +16,35 @@ it('gives every entry an owner and every simultaneous physical chord one command
   expect(conflicts(commands)).toEqual([]);
   const clash = keyboardCatalog({ bindings: { ...defaultBindings, jump: ['KeyH'] } });
   expect(conflicts(clash)).toContainEqual(['KeyH', 'jump', 'clean']);
+});
+
+it('matches the actual flight guards on a non-US keyboard with Mac Option', () => {
+  const catalog = keyboardCatalog({ layout: new Map([['KeyF', 'é']]) });
+  for (const id of ['deck', 'autopilot']) {
+    const command = catalog.find((c) => c.id === id);
+    const chord = command?.resolved[0]?.split('+') ?? [];
+    const event = {
+      code: chord.at(-1) ?? '',
+      altKey: chord.includes('Alt'),
+      shiftKey: chord.includes('Shift'),
+      ctrlKey: false,
+      metaKey: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 0,
+      defaultPrevented: false,
+      target: null,
+    };
+    const accepts = (e: typeof event) =>
+      id === 'deck' ? !shouldIgnoreFlightDeckHotkey(e, null) : shouldToggleFlightAutopilotKey(e);
+    expect(accepts(event)).toBe(true);
+    expect(accepts({ ...event, repeat: true })).toBe(false);
+    expect(accepts({ ...event, ctrlKey: true })).toBe(false);
+    expect(accepts({ ...event, keyCode: 229 })).toBe(false);
+    expect(localizeShortcutLabel(command?.keys ?? '', { platform: 'MacIntel' })).toBe(
+      id === 'deck' ? '⌥ Option+Shift+É' : '⌥ Option+Shift+=',
+    );
+  }
 });
 
 it('distinguishes disabled features, mode and building overrides, not display legends', () => {

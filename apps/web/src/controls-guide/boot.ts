@@ -947,6 +947,7 @@ export function attachControlsGuide(
     renderDialogContent();
     returnFocusEl = (doc?.activeElement as HTMLElement | null) ?? triggerBtn;
     try {
+      app.input?.releaseAll?.();
       app.exitPointerLock?.();
     } catch {
       // Ignore pointer-lock exit failures on headless/mocked environments.

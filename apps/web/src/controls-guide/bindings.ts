@@ -253,7 +253,11 @@ export function buildControlGroups(
   const collisions = conflicts(commands);
   const rows = (group: ControlBindingGroupId): ControlBindingRow[] =>
     commands
-      .filter((c) => c.group === group)
+      .filter(
+        (c) =>
+          c.group === group &&
+          (mode === 'keyboard' || (c.owner !== 'input' && c.owner !== 'interaction-v2')),
+      )
       .map((c) => {
         const clash = collisions.find(([, a, b]) => a === c.id || b === c.id);
         if (!clash) return c;
@@ -362,7 +366,9 @@ export function buildControlGroups(
   if (mode === 'keyboard') {
     const jump = commands.find((c) => c.id === 'jump');
     const dive = commands.find((c) => c.id === 'crouch');
-    const diveKey = customGroupDisplay(customBindings, 'crouch', 'pointer-key') ?? 'C';
+    const diveKey = dive?.resolved.includes('KeyC')
+      ? state.layout?.get('KeyC')?.toUpperCase() || 'C'
+      : dive?.keys;
     movement.push({
       owner: 'input',
       action: 'Ring Glider (Soar)',
@@ -371,17 +377,13 @@ export function buildControlGroups(
       devices: ['keyboard', 'gamepad'],
     });
   } else {
-    movement.splice(
-      0,
-      movement.findIndex((c) => c.owner === 'flight-autopilot'),
-      ...traversalRows.map((row) => ({ ...row, owner: 'input' })),
-    );
-    world[0] = {
+    movement.unshift(...traversalRows.map((row) => ({ ...row, owner: 'input' })));
+    world.unshift({
       owner: 'input',
       action: 'Survey Surface / Landmark',
       keys: surveyKey,
       devices: ['mouse', 'gamepad'],
-    };
+    });
   }
   const navigation = rows('navigation-tools');
   navigation.push({
