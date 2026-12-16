@@ -300,7 +300,6 @@
   "packages/sim/src/player/system.ts": 605,
   "packages/sim/src/presence/cluster.ts": 918,
   "packages/sim/src/replay/codec.ts": 962,
-  "packages/sim/src/rim-ascender/model.ts": 1676,
   "packages/sim/src/ring-repairs/log.ts": 634,
   "packages/sim/src/system-space/system.ts": 692,
   "packages/sim/src/thermals/field.ts": 717,
