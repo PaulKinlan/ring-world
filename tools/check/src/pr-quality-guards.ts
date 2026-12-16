@@ -31,15 +31,10 @@ function buildRenderPassAllowlist(
 
 /** Pre-existing `packages/render/src/<feature>/pass.ts` standalone `beginRenderPass(` blocks lacking `applySharedColorViewport(`. */
 export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
-  buildRenderPassAllowlist(
-    [
-      'arch-optics atmosphere avatars blossom-drift craft-sonic-cone debug',
-      'geothermal-plumes habitat-lights hero-landmarks prepass reef-shoals rim-spires',
-      'sea-traffic shader-debug sky-delighters sky-flocks sky-living-artefact sky-riders',
-      'starship-docks system-space water world-markings',
-    ].join(' '),
-    { atmosphere: 2, prepass: 3, water: 2 },
-  );
+  buildRenderPassAllowlist('atmosphere avatars prepass world-markings', {
+    atmosphere: 2,
+    prepass: 3,
+  });
 
 /** Pre-existing `performance.now()` calls inside `encode()` on `origin/main` (strictly capped). */
 export const LEGACY_ENCODE_PERF_NOW_ALLOWLIST: Readonly<Record<string, number>> = {
@@ -94,6 +89,8 @@ export interface PrQualityGuardAllowlists {
 
 const PASS_ORDER_CLOUD_OFFSET_RE = /(?:=|return|:)\s*PASS_ORDER\s*\.\s*clouds\s*\+\s*(\d+)/g;
 const BEGIN_RENDER_PASS_RE = /\bbeginRenderPass\s*\(/g;
+const BEGIN_RENDER_PASS_SEARCH_RE = /\bbeginRenderPass\s*\(/;
+const PASS_END_CALL_SEARCH_RE = /(?:\?\.|\.)\s*end\s*\(/;
 const APPLY_SHARED_VIEWPORT_RE = /\bapplySharedColorViewport\s*\(/;
 const ENCODE_SIG_RE = /\bencode\s*\(/g;
 const PERF_NOW_RE = /\bperformance\s*\.\s*now\s*\(/g;
@@ -126,30 +123,90 @@ function lineAt(text: string, index: number): number {
   return lines;
 }
 
-function findEnclosingBlockEnd(text: string, pos: number): number {
-  const stack: number[] = [];
-  for (let i = 0; i < pos; i++) {
-    const ch = text[i];
-    if (ch === '{') stack.push(i);
-    else if (ch === '}') stack.pop();
+function isBranchBlockBrace(text: string, openBrace: number): boolean {
+  const head = text.slice(0, openBrace).trimEnd();
+  if (/\belse$/.test(head)) return true;
+  if (!head.endsWith(')')) return false;
+  const openParen = findMatchingDelim(head, head.length - 1, '(', ')', -1);
+  return openParen > 0 && /\bif$/.test(head.slice(0, openParen).trimEnd());
+}
+
+function findElseChainEnd(text: string, branchClose: number, outerLimit: number): number {
+  let end = branchClose;
+  while (end < outerLimit) {
+    const elseM = /^\s*else\b/.exec(text.slice(end, outerLimit));
+    if (!elseM) break;
+    let next = end + elseM[0].length;
+    const ifM = /^\s*if\s*\(/.exec(text.slice(next, outerLimit));
+    if (ifM) {
+      const closeParen = findMatchingDelim(text, next + ifM[0].length - 1, '(', ')');
+      if (closeParen === -1) break;
+      next = closeParen + 1;
+    }
+    const braceM = /^\s*\{/.exec(text.slice(next, outerLimit));
+    if (!braceM) break;
+    const close = findMatchingDelim(text, next + braceM[0].length - 1, '{', '}');
+    if (close === -1) break;
+    end = close + 1;
   }
-  const open = stack.at(-1);
-  if (open === undefined) return text.length;
-  const close = findMatchingDelim(text, open, '{', '}');
-  return close === -1 ? text.length : close + 1;
+  return end;
+}
+
+function passHasViewportBeforeBoundary(
+  text: string,
+  sliceStart: number,
+  scanFrom: number,
+  limit: number,
+): boolean {
+  const tail = text.slice(scanFrom, limit);
+  const endMatch = PASS_END_CALL_SEARCH_RE.exec(tail);
+  const nextBegin = BEGIN_RENDER_PASS_SEARCH_RE.exec(tail);
+  let end = endMatch ? scanFrom + endMatch.index : limit;
+  if (nextBegin) end = Math.min(end, scanFrom + nextBegin.index);
+  return APPLY_SHARED_VIEWPORT_RE.test(text.slice(sliceStart, end));
+}
+
+function hasPairedViewportCall(text: string, beginIdx: number): boolean {
+  const stack: number[] = [];
+  for (let i = 0; i < beginIdx; i++) {
+    if (text[i] === '{') stack.push(i);
+    else if (text[i] === '}') stack.pop();
+  }
+  const branchOpens: number[] = [];
+  while (stack.length > 0 && isBranchBlockBrace(text, stack.at(-1) as number)) {
+    branchOpens.push(stack.pop() as number);
+  }
+  const outerOpen = stack.at(-1);
+  const outerClose =
+    outerOpen === undefined ? text.length : findMatchingDelim(text, outerOpen, '{', '}');
+  const outerLimit = outerClose === -1 ? text.length : outerClose + 1;
+  const scanStart = beginIdx + 'beginRenderPass('.length;
+  if (branchOpens.length === 0) {
+    return passHasViewportBeforeBoundary(text, beginIdx, scanStart, outerLimit);
+  }
+  let chainEnd = beginIdx;
+  for (const branchOpen of branchOpens) {
+    const close = findMatchingDelim(text, branchOpen, '{', '}');
+    if (close === -1) continue;
+    const branchClose = close + 1;
+    if (passHasViewportBeforeBoundary(text, beginIdx, scanStart, branchClose)) return true;
+    chainEnd = Math.max(chainEnd, findElseChainEnd(text, branchClose, outerLimit));
+  }
+  return passHasViewportBeforeBoundary(text, chainEnd, chainEnd, outerLimit);
 }
 
 function findMatchingDelim(
   text: string,
-  openIndex: number,
+  startIdx: number,
   openChar: string,
   closeChar: string,
+  step: 1 | -1 = 1,
 ): number {
   let depth = 0;
-  for (let i = openIndex; i < text.length; i++) {
+  for (let i = startIdx; i >= 0 && i < text.length; i += step) {
     const ch = text[i];
-    if (ch === openChar) depth++;
-    else if (ch === closeChar) {
+    if (ch === (step === 1 ? openChar : closeChar)) depth++;
+    else if (ch === (step === 1 ? closeChar : openChar)) {
       depth--;
       if (depth === 0) return i;
     }
@@ -175,12 +232,9 @@ function listRuntimeCssOrTsFiles(dir: string): string[] {
   return out.sort();
 }
 
-function pushNewlinesOnly(chunks: string[], text: string, start: number, end: number): void {
-  for (let i = start; i < end; i++) {
-    if (text.charCodeAt(i) === 10) chunks.push('\n');
-    else chunks.push(' ');
-  }
-}
+const pushNewlinesOnly = (chunks: string[], text: string, start: number, end: number): void => {
+  chunks.push(text.slice(start, end).replace(/[^\n]/g, ' '));
+};
 
 /**
  * Extracts CSS-bearing string literals from comment-stripped TypeScript (`isCss=false`),
@@ -355,43 +409,35 @@ function scanRenderDirectory(
       const missingLines: number[] = [];
       for (const bm of code.matchAll(BEGIN_RENDER_PASS_RE)) {
         const idx = bm.index ?? 0;
-        const blockEnd = findEnclosingBlockEnd(code, idx);
-        if (!APPLY_SHARED_VIEWPORT_RE.test(code.slice(idx, blockEnd))) {
+        if (!hasPairedViewportCall(code, idx)) {
           missingLines.push(lineAt(code, idx));
         }
       }
-      if (missingLines.length > 0) {
-        let allowed = 0;
-        if (missingViewportAllow instanceof Set) {
-          allowed = missingViewportAllow.has(rel) ? missingLines.length : 0;
-        } else {
-          const allowMap = missingViewportAllow as Readonly<Record<string, number>>;
-          allowed = Object.hasOwn(allowMap, rel) ? (allowMap[rel] ?? 0) : 0;
-        }
-        for (const line of missingLines.slice(allowed)) {
-          errors.push(
-            `${rel}:${line}: standalone 'beginRenderPass(' must pair with 'applySharedColorViewport(' so scaled internal render targets draw to the right viewport`,
-          );
-        }
+      const allowed =
+        missingViewportAllow instanceof Set
+          ? missingViewportAllow.has(rel)
+            ? missingLines.length
+            : 0
+          : Object.hasOwn(missingViewportAllow, rel)
+            ? ((missingViewportAllow as Readonly<Record<string, number>>)[rel] ?? 0)
+            : 0;
+      for (const line of missingLines.slice(allowed)) {
+        errors.push(
+          `${rel}:${line}: standalone 'beginRenderPass(' must pair with 'applySharedColorViewport(' so scaled internal render targets draw to the right viewport`,
+        );
       }
     }
 
     if (mayPerfNow) {
       const perfLines: number[] = [];
       for (const m of code.matchAll(ENCODE_SIG_RE)) {
-        const openParen = (m.index ?? 0) + m[0].length - 1;
-        const closeParen = findMatchingDelim(code, openParen, '(', ')');
-        if (closeParen === -1) continue;
-        const brace = code.indexOf('{', closeParen + 1);
-        if (brace === -1) continue;
-        const headerGap = code.slice(closeParen + 1, brace);
-        if (headerGap.includes(';')) continue;
+        const closeParen = findMatchingDelim(code, (m.index ?? 0) + m[0].length - 1, '(', ')');
+        const brace = closeParen === -1 ? -1 : code.indexOf('{', closeParen + 1);
+        if (brace === -1 || code.slice(closeParen + 1, brace).includes(';')) continue;
         const closeBrace = findMatchingDelim(code, brace, '{', '}');
-        const bodyEnd = closeBrace === -1 ? code.length : closeBrace + 1;
-        const body = code.slice(brace, bodyEnd);
-        for (const pm of body.matchAll(PERF_NOW_RE)) {
+        const body = code.slice(brace, closeBrace === -1 ? code.length : closeBrace + 1);
+        for (const pm of body.matchAll(PERF_NOW_RE))
           perfLines.push(lineAt(code, brace + (pm.index ?? 0)));
-        }
       }
       const allowed = Object.hasOwn(perfAllow, rel) ? (perfAllow[rel] ?? 0) : 0;
       for (const line of perfLines.slice(allowed)) {
@@ -402,10 +448,7 @@ function scanRenderDirectory(
     }
 
     if (mayRingGen) {
-      const genLines: number[] = [];
-      for (const m of code.matchAll(RING_GEN_RE)) {
-        genLines.push(lineAt(code, m.index ?? 0));
-      }
+      const genLines = [...code.matchAll(RING_GEN_RE)].map((m) => lineAt(code, m.index ?? 0));
       const allowed = Object.hasOwn(ringGenAllow, rel) ? (ringGenAllow[rel] ?? 0) : 0;
       for (const line of genLines.slice(allowed)) {
         errors.push(`${rel}:${line}: replace non-existent 'ring.gen' with 'ring.generator'`);
@@ -418,15 +461,11 @@ function scanRenderDirectory(
       if (features.size <= 1) continue;
       const allowed = Object.hasOwn(legacyOffsets, offset) ? legacyOffsets[offset] : undefined;
       const allowedSet = allowed ? new Set(allowed) : null;
-      const allAllowed =
-        allowedSet !== null && [...features.keys()].every((feat) => allowedSet.has(feat));
-      if (allAllowed) continue;
-
-      const sites = [...features.entries()]
-        .sort((a, b) => a[0].localeCompare(b[0]))
-        .map(([feat, loc]) => `${feat} (${loc})`)
-        .join(', ');
-      for (const [feat, loc] of [...features.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      if (allowedSet !== null && [...features.keys()].every((feat) => allowedSet.has(feat)))
+        continue;
+      const sorted = [...features.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+      const sites = sorted.map(([feat, loc]) => `${feat} (${loc})`).join(', ');
+      for (const [feat, loc] of sorted) {
         if (allowedSet?.has(feat)) continue;
         errors.push(
           `${loc}: duplicate PASS_ORDER.clouds + ${offset} (${310 + offset}) collides across render passes: ${sites}`,
@@ -439,40 +478,25 @@ function scanRenderDirectory(
 }
 
 /** Rule 1: Flag duplicate `PASS_ORDER.clouds + N` assignments across `packages/render/src/<feature>/*.ts`. */
-export function checkPassOrderUniqueness(
+export const checkPassOrderUniqueness = (
   root: string,
   allowlists: PrQualityGuardAllowlists = {},
-): string[] {
-  return scanRenderDirectory(root, allowlists, {
-    passOrder: true,
-    renderHygiene: false,
-    ringGen: false,
-  });
-}
+): string[] =>
+  scanRenderDirectory(root, allowlists, { passOrder: true, renderHygiene: false, ringGen: false });
 
 /** Rule 2: Require `applySharedColorViewport` alongside `beginRenderPass(` and ban `performance.now()` in `encode()`. */
-export function checkRenderPassHygiene(
+export const checkRenderPassHygiene = (
   root: string,
   allowlists: PrQualityGuardAllowlists = {},
-): string[] {
-  return scanRenderDirectory(root, allowlists, {
-    passOrder: false,
-    renderHygiene: true,
-    ringGen: false,
-  });
-}
+): string[] =>
+  scanRenderDirectory(root, allowlists, { passOrder: false, renderHygiene: true, ringGen: false });
 
 /** Rule 3: Forbid legacy `ring.gen` / `ring?.gen` property access in `packages/render/src/**` (use `ring.generator`). */
-export function checkRingGenProperty(
+export const checkRingGenProperty = (
   root: string,
   allowlists: PrQualityGuardAllowlists = {},
-): string[] {
-  return scanRenderDirectory(root, allowlists, {
-    passOrder: false,
-    renderHygiene: false,
-    ringGen: true,
-  });
-}
+): string[] =>
+  scanRenderDirectory(root, allowlists, { passOrder: false, renderHygiene: false, ringGen: true });
 
 /** Rule 4: Flag `Math.floor(ctx.tilesAround0 / step)` inside `packages/worldgen/src/generators/*.ts`. */
 export function checkWorldgenNonPotWrap(
@@ -516,58 +540,42 @@ interface ParsedCssRule {
   readonly line: number;
 }
 
-function splitCssSelectors(selText: string): string[] {
-  const out: string[] = [];
+function findTopLevelBreak(sel: string, stopRe: RegExp, fromLast: boolean): number[] {
+  const hits: number[] = [];
   let paren = 0;
   let bracket = 0;
-  let start = 0;
-  for (let i = 0; i < selText.length; i++) {
-    const ch = selText[i];
+  for (let i = 0; i < sel.length; i++) {
+    const ch = sel[i] as string;
     if (ch === '(') paren++;
     else if (ch === ')' && paren > 0) paren--;
     else if (ch === '[') bracket++;
     else if (ch === ']' && bracket > 0) bracket--;
-    else if (ch === ',' && paren === 0 && bracket === 0) {
-      const part = selText.slice(start, i).trim();
-      if (part) out.push(part);
-      start = i + 1;
+    else if (paren === 0 && bracket === 0 && stopRe.test(ch)) {
+      if (fromLast) hits[0] = i;
+      else hits.push(i);
     }
+  }
+  return hits;
+}
+
+function splitCssSelectors(selText: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  for (const idx of findTopLevelBreak(selText, /,/, false)) {
+    const part = selText.slice(start, idx).trim();
+    if (part) out.push(part);
+    start = idx + 1;
   }
   const tail = selText.slice(start).trim();
   if (tail) out.push(tail);
   return out;
 }
 
-function subjectCssCompound(sel: string): string {
-  let paren = 0;
-  let bracket = 0;
-  let lastBreak = -1;
-  for (let i = 0; i < sel.length; i++) {
-    const ch = sel[i];
-    if (ch === '(') paren++;
-    else if (ch === ')' && paren > 0) paren--;
-    else if (ch === '[') bracket++;
-    else if (ch === ']' && bracket > 0) bracket--;
-    else if (
-      paren === 0 &&
-      bracket === 0 &&
-      (ch === ' ' || ch === '\t' || ch === '\n' || ch === '>' || ch === '+' || ch === '~')
-    ) {
-      lastBreak = i;
-    }
-  }
-  return sel.slice(lastBreak + 1);
-}
+const subjectCssCompound = (sel: string): string =>
+  sel.slice((findTopLevelBreak(sel, /[\s>+~]/, true)[0] ?? -1) + 1);
 
-function compareSpecificity(x: CssSpecificity, y: CssSpecificity): number {
-  if (x[0] !== y[0]) return x[0] - y[0];
-  if (x[1] !== y[1]) return x[1] - y[1];
-  return x[2] - y[2];
-}
-
-function formatSpecificity(s: CssSpecificity): string {
-  return `(${s[0]},${s[1]},${s[2]})`;
-}
+const compareSpecificity = (x: CssSpecificity, y: CssSpecificity): number =>
+  x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
 
 function stripPseudoWrapperArgs(
   sel: string,
@@ -620,26 +628,20 @@ function selectorSpecificity(sel: string): CssSpecificity {
     c += best[2];
   });
 
-  s = s.replace(/::[a-zA-Z_-][a-zA-Z0-9_-]*/g, () => {
-    c++;
-    return ' ';
-  });
-  s = s.replace(/\[[^\]]*\]/g, () => {
-    b++;
-    return ' ';
-  });
-  s = s.replace(/#[a-zA-Z_-][a-zA-Z0-9_-]*/g, () => {
-    a++;
-    return ' ';
-  });
-  s = s.replace(/\.[a-zA-Z_-][a-zA-Z0-9_-]*/g, () => {
-    b++;
-    return ' ';
-  });
-  s = s.replace(/:[a-zA-Z_-][a-zA-Z0-9_-]*/g, () => {
-    b++;
-    return ' ';
-  });
+  for (const [re, slot] of [
+    [/::[a-zA-Z_-][a-zA-Z0-9_-]*/g, 2],
+    [/\[[^\]]*\]/g, 1],
+    [/#[a-zA-Z_-][a-zA-Z0-9_-]*/g, 0],
+    [/\.[a-zA-Z_-][a-zA-Z0-9_-]*/g, 1],
+    [/:[a-zA-Z_-][a-zA-Z0-9_-]*/g, 1],
+  ] as const) {
+    s = s.replace(re, () => {
+      if (slot === 0) a++;
+      else if (slot === 1) b++;
+      else c++;
+      return ' ';
+    });
+  }
   for (const tok of s.split(/[\s>+~]+/)) {
     if (!tok || tok === '*' || tok === 'EXPR') continue;
     if (/^[a-zA-Z][a-zA-Z0-9-]*$/.test(tok)) c++;
@@ -773,7 +775,7 @@ function scanForcedColorsCss(
                 if (!specHits.has(key)) {
                   specHits.set(
                     key,
-                    `${rel}:${fcLowRule.line}: @media (forced-colors: active) rule for '${cls}' (${formatSpecificity(selectorSpecificity(fcLowRule.selectors[0] ?? cls))}) is overridden by '${sOut}' (${formatSpecificity(specOut)}) at line ${rOut.line}; match state specificity inside @media (forced-colors: active)`,
+                    `${rel}:${fcLowRule.line}: @media (forced-colors: active) rule for '${cls}' (${selectorSpecificity(fcLowRule.selectors[0] ?? cls).join(',')}) is overridden by '${sOut}' (${specOut.join(',')}) at line ${rOut.line}; match state specificity inside @media (forced-colors: active)`,
                   );
                 }
               }
@@ -813,41 +815,35 @@ function scanForcedColorsCss(
 }
 
 /** Rule 5a: Flag `@media (forced-colors: active)` button CSS rules using `Canvas`/`CanvasText`. */
-export function checkForcedColorsButtons(
+export const checkForcedColorsButtons = (
   root: string,
   allowlists: PrQualityGuardAllowlists = {},
   dirs: readonly string[] = ['apps/web/src', 'packages/ui/src'],
-): string[] {
-  return scanForcedColorsCss(root, allowlists, dirs, { buttons: true, states: false });
-}
+): string[] => scanForcedColorsCss(root, allowlists, dirs, { buttons: true, states: false });
 
 /** Rule 5b: Flag `@media (forced-colors: active)` specificity overrides and missing `:focus-visible` `Highlight`. */
-export function checkForcedColorsStates(
+export const checkForcedColorsStates = (
   root: string,
   allowlists: PrQualityGuardAllowlists = {},
   dirs: readonly string[] = ['apps/web/src', 'packages/ui/src'],
-): string[] {
-  return scanForcedColorsCss(root, allowlists, dirs, { buttons: false, states: true });
-}
+): string[] => scanForcedColorsCss(root, allowlists, dirs, { buttons: false, states: true });
 
 /** Runs all 5 static PR quality guards across the repository (`Closes #3110`). */
-export function checkPrQualityGuards(
+export const checkPrQualityGuards = (
   root: string,
   allowlists: PrQualityGuardAllowlists = {},
-): string[] {
-  return [
-    ...scanRenderDirectory(root, allowlists, {
-      passOrder: true,
-      renderHygiene: true,
-      ringGen: true,
-    }),
-    ...checkWorldgenNonPotWrap(root, allowlists),
-    ...scanForcedColorsCss(root, allowlists, ['apps/web/src', 'packages/ui/src'], {
-      buttons: true,
-      states: true,
-    }),
-  ];
-}
+): string[] => [
+  ...scanRenderDirectory(root, allowlists, {
+    passOrder: true,
+    renderHygiene: true,
+    ringGen: true,
+  }),
+  ...checkWorldgenNonPotWrap(root, allowlists),
+  ...scanForcedColorsCss(root, allowlists, ['apps/web/src', 'packages/ui/src'], {
+    buttons: true,
+    states: true,
+  }),
+];
 
 export type ReviewPillar =
   | 'correctness'

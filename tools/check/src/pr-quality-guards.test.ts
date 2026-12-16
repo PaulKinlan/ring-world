@@ -15,6 +15,7 @@ import {
   LEGACY_FORCED_COLORS_BUTTON_ALLOWLIST,
   LEGACY_FORCED_COLORS_FOCUS_ALLOWLIST,
   LEGACY_FORCED_COLORS_SPECIFICITY_ALLOWLIST,
+  LEGACY_MISSING_VIEWPORT_PASSES,
   LEGACY_WORLDGEN_NON_POT_WRAP_ALLOWLIST,
   pillarsForPaths,
   type ReviewPillar,
@@ -249,6 +250,109 @@ describe('checkPrQualityGuards isolated regression suite (#5447)', () => {
         expect(fcBtnErrs).toHaveLength(1);
         expect(fcStateErrs.some((e) => e.includes('Highlight'))).toBe(true);
         expect(fcStateErrs.some((e) => e.includes('overridden'))).toBe(true);
+      },
+    );
+  });
+
+  it('recognizes if/else shared-pass branches cleanly while catching missing/sequential/branch-local gaps (#6847)', () => {
+    expect(LEGACY_MISSING_VIEWPORT_PASSES).toEqual({
+      'packages/render/src/atmosphere/pass.ts': 2,
+      'packages/render/src/avatars/pass.ts': 1,
+      'packages/render/src/prepass/pass.ts': 3,
+      'packages/render/src/world-markings/pass.ts': 1,
+    });
+
+    // 1. Both if(shared)/else(beginRenderPass) and dual if(begin)/else(begin) with post-chain applySharedColorViewport PASS.
+    withTempWorkspace(
+      {
+        'packages/render/src/branch-good/pass.ts': [
+          'export class BranchGoodPass {',
+          '  encode(ctx: any) {',
+          '    let pass: any = null;',
+          '    try {',
+          '      if (ctx.shared) { pass = ctx.shared.encoder; } else { pass = ctx.encoder.beginRenderPass({}); }',
+          '      applySharedColorViewport(pass, 640, 360, ctx.width, ctx.height);',
+          '      pass.draw(3);',
+          '    } finally { pass?.end(); }',
+          '  }',
+          '}',
+        ].join('\n'),
+        'packages/render/src/dual-branch-good/pass.ts': [
+          'export class DualBranchGoodPass {',
+          '  encode(ctx: any) {',
+          '    let pass: any = null;',
+          '    try {',
+          '      if (ctx.hw) { pass = ctx.encoder.beginRenderPass({ a: 1 }); }',
+          '      else { pass = ctx.encoder.beginRenderPass({ b: 1 }); }',
+          '      applySharedColorViewport(pass, 640, 360, ctx.width, ctx.height);',
+          '      pass.draw(3);',
+          '    } finally { pass?.end(); }',
+          '  }',
+          '}',
+        ].join('\n'),
+      },
+      (root) => {
+        expect(checkRenderPassHygiene(root, { missingViewport: {} })).toEqual([]);
+      },
+    );
+
+    // 2. else-branch beginRenderPass missing applySharedColorViewport FAILS.
+    withTempWorkspace(
+      {
+        'packages/render/src/branch-bad/pass.ts': [
+          'export class BranchBadPass {',
+          '  encode(ctx: any) {',
+          '    let pass: any = null;',
+          '    try {',
+          '      if (ctx.shared) { pass = ctx.shared.encoder; } else { pass = ctx.encoder.beginRenderPass({}); }',
+          '      pass.draw(3);',
+          '    } finally { pass?.end(); }',
+          '  }',
+          '}',
+        ].join('\n'),
+      },
+      (root) => {
+        const errs = checkRenderPassHygiene(root, { missingViewport: {} });
+        expect(errs).toHaveLength(1);
+        expect(errs[0]).toContain('branch-bad/pass.ts:5:');
+      },
+    );
+
+    // 3. Sequential beginRenderPass calls: first missing applySharedColorViewport MUST fail even when second calls it;
+    //    mutually-exclusive sibling else calling applySharedColorViewport MUST NOT mask an unprotected if branch.
+    withTempWorkspace(
+      {
+        'packages/render/src/seq-bad/pass.ts': [
+          'export class SeqBadPass {',
+          '  encode(ctx: any) {',
+          '    const p1 = ctx.encoder.beginRenderPass({});',
+          '    p1.draw(3);',
+          '    p1.end();',
+          '    const p2 = ctx.encoder.beginRenderPass({});',
+          '    applySharedColorViewport(p2, 640, 360, ctx.width, ctx.height);',
+          '    p2.end();',
+          '  }',
+          '}',
+        ].join('\n'),
+        'packages/render/src/sibling-bad/pass.ts': [
+          'export class SiblingBadPass {',
+          '  encode(ctx: any) {',
+          '    if (ctx.fast) {',
+          '      const p1 = ctx.encoder.beginRenderPass({});',
+          '      p1.draw(3);',
+          '    } else {',
+          '      const p2 = ctx.encoder.beginRenderPass({});',
+          '      applySharedColorViewport(p2, 640, 360, ctx.width, ctx.height);',
+          '    }',
+          '  }',
+          '}',
+        ].join('\n'),
+      },
+      (root) => {
+        const errs = checkRenderPassHygiene(root, { missingViewport: {} });
+        expect(errs).toHaveLength(2);
+        expect(errs.some((e) => e.includes('seq-bad/pass.ts:3:'))).toBe(true);
+        expect(errs.some((e) => e.includes('sibling-bad/pass.ts:4:'))).toBe(true);
       },
     );
   });
