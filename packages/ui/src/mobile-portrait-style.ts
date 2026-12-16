@@ -24,8 +24,8 @@ export const MOBILE_PORTRAIT_CSS = `
     min-height: 0;
   }
   .aw-panel { padding: 0.42em 0.62em; }
-  .aw-top-left { grid-area: tl; align-self: start; }
-  .aw-top-right { grid-area: tr; align-self: start; max-width: 48dvw; }
+  .aw-top-left { grid-area: tl; align-self: start; max-width: calc(50dvw - 12px); }
+  .aw-top-right { grid-area: tr; align-self: start; max-width: min(48dvw, calc(50dvw - 12px)); }
   .aw-bottom-left { grid-area: bl; align-self: end; }
   .aw-bottom-right { grid-area: br; align-self: end; align-items: flex-end; }
   .aw-ui .aw-area > .aw-panel,
