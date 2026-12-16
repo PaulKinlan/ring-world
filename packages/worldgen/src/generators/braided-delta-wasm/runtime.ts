@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { dcos, dsin } from '@arcward/detmath';
 import type { RingContext } from '../../context/ring-context.ts';
+import { createWasmIdleController } from '../../context/wasm-idle.ts';
 import { BRAIDED_DELTA_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const BRAIDED_DELTA_WASM_MAX_PAGES = 2;
@@ -144,11 +145,24 @@ let cachedModule: WebAssembly.Module | null = null;
 let cachedRuntime: BraidedDeltaWasmRuntime | null = null;
 let disabledForTest = false;
 
+const idleController = createWasmIdleController(() => {
+  cachedRuntime = null;
+});
+
+export function disposeBraidedDeltaWasmInstance(): void {
+  idleController.dispose();
+}
+
+export function getBraidedDeltaWasmMemoryBytesForTest(): number {
+  return cachedRuntime ? cachedRuntime.exports.mem.buffer.byteLength : 0;
+}
+
 export function setBraidedDeltaWasmDisabledForTest(disabled: boolean): void {
   disabledForTest = disabled;
 }
 
 export function resetBraidedDeltaWasmForTest(): void {
+  idleController.clear();
   cachedBytes = null;
   cachedModule = null;
   cachedRuntime = null;
@@ -175,7 +189,10 @@ export function getBraidedDeltaWasmModule(): WebAssembly.Module | null {
 
 function getOrCreateRuntime(): BraidedDeltaWasmRuntime | null {
   if (disabledForTest) return null;
-  if (cachedRuntime !== null) return cachedRuntime;
+  if (cachedRuntime !== null) {
+    idleController.touch();
+    return cachedRuntime;
+  }
   const mod = getBraidedDeltaWasmModule();
   if (!mod) return null;
   try {
@@ -208,6 +225,7 @@ function getOrCreateRuntime(): BraidedDeltaWasmRuntime | null {
       localSeed: 0,
       localOct: -1,
     };
+    idleController.touch();
     return cachedRuntime;
   } catch {
     return null;
@@ -338,6 +356,7 @@ export function evalBraidedDeltaTileWasm(
   const material = new Uint8Array(MAT_COUNT);
   material.set(rt.outMatView);
 
+  idleController.touch();
   return {
     heights,
     material,
