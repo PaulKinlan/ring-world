@@ -44,9 +44,33 @@ export interface MutableHydroSkimmerWasmSummary {
   sampleCount: number;
 }
 
+const IDLE_DISPOSE_MS = 1000;
+
 let wasmEnabled = true;
+let wasmInitFailed = false;
+let cachedModule: WebAssembly.Module | null = null;
 let cachedInstance: HydroSkimmerWasmInstance | null = null;
-let initAttempted = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer(): void {
+  if (idleTimer !== null) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+/** Releases the live 64 KiB WASM instance + linear memory while retaining the compiled Module. */
+export function disposeHydroSkimmerWasmInstance(): void {
+  clearIdleTimer();
+  cachedInstance = null;
+}
+
+function touchIdleTimer(): void {
+  clearIdleTimer();
+  const timer = setTimeout(disposeHydroSkimmerWasmInstance, IDLE_DISPOSE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  idleTimer = timer;
+}
 
 function normZero(n: number): number {
   return !Number.isFinite(n) || n === 0 ? 0 : n;
@@ -59,46 +83,68 @@ function regimeFromCode(code: number): HydroSkimmerRegime {
 }
 
 function ensureHydroSkimmerWasmInstance(): HydroSkimmerWasmInstance | null {
-  if (cachedInstance !== null) return cachedInstance;
-  if (initAttempted) return null;
-  initAttempted = true;
+  if (cachedInstance !== null) {
+    touchIdleTimer();
+    return cachedInstance;
+  }
+  if (wasmInitFailed) return null;
 
   if (
     typeof WebAssembly === 'undefined' ||
     typeof WebAssembly.Module !== 'function' ||
     typeof WebAssembly.Instance !== 'function'
   ) {
+    wasmInitFailed = true;
     return null;
   }
 
   try {
-    const bytes = getHydroSkimmerWasmBytes();
-    if (bytes.byteLength === 0 || bytes.byteLength > HYDRO_SKIMMER_WASM_MAX_BYTES) {
-      return null;
+    if (cachedModule === null) {
+      const bytes = getHydroSkimmerWasmBytes();
+      if (bytes.byteLength === 0 || bytes.byteLength > HYDRO_SKIMMER_WASM_MAX_BYTES) {
+        wasmInitFailed = true;
+        return null;
+      }
+      const mod = new WebAssembly.Module(bytes);
+      if (WebAssembly.Module.imports(mod).length !== 0) {
+        wasmInitFailed = true;
+        return null;
+      }
+      cachedModule = mod;
     }
-    const mod = new WebAssembly.Module(bytes);
-    if (WebAssembly.Module.imports(mod).length !== 0) {
-      return null;
-    }
-    const instance = new WebAssembly.Instance(mod);
+    const instance = new WebAssembly.Instance(cachedModule);
     const exports = instance.exports as unknown as Partial<HydroSkimmerKernelExports>;
     if (!exports.memory || typeof exports.solve_run !== 'function') {
+      wasmInitFailed = true;
       return null;
     }
     if (exports.memory.buffer.byteLength !== HYDRO_SKIMMER_WASM_PAGE_BYTES) {
+      wasmInitFailed = true;
       return null;
     }
     cachedInstance = {
       memory: exports.memory,
       f64: new Float64Array(exports.memory.buffer),
       solveRun: exports.solve_run,
-      byteLength: bytes.byteLength,
+      byteLength: HYDRO_SKIMMER_WASM_BYTE_LENGTH,
     };
+    touchIdleTimer();
     return cachedInstance;
   } catch {
+    wasmInitFailed = true;
     cachedInstance = null;
     return null;
   }
+}
+
+/** Test helper returning active WASM linear-memory byte size (`0` when idle-disposed). */
+export function getHydroSkimmerWasmMemoryBytesForTest(): number {
+  return cachedInstance ? cachedInstance.memory.buffer.byteLength : 0;
+}
+
+/** Test helper returning whether the compiled `WebAssembly.Module` is cached. */
+export function hasHydroSkimmerWasmCompiledModuleForTest(): boolean {
+  return cachedModule !== null;
 }
 
 /** Returns true when the zero-import hydro-skimmer WASM kernel compiled cleanly and is ready. */
@@ -118,8 +164,10 @@ export function isHydroSkimmerWasmEnabled(): boolean {
 
 /** Internal test helper to clear cached compilation state when testing fallback error paths. */
 export function resetHydroSkimmerWasmRuntimeForTests(): void {
+  clearIdleTimer();
   cachedInstance = null;
-  initAttempted = false;
+  cachedModule = null;
+  wasmInitFailed = false;
   wasmEnabled = true;
 }
 

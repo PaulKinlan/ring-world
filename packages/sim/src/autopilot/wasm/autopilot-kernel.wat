@@ -53,6 +53,13 @@
     (call $clamp (local.get $v) (global.get $Z) (global.get $ONE))
   )
 
+  (func $clamp2 (param $v v128) (param $lo v128) (param $hi v128) (result v128)
+    (v128.bitselect (local.get $lo)
+      (v128.bitselect (local.get $hi) (local.get $v) (f64x2.ge (local.get $v) (local.get $hi)))
+      (f64x2.le (local.get $v) (local.get $lo))
+    )
+  )
+
   ;; Exact IEEE-754 fmod(x, y) matching JavaScript `%` for positive finite y.
   (func $fmod (param $x f64) (param $y f64) (result f64)
     (local $sx i32) (local $ax f64) (local $hx i64) (local $hy i64)
@@ -319,6 +326,8 @@
     (local $p f64) (local $maxBank f64) (local $maxYawRate f64) (local $maxClimb f64) (local $maxPitch f64)
     (local $slewAlpha f64) (local $effMaxClimb f64) (local $climbGain f64) (local $slopeFf f64) (local $climbAlpha f64)
     (local $t1 f64)
+    (local $hPairA v128) (local $hPairB v128) (local $surf2 v128)
+    (local $cmdBP v128) (local $maxBP v128) (local $rawBP v128)
 
     (if (i32.or (i32.lt_s (local.get $base) (i32.const 0)) (i32.gt_s (i32.add (local.get $base) (i32.const 448)) (i32.const 65536)))
       (then (return))
@@ -339,10 +348,12 @@
     (local.set $targetAgl (f64.load offset=80 (local.get $base)))
     (local.set $targetSpeed (f64.load offset=88 (local.get $base)))
     (local.set $desiredYaw (f64.load offset=96 (local.get $base)))
-    (local.set $h0 (f64.load offset=104 (local.get $base)))
-    (local.set $h30 (f64.load offset=112 (local.get $base)))
-    (local.set $h90 (f64.load offset=120 (local.get $base)))
-    (local.set $h220 (f64.load offset=128 (local.get $base)))
+    (local.set $hPairA (v128.load offset=104 (local.get $base)))
+    (local.set $hPairB (v128.load offset=120 (local.get $base)))
+    (local.set $h0 (f64x2.extract_lane 0 (local.get $hPairA)))
+    (local.set $h30 (f64x2.extract_lane 1 (local.get $hPairA)))
+    (local.set $h90 (f64x2.extract_lane 0 (local.get $hPairB)))
+    (local.set $h220 (f64x2.extract_lane 1 (local.get $hPairB)))
     (local.set $flagsIn (i32.trunc_sat_f64_s (f64.load offset=136 (local.get $base))))
     (local.set $bandPairs (f64.load offset=144 (local.get $base)))
     (local.set $reqMode (i32.trunc_sat_f64_s (f64.load offset=152 (local.get $base))))
@@ -393,11 +404,16 @@
       )
     )
 
-    ;; 2. Terrain lookahead maxima
+    ;; 2. Terrain lookahead maxima (f64x2)
     (local.set $aheadMax (f64.max (local.get $h30) (f64.max (local.get $h90) (local.get $h220))))
     (local.set $lookaheadMax (f64.max (local.get $h0) (local.get $aheadMax)))
-    (local.set $surfaceH0 (f64.max (global.get $Z) (local.get $h0)))
-    (local.set $surfaceAheadMax (f64.max (global.get $Z) (local.get $lookaheadMax)))
+    (local.set $surf2
+      (f64x2.max (f64x2.splat (global.get $Z))
+        (f64x2.replace_lane 1 (f64x2.splat (local.get $h0)) (local.get $lookaheadMax))
+      )
+    )
+    (local.set $surfaceH0 (f64x2.extract_lane 0 (local.get $surf2)))
+    (local.set $surfaceAheadMax (f64x2.extract_lane 1 (local.get $surf2)))
 
     ;; 3. Nominal desired altitude & distance
     (local.set $desiredAlt (call $floor_alt (local.get $surfaceH0) (local.get $surfaceAheadMax) (local.get $targetAgl)))
@@ -650,18 +666,6 @@
         )
       )
     )
-    (local.set $cmdBank
-      (f64.add
-        (local.get $cmdBank)
-        (f64.mul
-          (f64.sub
-            (call $clamp (call $atan2 (f64.mul (local.get $speed) (local.get $cmdYawRate)) (global.get $G0)) (f64.neg (local.get $maxBank)) (local.get $maxBank))
-            (local.get $cmdBank)
-          )
-          (local.get $slewAlpha)
-        )
-      )
-    )
 
     ;; Altitude & cliff-avoidance climb control
     (if (i32.and
@@ -698,24 +702,32 @@
         )
       )
     )
-    (local.set $cmdPitch
-      (f64.add
-        (local.get $cmdPitch)
-        (f64.mul
-          (f64.sub
-            (call $clamp (call $atan2 (local.get $cmdClimb) (local.get $speed)) (f64.neg (local.get $maxPitch)) (local.get $maxPitch))
-            (local.get $cmdPitch)
-          )
-          (local.get $slewAlpha)
+
+    ;; Paired bank + pitch clamp & slew in f64x2
+    (local.set $cmdBP (f64x2.replace_lane 1 (f64x2.splat (local.get $cmdBank)) (local.get $cmdPitch)))
+    (local.set $maxBP (f64x2.replace_lane 1 (f64x2.splat (local.get $maxBank)) (local.get $maxPitch)))
+    (local.set $rawBP
+      (f64x2.replace_lane 1
+        (f64x2.splat (call $atan2 (f64.mul (local.get $speed) (local.get $cmdYawRate)) (global.get $G0)))
+        (call $atan2 (local.get $cmdClimb) (local.get $speed))
+      )
+    )
+    (local.set $cmdBP
+      (f64x2.add
+        (local.get $cmdBP)
+        (f64x2.mul
+          (f64x2.sub (call $clamp2 (local.get $rawBP) (f64x2.neg (local.get $maxBP)) (local.get $maxBP)) (local.get $cmdBP))
+          (f64x2.splat (local.get $slewAlpha))
         )
       )
     )
+    (local.set $cmdBank (f64x2.extract_lane 0 (local.get $cmdBP)))
+    (local.set $cmdPitch (f64x2.extract_lane 1 (local.get $cmdBP)))
 
     ;; Store updated state
     (f64.store offset=280 (local.get $base) (f64.convert_i32_s (local.get $activeMode)))
     (f64.store offset=288 (local.get $base) (local.get $cmdYawRate))
-    (f64.store offset=296 (local.get $base) (local.get $cmdBank))
-    (f64.store offset=304 (local.get $base) (local.get $cmdPitch))
+    (v128.store offset=296 (local.get $base) (local.get $cmdBP))
     (f64.store offset=312 (local.get $base) (local.get $cmdClimb))
     (f64.store offset=320 (local.get $base)
       (call $clamp
@@ -727,10 +739,8 @@
         (global.get $ONE)
       )
     )
-    (f64.store offset=328 (local.get $base) (local.get $desiredAlt))
-    (f64.store offset=336 (local.get $base) (local.get $contourTargetAlt))
-    (f64.store offset=344 (local.get $base) (local.get $lookaheadMax))
-    (f64.store offset=352 (local.get $base) (local.get $distToTarget))
+    (v128.store offset=328 (local.get $base) (f64x2.replace_lane 1 (f64x2.splat (local.get $desiredAlt)) (local.get $contourTargetAlt)))
+    (v128.store offset=344 (local.get $base) (f64x2.replace_lane 1 (f64x2.splat (local.get $lookaheadMax)) (local.get $distToTarget)))
     (f64.store offset=360 (local.get $base) (f64.convert_i32_s (local.get $waypointIndex)))
     (f64.store offset=368 (local.get $base) (local.get $completedLaps))
     (f64.store offset=376 (local.get $base) (f64.convert_i32_s (local.get $stateFlags)))
