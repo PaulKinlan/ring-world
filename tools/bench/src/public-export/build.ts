@@ -185,12 +185,12 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
   },
   {
     date: '2026-12-16',
-    commit: '2271ff974',
-    label: 'Cold-Boot Diet (-42 kB gz), Batched SIMD Terrain & Modularization (#6858-#6970)',
-    initialHtmlAndPreloadGz: 71_114,
-    onboardingBootGz: 46_393,
+    commit: 'eaa1d8ca4',
+    label: 'Cold-Boot Diet (-42 kB gz), Batched SIMD & 42 God-Files Split (#6858-#7007)',
+    initialHtmlAndPreloadGz: 71_127,
+    onboardingBootGz: 46_406,
     firstFrameP50Ms: null,
-    note: 'Bare / 71,114 B gz (7/8 preloads, cap 72.5 kB); boot-features -44% to 51.4 kB, css-strip -11.6 kB & 100% WGSL strip; evalBaseHeightBatch v128 SIMD + collector MCP batching; 20+ god-files modularized (510 remain).',
+    note: 'Bare / 71,127 B gz (7/8 preloads, cap 72.5 kB); boot-features -44% to 51.4 kB, css-strip -11.6 kB & 100% WGSL strip; evalBaseHeightBatch v128 SIMD + collector MCP batching; -78,960 cap LOC across 42 files (489 remain, 399,329 LOC; 0 >2,000 LOC, 0 render/src >1,000 LOC).',
   },
 ];
 
