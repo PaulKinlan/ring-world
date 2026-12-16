@@ -108,7 +108,6 @@
   "apps/web/src/starship-hangar/boot.ts": 1550,
   "apps/web/src/survival/boot.ts": 798,
   "apps/web/src/sw.ts": 1033,
-  "apps/web/src/system-space/boot.ts": 1693,
   "apps/web/src/thermal-radar/ui.ts": 640,
   "apps/web/src/thermals/boot.ts": 654,
   "apps/web/src/tool-dock/boot.ts": 701,
