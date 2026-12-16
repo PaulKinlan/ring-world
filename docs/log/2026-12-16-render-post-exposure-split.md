@@ -3,7 +3,7 @@
 - **Issue:** `#7038` (`Refs #5374`)
 - **Date:** 2026-12-16
 - **Owner:** `[antigravity worker]`
-- **Branch:** `antigravity/render-post-exposure-split-7038`
+- **Branch:** `antigravity/render-post-exposure-split-7038` (`origin/main@687a6e62d` merged)
 
 ## Summary
 
@@ -15,7 +15,7 @@ Split the monolithic `packages/render/src/post/exposure.ts` (924 LOC) into a str
 | --- | --- | --- |
 | `packages/render/src/post/exposure-wgsl.ts` | Composed histogram accumulation WGSL and non-subgroup / SIMD32+ subgroup reduction WGSL builders | 197 |
 | `packages/render/src/post/exposure-math.ts` | Exposure constants, option/range/result types, Rec.709 luminance, physical ring range derivation, CPU histogram/reduction/adaptation math | 402 |
-| `packages/render/src/post/exposure.ts` | `ExposureStage` compute pass facade (`initPipelines`, `prepare`, `encode*`, `destroy`), option type, and public re-exports | 395 |
+| `packages/render/src/post/exposure.ts` | `ExposureStage` compute pass facade (`initPipelines`, `prepare`, `encode*`, `destroy`), `ExposureEncodeOptions`, and public re-exports | 395 |
 | `packages/render/src/post/exposure-split.test.ts` | Node parity & invariant locks (<= 600 LOC, 0 `performance.now()`, acyclic DAG, export/method parity, WGSL SHA-256 locks) | 118 |
 
 ## Invariants preserved
@@ -34,8 +34,17 @@ Split the monolithic `packages/render/src/post/exposure.ts` (924 LOC) into a str
 - `pnpm exec biome check --write packages/render/src/post/exposure*.ts tools/check/src/ratchets/god-files-allowlist.json` — passed
 - `pnpm --filter @arcward/render exec tsc --noEmit` — passed
 - `pnpm --filter @arcward/render exec vitest run --project node src/post/ src/device/subgroups.test.ts src/device/pipeline-constants.test.ts` — 10 files, 93 tests passed (`4.69s`)
-- `env -u CI pnpm check --strict --browser=none` — verified on committed Stage-1 PR head (`0` Chromium)
+- `env -u CI pnpm check --strict --browser=none` — passed on `242bd0a67` in `46 s` (10/10 tasks, 24/24 repo checks, `bundle-budget`)
 
-### Stage-2 (pending `[chromium-slot]`)
+### Stage-2 (Chromium / Apple Metal-3 WebGPU, merged `origin/main@687a6e62d`)
 
-- Targeted/full Chromium WebGPU browser tests and `@arcward/tool-bench test:browser` (`17/17` refs) — pending `[chromium-slot GRANTED]`
+- `env -u CI pnpm check` — passed on `eb57cae61` in `115 s` (`@arcward/render:test:browser`: `181 passed | 1 skipped` of `182` files, `566 passed | 1 skipped` of `567` tests in `51.05s`)
+- `env -u CI pnpm --filter @arcward/tool-bench test:browser` — `17 passed (17)` in `31.80s` across all 7 `apple · metal-3` visual reference views:
+  - `ref-first-light`: `0.02% changed (14/57600 px, mean delta=0.18, apple · metal-3)`
+  - `ref-from-the-ridge`: `1.24% changed (717/57600 px, mean delta=0.67, apple · metal-3)`
+  - `ref-high-day`: `0.60% changed (347/57600 px, mean delta=3.39, apple · metal-3)`
+  - `ref-into-the-ground`: `0.03% changed (19/57600 px, mean delta=3.50, apple · metal-3)`
+  - `ref-into-the-star`: `0.17% changed (100/57600 px, mean delta=0.26, apple · metal-3)`
+  - `ref-long-dusk`: `0.04% changed (23/57600 px, mean delta=0.18, apple · metal-3)`
+  - `ref-under-the-plate`: `0.33% changed (189/57600 px, mean delta=0.94, apple · metal-3)`
+- Final log commit check: `env -u CI pnpm check` re-run on exact PR head after committing this log update (`CHROMIUM=0`).
