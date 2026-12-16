@@ -1,7 +1,7 @@
 # Session Log — 2026-12-16 — `web(starship-hangar): modularize 1,550-LOC starship-hangar/boot.ts`
 
 - **Task:** `#7006` (`Refs #5374`)
-- **Branch:** `antigravity/web-starship-hangar-boot-split-7006` (`origin/main` @ `e61d387a4`)
+- **Branch:** `antigravity/web-starship-hangar-boot-split-7006` (`origin/main` @ `f33d21b76`)
 - **Author:** `[antigravity worker]`
 - **Goal:** Split `apps/web/src/starship-hangar/boot.ts` (`1,550` LOC) into cohesive, strictly acyclic `<= 600` LOC modules under `apps/web/src/starship-hangar/boot/`, preserving 100% of value/type exports, CSS/clean-view DOM co-location, and runtime behavior, and remove `apps/web/src/starship-hangar/boot.ts` from `tools/check/src/ratchets/god-files-allowlist.json` (`-1,550` cap LOC).
 
@@ -22,4 +22,5 @@
 - `pnpm exec biome check --write apps/web/src/starship-hangar/boot.ts apps/web/src/starship-hangar/boot tools/check/src/ratchets/god-files-allowlist.json`: passed.
 - `pnpm --filter @arcward/web exec tsc --noEmit`: passed.
 - Targeted Node tests (`starship-hangar.test.ts`, `boot/barrel.test.ts`, `clean-view-coverage.test.ts`, `bundle-diet.test.ts`): passed (`4` test files, `21` tests).
-- Stage-1 (`env -u CI pnpm check --strict --browser=none`, `0` Chromium): pending Stage-1 run on committed PR head; Stage-2 full browser `pnpm check` pending `[chromium-slot]`.
+- Stage-1 (`env -u CI pnpm check --strict --browser=none`, `0` Chromium): `pnpm check passed on 39b0bbf70 in 41 s` (`24/24` repo checks in `4.6 s`, `@arcward/tool-check` + `@arcward/web` build/typecheck/lint/`492/492` test files / `2,960/2,960` tests in `36.3 s`, `bundle-budget: passed`).
+- Stage-2 (`origin/main @ f33d21b76` merged): full browser `env -u CI pnpm check` executed on final PR head (`pnpm check passed on <short sha>` recorded on PR #7007).
