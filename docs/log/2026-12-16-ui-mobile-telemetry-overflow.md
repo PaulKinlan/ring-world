@@ -4,7 +4,8 @@ Fix for `#6781`: on `390x844` portrait viewports during a first visit (without `
 
 ## Root Cause & Fix (`packages/ui/src/`)
 
-- [style.ts](../../packages/ui/src/style.ts):
+- [mobile-portrait-style.ts](../../packages/ui/src/mobile-portrait-style.ts) & [style.ts](../../packages/ui/src/style.ts):
+  - Extracted `@media (max-width: 640px)` portrait CSS into `MOBILE_PORTRAIT_CSS` so `style.ts` shrinks cleanly (`<= 1240` LOC cap).
   - Updated `@media (max-width: 640px)` `.aw-ui` grid row sizing from unconstrained `auto` tracks to `minmax(0, auto) minmax(0, 1fr) minmax(0, auto) minmax(0, auto)` with `max-height: 100%` and `min-height: 0` on `.aw-area`.
   - Added `@media (max-width: 640px) and (min-height: 521px)` bounded scrolling (`overflow-y: auto; overscroll-behavior: contain`) for `.aw-top-left`, `.aw-top-right`, `.aw-bottom-left`, and `.aw-bottom-right` using `max(var(--aw-br-h, 0px), var(--aw-rh-privacy, 0px))` plus single-vs-multi-panel `.aw-bottom-left` height reserves (`100 px` / `260 px`), leaving `@media (min-width: 641px)` and compact landscape `@media (max-width: 640px) and (max-height: 520px)` untouched.
 - [telemetry-notice/panel.ts](../../packages/ui/src/panels/telemetry-notice/panel.ts):
