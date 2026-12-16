@@ -58,6 +58,12 @@ function makeWebmBytes(payloadLen = 64, tag = 2): Uint8Array {
 function createSqliteD1(): { db: D1Database; close: () => void } {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(migrationSql);
+  sqlite.exec(
+    readFileSync(
+      join(here, '..', '..', 'migrations', '2026-12-16-echo-report-networks.sql'),
+      'utf8',
+    ),
+  );
 
   const wrap = (sql: string, params: unknown[]): D1PreparedStatement =>
     ({

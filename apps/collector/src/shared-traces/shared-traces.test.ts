@@ -37,6 +37,7 @@ function makeDb(): { db: D1Database; sqlite: DatabaseSync } {
   sqlite.exec(migration('2026-12-13-player-reports.sql'));
   sqlite.exec(migration('2026-12-14-shared-traces.sql'));
   sqlite.exec(migration('2026-12-14-trace-moderation.sql'));
+  sqlite.exec(migration('2026-12-16-trace-report-networks.sql'));
   const wrap = (sql: string, params: unknown[]): D1PreparedStatement =>
     ({
       bind: (...next: unknown[]) => wrap(sql, next),
