@@ -387,3 +387,48 @@ export function releaseLivePresenceStyle(doc: Document): void {
     }
   }
 }
+
+/** Attaches an element to `document.body` (co-located with `LIVE_PRESENCE_CSS` Clean View rules). */
+export function mountLivePresenceElement(doc: Document, el: HTMLElement): void {
+  doc.body.appendChild(el);
+}
+
+/** Copies text via `navigator.clipboard.writeText`, falling back to a temporary textarea copy. */
+export async function copyTextWithFallback(
+  win: Window | null,
+  doc: Document | null,
+  text: string,
+): Promise<boolean> {
+  try {
+    if (typeof win?.navigator?.clipboard?.writeText === 'function') {
+      await win.navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Clipboard API unavailable; fall back to textarea execCommand.
+  }
+  if (
+    doc &&
+    typeof doc.createElement === 'function' &&
+    doc.body &&
+    typeof doc.body.appendChild === 'function' &&
+    typeof doc.execCommand === 'function'
+  ) {
+    const ta = doc.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    doc.body.appendChild(ta);
+    try {
+      ta.select();
+      return Boolean(doc.execCommand('copy'));
+    } catch {
+      return false;
+    } finally {
+      ta.remove();
+    }
+  }
+  return false;
+}

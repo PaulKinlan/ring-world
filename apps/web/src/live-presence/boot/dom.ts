@@ -3,7 +3,11 @@ import type { LivePresenceStatus } from '../client.ts';
 import type { CoExplorerRosterEntry, PresenceStripClassification } from '../coexplore.ts';
 import { formatLivePresenceHealth } from '../health.ts';
 import { clearElementChildren, safeCall } from './helpers.ts';
-import { acquireLivePresenceStyle, releaseLivePresenceStyle } from './styles.ts';
+import {
+  acquireLivePresenceStyle,
+  mountLivePresenceElement,
+  releaseLivePresenceStyle,
+} from './styles.ts';
 
 interface LivePresenceDomHost {
   readonly doc: Document | null;
@@ -184,7 +188,7 @@ export function createLivePresenceDom(host: LivePresenceDomHost) {
     pillEl.appendChild(modeToggleBtn);
     pillEl.appendChild(rosterBtn);
     pillEl.appendChild(drawerEl);
-    doc.body.appendChild(pillEl);
+    mountLivePresenceElement(doc, pillEl);
   }
 
   const renderDrawer = (st: LivePresenceStatus): void => {

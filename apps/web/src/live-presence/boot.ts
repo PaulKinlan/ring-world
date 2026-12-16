@@ -20,7 +20,6 @@ import {
 import { createLivePresenceDom } from './boot/dom.ts';
 import {
   type AttachLivePresenceOptions,
-  copyTextWithFallback,
   isCleanViewActive,
   type LivePresenceController,
   readAppSample,
@@ -33,6 +32,7 @@ import {
   shouldToggleLivePresencePill,
 } from './boot/helpers.ts';
 import {
+  copyTextWithFallback,
   EXPLORER_AVATARS_EVENT,
   LIVE_PRESENCE_CSS,
   LIVE_PRESENCE_EVENT,
