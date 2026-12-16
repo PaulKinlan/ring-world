@@ -222,7 +222,7 @@ function copyF64Range(
 function copyKindSlice(
   dst: Uint8Array,
   dstOff: number,
-  src: Uint8Array | Uint16Array | Int32Array,
+  src: NonNullable<BuildingRenderBatch['kindId']>,
   srcOff: number,
   count: number,
 ): void {
@@ -239,7 +239,7 @@ function copyKindSlice(
 function copyPreviewSlice(
   dst: Uint8Array,
   dstOff: number,
-  src: Uint8Array | Int32Array | readonly number[],
+  src: NonNullable<BuildingRenderBatch['preview']>,
   srcOff: number,
   count: number,
 ): void {
