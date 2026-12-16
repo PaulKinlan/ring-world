@@ -2,7 +2,7 @@
 
 - **Task / Issue:** `#7041` (Refs `#5374`)
 - **Branch:** `antigravity/sim-building-log-split-7041`
-- **Base `origin/main`:** `cb94a7156`
+- **Base `origin/main`:** `37f58589c` (branched from `cb94a7156`, merged `origin/main@37f58589c`)
 
 ## What changed
 
@@ -17,4 +17,5 @@ Split `packages/sim/src/building/log.ts` (`1,119` LOC) into cohesive, strictly a
 ## Checks & measurements
 
 - `pnpm --filter @arcward/sim exec vitest run src/building/`: `4/4` test files (`17/17` tests) passed (`tick(64 parts) normalised=0.00003 ms/call <= 0.2 ms`).
-- Stage-1: pending `env -u CI pnpm check --strict --browser=none`.
+- Stage-1 (`ca708232f`, `origin/main@cb94a7156`): `pnpm check passed on ca708232f in 15 s` (`env -u CI pnpm check --strict --browser=none`, `repo checks` `24/24` in `4.2 s`, `@arcward/sim:test:node` `124 passed | 1 skipped (125)` / `953 passed | 1 skipped (954)`, `@arcward/tool-check:test:node` `33/33` / `241/241`, `@arcward/collector:test:node` `89/89` / `638/638`, `@arcward/web:test:node` `495/495` / `2,969/2,969`, `bundle-budget: passed`, `0` Chromium).
+- Stage-2 (`origin/main@37f58589c`): running exact-head `pnpm install --frozen-lockfile && env -u CI pnpm check` (full browser suite).
