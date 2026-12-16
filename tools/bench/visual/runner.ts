@@ -18,7 +18,8 @@ export type VisualMode = 'software' | 'hardware';
 
 /** Match setup-webgpu's SwiftShader wrapper only on explicitly software Linux runs.
  * Dawn and the compositor must use the same Vulkan backend to share the rendered frame (#333).
- * A single page keeps two software rasterizers from competing for the first-frame budget.
+ * Linux headless Chromium can also select SwiftShader without an explicit request. Serialize
+ * both paths so two pages never race to compile shaders against the same first-frame budget.
  */
 export function visualLaunchSettings(
   mode: VisualMode,
@@ -26,11 +27,11 @@ export function visualLaunchSettings(
   software = process.env.ARCWARD_WEBGPU_SOFTWARE,
 ) {
   const requested = (software ?? '').trim().toLowerCase();
-  const swiftShader =
-    mode === 'software' && platform === 'linux' && !['', '0', 'false'].includes(requested);
+  const linuxSoftware = mode === 'software' && platform === 'linux';
+  const swiftShader = linuxSoftware && !['', '0', 'false'].includes(requested);
   return {
     args: swiftShader ? ['--use-vulkan=swiftshader', '--enable-unsafe-swiftshader'] : [],
-    concurrency: swiftShader ? 1 : undefined,
+    concurrency: linuxSoftware ? 1 : undefined,
     requireSoftware: swiftShader,
   };
 }
@@ -60,7 +61,7 @@ export interface VisualRunOptions {
   repoRoot?: string;
   /** Return skippedReason instead of failing when headless Chromium lacks a WebGPU adapter. Default: false. */
   skipIfNoWebGpu?: boolean;
-  /** Concurrent pages: one for hardware or explicitly requested Linux SwiftShader, otherwise up to two. */
+  /** Concurrent pages: defaults to one on Linux or hardware, otherwise up to two. */
   concurrency?: number;
   /** Optional logger callback. */
   log?: (line: string) => void;
