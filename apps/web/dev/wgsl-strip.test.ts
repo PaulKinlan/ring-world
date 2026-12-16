@@ -221,11 +221,26 @@ describe('render WGSL sources under stripping (#6534)', () => {
     for (const rel of UNSTRIPPED_WGSL_FILES) {
       expect(files, `${rel} must exist (remove stale entries)`).toContain(join(repo, rel));
     }
-    const rock = sources.find(([f]) => f.endsWith('groundcover/rock.wgsl'));
-    expect(rock).toBeDefined();
-    const strippedRock = shipped(rock?.[0] ?? '', rock?.[1] ?? '');
-    expect(strippedRock).toContain('// @rock-lit-begin');
-    expect(strippedRock).toContain('// @rock-lit-end');
+    const expectMarkers = (suffix: string, markers: readonly string[]) => {
+      const entry = sources.find(([f]) => f.endsWith(suffix));
+      expect(entry, `${suffix} must exist`).toBeDefined();
+      const stripped = shipped(entry?.[0] ?? '', entry?.[1] ?? '');
+      for (const m of markers) expect(stripped).toContain(m);
+    };
+    expectMarkers('groundcover/rock.wgsl', ['// @rock-lit-begin', '// @rock-lit-end']);
+    expectMarkers('terrain/terrain.wgsl', [
+      '// @terrain-tail-begin',
+      '// @terrain-land-spec-begin',
+      '// @terrain-land-spec-end',
+    ]);
+    expectMarkers('groundcover/scatter.wgsl', [
+      '// @scatter-compact-begin',
+      '// @scatter-compact-end',
+    ]);
+    expectMarkers('vegetation-look/foliage.wgsl', [
+      '// @shade-foliage-begin',
+      '// @shade-foliage-end',
+    ]);
   });
 
   it('keeps every runtime shader anchor matching the same code after stripping', async () => {
@@ -520,16 +535,9 @@ describe('render WGSL sources under stripping (#6534)', () => {
       return violations;
     };
 
-    // What the build ships changes no anchor match...
+    expect(UNSTRIPPED_WGSL_FILES).toEqual([]);
+    // What the build ships changes no anchor match, and stripping every source breaks none.
     expect(violationsFor(stripsWgslFile)).toEqual([]);
-    // ...and every unstripped source is there for a reason the guard can see: stripping it
-    // would break one of its anchors (this also proves the guard detects such breaks).
-    const ifAllStripped = violationsFor(() => true);
-    for (const rel of UNSTRIPPED_WGSL_FILES) {
-      expect(
-        ifAllStripped.some((v) => v.startsWith(`${rel}:`)),
-        `${rel} is unstripped but no anchor depends on its comments`,
-      ).toBe(true);
-    }
+    expect(violationsFor(() => true)).toEqual([]);
   }, 120_000);
 });
