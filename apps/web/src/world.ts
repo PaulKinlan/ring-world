@@ -53,6 +53,32 @@ export function buildRing(
   return ringSpecFromName(safeName, safeOverrides, options);
 }
 
+/**
+ * Resolves the active terrain generator version (`1 | 2 | undefined`) from the current
+ * `RingSpec` or URL query (`?terrainVersion=1|2`), preserving `v2` across ring swaps (#7010).
+ */
+export function resolvePreservedTerrainVersion(
+  spec?: Pick<RingSpec, 'terrainVersion'> | null,
+  search: string | undefined = typeof globalThis.location?.search === 'string'
+    ? globalThis.location.search
+    : undefined,
+): 1 | 2 | undefined {
+  if (isPlainRecord(spec)) {
+    if (spec.terrainVersion === 2) return 2;
+    if (spec.terrainVersion === 1) return 1;
+  }
+  if (typeof search === 'string' && search.length > 0) {
+    try {
+      const raw = new URLSearchParams(search).get('terrainVersion')?.trim();
+      if (raw === '2') return 2;
+      if (raw === '1') return 1;
+    } catch {
+      // Ignore malformed query strings in synthetic environments.
+    }
+  }
+  return undefined;
+}
+
 function normalizeZero(v: number): number {
   return v === 0 ? 0 : v;
 }
