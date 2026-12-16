@@ -5,8 +5,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CIRC_QUANTUM_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { RENDER_WASM_TIER1B_IDLE_MS } from '../wasm-idle.ts';
 import {
   generateSyntheticTile,
   generateSyntheticTileTs,
@@ -16,6 +17,8 @@ import {
 } from './synthetic.ts';
 import { SYNTHETIC_KERNEL_WASM_B64 } from './synthetic-wasm/bytes.ts';
 import {
+  disposeSyntheticWasmInstance,
+  hasSyntheticWasmInstanceForTests,
   hasSyntheticWasmRuntime,
   resetSyntheticWasmCacheForTests,
   setForceSyntheticWasmFallback,
@@ -184,5 +187,49 @@ describe('render/terrain/synthetic WAT/WASM kernel (#736)', () => {
     );
     // Real budget: <= 0.60 ms per level-0 67x67 synthetic tile; 10x Rule-9 CI ceiling.
     expect(stats.normalisedMs).toBeLessThan(6.0);
+  });
+
+  it('uses fixed-width SIMD only (0 relaxed) and disposes 64 KiB memory on idle without recompiling', () => {
+    const watSrc = readFileSync(join(hereDir, 'synthetic-wasm', 'synthetic-kernel.wat'), 'utf8');
+    const simdOps = watSrc.match(/\b(?:v128|f64x2|f32x4|i64x2|i32x4)\.[a-z0-9_]+/g) ?? [];
+    expect(simdOps.length).toBeGreaterThan(0);
+    expect(watSrc).not.toMatch(/relaxed_|laneselect/);
+
+    vi.useFakeTimers();
+    try {
+      resetSyntheticWasmCacheForTests();
+      const ring = debugRing();
+      const key = { level: 0, ts: 2, tu: 1 } as const;
+
+      const first = generateSyntheticTile(ring, 'r', key);
+      expect(hasSyntheticWasmInstanceForTests()).toBe(true);
+      expect(vi.getTimerCount()).toBe(1);
+
+      const modSpy = vi.spyOn(WebAssembly, 'Module');
+      const instSpy = vi.spyOn(WebAssembly, 'Instance');
+
+      vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS - 50);
+      expect(hasSyntheticWasmInstanceForTests()).toBe(true);
+      syntheticHeightRaw(ring, 1, 8, 120, 4);
+      vi.advanceTimersByTime(RENDER_WASM_TIER1B_IDLE_MS - 50);
+      expect(hasSyntheticWasmInstanceForTests()).toBe(true);
+
+      vi.advanceTimersByTime(60);
+      expect(hasSyntheticWasmInstanceForTests()).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+
+      const second = generateSyntheticTile(ring, 'r', key);
+      expect(hasSyntheticWasmInstanceForTests()).toBe(true);
+      expect(modSpy).not.toHaveBeenCalled();
+      expect(instSpy).toHaveBeenCalledTimes(1);
+      expect(second.minH).toBe(first.minH);
+
+      disposeSyntheticWasmInstance();
+      expect(hasSyntheticWasmInstanceForTests()).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 });

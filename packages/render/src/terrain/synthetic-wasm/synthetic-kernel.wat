@@ -1,10 +1,11 @@
-;; Hand-written zero-import WAT kernel for @arcward/render terrain/synthetic height & tile baking (#736).
+;; Hand-written zero-import fixed-width SIMD WAT kernel for @arcward/render terrain/synthetic (#736, #6811).
+;; Uses f64x2/i64x2/f32x4 fixed-width SIMD (0 Relaxed SIMD opcodes) for 2-wide height/sinTurns & material slopes.
 ;; Memory layout (1 single 64 KiB page = 65,536 B, zero growth):
-;;   0..15      f64[2]   meta output [minH, maxH]
-;;   64..583    f64[65]  static WAVES table (13 waves * 5 f64: ns, nu, waveM, amp, phaseTurns)
-;;   608..711   f64[13]  scratch effAmp[0..12] prepared per tile/step
-;;   1024..18979  f32[4489] output heights (67 x 67 row-major)
-;;   19008..23232 u8[4225]  output material ids (65 x 65 row-major)
+;;   0..15       f64[2]    meta output [minH, maxH]
+;;   64..583     f64[65]   static WAVES table (13 waves * 5 f64: ns, nu, waveM, amp, phaseTurns)
+;;   608..711    f64[13]   scratch effAmp[0..12] prepared per tile/step
+;;   1024..18979 f32[4489] output heights (67 x 67 row-major)
+;;   19008..23232 u8[4225] output material ids (65 x 65 row-major)
 (module
   (memory (export "mem") 1 1)
 
@@ -23,49 +24,52 @@
   (data (i32.const 504) "\00\00\00\00\00\2a\af\40\cd\cc\cc\cc\cc\9e\a5\c0\0c\6c\9c\93\5f\ff\4a\40\00\00\00\00\00\00\e8\3f\cf\06\3b\be\26\4c\b0\3f") ;; wave 11: ns=3989
   (data (i32.const 544) "\00\00\00\00\00\ff\bf\40\33\33\33\33\33\33\b6\40\c9\1a\7d\18\68\4b\3a\40\00\00\00\00\00\00\d0\3f\f0\78\ad\d9\f2\63\d5\3f") ;; wave 12: ns=8191
 
-  ;; High-precision branchless sin(2*pi*t) via turn folding + degree-15 polynomial on [-pi/2, pi/2] (max err < 1e-11).
-  (func $sinTurns (param $t f64) (result f64)
-    (local $r f64) (local $ar f64) (local $x f64) (local $x2 f64)
-    (local.set $r (f64.sub (local.get $t) (f64.nearest (local.get $t))))
-    (local.set $ar (f64.abs (local.get $r)))
+  ;; Vectorized 2-lane branchless sin(2*pi*t) via turn folding + degree-15 Horner polynomial (max err < 1e-11).
+  (func $sinTurns2 (param $t v128) (result v128)
+    (local $r v128) (local $ar v128) (local $x v128) (local $x2 v128)
+    (local.set $r (f64x2.sub (local.get $t) (f64x2.nearest (local.get $t))))
+    (local.set $ar (f64x2.abs (local.get $r)))
     (local.set $r
-      (select
-        (f64.copysign (f64.sub (f64.const 0.5) (local.get $ar)) (local.get $r))
+      (v128.bitselect
+        (v128.or
+          (v128.and (local.get $r) (v128.const i64x2 0x8000000000000000 0x8000000000000000))
+          (f64x2.sub (v128.const f64x2 0.5 0.5) (local.get $ar))
+        )
         (local.get $r)
-        (f64.gt (local.get $ar) (f64.const 0.25))
+        (f64x2.gt (local.get $ar) (v128.const f64x2 0.25 0.25))
       )
     )
-    (local.set $x (f64.mul (local.get $r) (f64.const 6.283185307179586)))
-    (local.set $x2 (f64.mul (local.get $x) (local.get $x)))
-    (f64.mul
+    (local.set $x (f64x2.mul (local.get $r) (v128.const f64x2 6.283185307179586 6.283185307179586)))
+    (local.set $x2 (f64x2.mul (local.get $x) (local.get $x)))
+    (f64x2.mul
       (local.get $x)
-      (f64.add
-        (f64.const 1.0)
-        (f64.mul
+      (f64x2.add
+        (v128.const f64x2 1.0 1.0)
+        (f64x2.mul
           (local.get $x2)
-          (f64.add
-            (f64.const -0.16666666666666666)
-            (f64.mul
+          (f64x2.add
+            (v128.const f64x2 -0.16666666666666666 -0.16666666666666666)
+            (f64x2.mul
               (local.get $x2)
-              (f64.add
-                (f64.const 0.008333333333333333)
-                (f64.mul
+              (f64x2.add
+                (v128.const f64x2 0.008333333333333333 0.008333333333333333)
+                (f64x2.mul
                   (local.get $x2)
-                  (f64.add
-                    (f64.const -0.0001984126984126984)
-                    (f64.mul
+                  (f64x2.add
+                    (v128.const f64x2 -0.0001984126984126984 -0.0001984126984126984)
+                    (f64x2.mul
                       (local.get $x2)
-                      (f64.add
-                        (f64.const 2.7557319223985893e-6)
-                        (f64.mul
+                      (f64x2.add
+                        (v128.const f64x2 2.7557319223985893e-6 2.7557319223985893e-6)
+                        (f64x2.mul
                           (local.get $x2)
-                          (f64.add
-                            (f64.const -2.505210838544172e-8)
-                            (f64.mul
+                          (f64x2.add
+                            (v128.const f64x2 -2.505210838544172e-8 -2.505210838544172e-8)
+                            (f64x2.mul
                               (local.get $x2)
-                              (f64.add
-                                (f64.const 1.6059043836821613e-10)
-                                (f64.mul (local.get $x2) (f64.const -7.647163731819816e-13))
+                              (f64x2.add
+                                (v128.const f64x2 1.6059043836821613e-10 1.6059043836821613e-10)
+                                (f64x2.mul (local.get $x2) (v128.const f64x2 -7.647163731819816e-13 -7.647163731819816e-13))
                               )
                             )
                           )
@@ -163,133 +167,142 @@
     )
   )
 
-  ;; Evaluates raw analytic height given precomputed uNorm, rimTerm, and active wave count.
-  (func $evalHeightCore
+  ;; Evaluates two raw analytic heights simultaneously in f64x2 given [sOff0, sOff1], uNorm, rimTerm, activeN.
+  (func $evalHeightCore2
     (param $ts0 f64)
-    (param $sOffM f64)
+    (param $sOff2 v128)
     (param $uNorm f64)
     (param $rimTerm f64)
     (param $activeN i32)
-    (result f64)
-    (local $carry f64)
-    (local $localS f64)
-    (local $wrapped f64)
-    (local $sNorm f64)
-    (local $sw f64)
-    (local $uw f64)
-    (local $h f64)
+    (result v128)
+    (local $carry2 v128)
+    (local $localS2 v128)
+    (local $wrapped2 v128)
+    (local $sNorm2 v128)
+    (local $uNorm2 v128)
+    (local $sw2 v128)
+    (local $uw2 v128)
+    (local $h2 v128)
     (local $i i32)
     (local $off i32)
-    (local $s f64)
-    (local $effAmp f64)
+    (local $s2 v128)
+    (local $effAmp2 v128)
 
     ;; carry = floor(sOffsetM / 64), localS = sOffsetM - carry * 64
-    (local.set $carry (f64.floor (f64.mul (local.get $sOffM) (f64.const 0.015625))))
-    (local.set $localS (f64.sub (local.get $sOffM) (f64.mul (local.get $carry) (f64.const 64.0))))
+    (local.set $carry2 (f64x2.floor (f64x2.mul (local.get $sOff2) (v128.const f64x2 0.015625 0.015625))))
+    (local.set $localS2 (f64x2.sub (local.get $sOff2) (f64x2.mul (local.get $carry2) (v128.const f64x2 64.0 64.0))))
 
     ;; wrapped = floorMod(ts0 + carry, 4096) in float64 to support great-ring ts0 ~ 1.5e10 cleanly
-    (local.set $wrapped (f64.add (local.get $ts0) (local.get $carry)))
-    (local.set $wrapped
-      (f64.sub
-        (local.get $wrapped)
-        (f64.mul (f64.floor (f64.mul (local.get $wrapped) (f64.const 0.000244140625))) (f64.const 4096.0))
+    (local.set $wrapped2 (f64x2.add (f64x2.splat (local.get $ts0)) (local.get $carry2)))
+    (local.set $wrapped2
+      (f64x2.sub
+        (local.get $wrapped2)
+        (f64x2.mul
+          (f64x2.floor (f64x2.mul (local.get $wrapped2) (v128.const f64x2 0.000244140625 0.000244140625)))
+          (v128.const f64x2 4096.0 4096.0)
+        )
       )
     )
-    (if (f64.ge (local.get $wrapped) (f64.const 4096.0))
-      (then (local.set $wrapped (f64.const 0.0)))
+    (local.set $wrapped2
+      (v128.bitselect
+        (v128.const f64x2 0.0 0.0)
+        (local.get $wrapped2)
+        (f64x2.ge (local.get $wrapped2) (v128.const f64x2 4096.0 4096.0))
+      )
     )
 
-    (local.set $sNorm
-      (f64.mul
-        (f64.add (f64.mul (local.get $wrapped) (f64.const 64.0)) (local.get $localS))
-        (f64.const 0.000003814697265625)
+    (local.set $sNorm2
+      (f64x2.mul
+        (f64x2.add (f64x2.mul (local.get $wrapped2) (v128.const f64x2 64.0 64.0)) (local.get $localS2))
+        (v128.const f64x2 0.000003814697265625 0.000003814697265625)
       )
     )
+    (local.set $uNorm2 (f64x2.splat (local.get $uNorm)))
 
     ;; Domain warp
-    (local.set $sw
-      (f64.add
-        (local.get $sNorm)
-        (f64.mul
-          (f64.const 0.008)
-          (call $sinTurns
-            (f64.add
-              (f64.add
-                (f64.mul (f64.const 2.0) (local.get $sNorm))
-                (f64.mul (f64.const 1.3) (local.get $uNorm))
+    (local.set $sw2
+      (f64x2.add
+        (local.get $sNorm2)
+        (f64x2.mul
+          (v128.const f64x2 0.008 0.008)
+          (call $sinTurns2
+            (f64x2.add
+              (f64x2.add
+                (f64x2.mul (v128.const f64x2 2.0 2.0) (local.get $sNorm2))
+                (f64x2.mul (v128.const f64x2 1.3 1.3) (local.get $uNorm2))
               )
-              (f64.const 0.0954929658551372)
+              (v128.const f64x2 0.0954929658551372 0.0954929658551372)
             )
           )
         )
       )
     )
-    (local.set $uw
-      (f64.add
-        (local.get $uNorm)
-        (f64.mul
-          (f64.const 0.008)
-          (call $sinTurns
-            (f64.add
-              (f64.sub
-                (f64.mul (f64.const 1.7) (local.get $uNorm))
-                (f64.mul (f64.const 2.0) (local.get $sNorm))
+    (local.set $uw2
+      (f64x2.add
+        (local.get $uNorm2)
+        (f64x2.mul
+          (v128.const f64x2 0.008 0.008)
+          (call $sinTurns2
+            (f64x2.add
+              (f64x2.sub
+                (f64x2.mul (v128.const f64x2 1.7 1.7) (local.get $uNorm2))
+                (f64x2.mul (v128.const f64x2 2.0 2.0) (local.get $sNorm2))
               )
-              (f64.const 0.47281692032865347)
+              (v128.const f64x2 0.47281692032865347 0.47281692032865347)
             )
           )
         )
       )
     )
 
-    (local.set $h (f64.const 55.0))
+    (local.set $h2 (v128.const f64x2 55.0 55.0))
     (block $done
       (loop $W
         (br_if $done (i32.ge_s (local.get $i) (local.get $activeN)))
         (local.set $off (i32.add (i32.const 64) (i32.mul (local.get $i) (i32.const 40))))
-        (local.set $effAmp (f64.load (i32.add (i32.const 608) (i32.shl (local.get $i) (i32.const 3)))))
-        (local.set $s
-          (call $sinTurns
-            (f64.add
-              (f64.add
-                (f64.mul (f64.load (local.get $off)) (local.get $sw))
-                (f64.mul (f64.load (i32.add (local.get $off) (i32.const 8))) (local.get $uw))
+        (local.set $effAmp2 (v128.load64_splat (i32.add (i32.const 608) (i32.shl (local.get $i) (i32.const 3)))))
+        (local.set $s2
+          (call $sinTurns2
+            (f64x2.add
+              (f64x2.add
+                (f64x2.mul (v128.load64_splat (local.get $off)) (local.get $sw2))
+                (f64x2.mul (v128.load64_splat (i32.add (local.get $off) (i32.const 8))) (local.get $uw2))
               )
-              (f64.load (i32.add (local.get $off) (i32.const 32)))
+              (v128.load64_splat (i32.add (local.get $off) (i32.const 32)))
             )
           )
         )
         ;; Ridged mask 0x02ec = bits 2,3,5,6,7,9
         (if (i32.and (i32.shr_u (i32.const 748) (local.get $i)) (i32.const 1))
           (then
-            (local.set $h
-              (f64.add
-                (local.get $h)
-                (f64.mul
-                  (local.get $effAmp)
-                  (f64.sub
-                    (f64.mul
-                      (f64.sub
-                        (f64.const 1.0)
-                        (f64.sqrt (f64.add (f64.mul (local.get $s) (local.get $s)) (f64.const 0.04)))
+            (local.set $h2
+              (f64x2.add
+                (local.get $h2)
+                (f64x2.mul
+                  (local.get $effAmp2)
+                  (f64x2.sub
+                    (f64x2.mul
+                      (f64x2.sub
+                        (v128.const f64x2 1.0 1.0)
+                        (f64x2.sqrt (f64x2.add (f64x2.mul (local.get $s2) (local.get $s2)) (v128.const f64x2 0.04 0.04)))
                       )
-                      (f64.const 1.4)
+                      (v128.const f64x2 1.4 1.4)
                     )
-                    (f64.const 0.45)
+                    (v128.const f64x2 0.45 0.45)
                   )
                 )
               )
             )
           )
           (else
-            (local.set $h (f64.add (local.get $h) (f64.mul (local.get $effAmp) (local.get $s))))
+            (local.set $h2 (f64x2.add (local.get $h2) (f64x2.mul (local.get $effAmp2) (local.get $s2))))
           )
         )
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $W)
       )
     )
-    (f64.add (local.get $h) (local.get $rimTerm))
+    (f64x2.add (local.get $h2) (f64x2.splat (local.get $rimTerm)))
   )
 
   ;; Single-point analytic evaluator exported for syntheticHeightRaw / syntheticHeightAt.
@@ -303,12 +316,14 @@
     (result f64)
     (local $activeN i32)
     (local.set $activeN (call $prepWaves (local.get $sampleStepM)))
-    (call $evalHeightCore
-      (local.get $ts0)
-      (local.get $sOffM)
-      (f64.mul (local.get $uM) (f64.const 0.000003814697265625))
-      (call $evalRimTerm (local.get $uM) (local.get $halfW) (local.get $rimPeak))
-      (local.get $activeN)
+    (f64x2.extract_lane 0
+      (call $evalHeightCore2
+        (local.get $ts0)
+        (f64x2.splat (local.get $sOffM))
+        (f64.mul (local.get $uM) (f64.const 0.000003814697265625))
+        (call $evalRimTerm (local.get $uM) (local.get $halfW) (local.get $rimPeak))
+        (local.get $activeN)
+      )
     )
   )
 
@@ -326,7 +341,11 @@
     (local $uM f64)
     (local $uNorm f64)
     (local $rimTerm f64)
-    (local $h f64)
+    (local $step2 v128)
+    (local $h2 v128)
+    (local $hTail f64)
+    (local $minH2 v128)
+    (local $maxH2 v128)
     (local $minH f64)
     (local $maxH f64)
     (local $rowPtr i32)
@@ -334,17 +353,20 @@
     (local $i i32)
     (local $cPtr i32)
     (local $matPtr i32)
-    (local $inv2Step f64)
-    (local $dhds f64)
-    (local $dhdu f64)
-    (local $slope f64)
-    (local $mat i32)
+    (local $inv2Step2 v128)
+    (local $dhds2 v128)
+    (local $dhdu2 v128)
+    (local $slope2 v128)
+    (local $mat2 v128)
 
     (local.set $activeN (call $prepWaves (local.get $stepM)))
+    (local.set $step2 (f64x2.splat (local.get $stepM)))
+    (local.set $minH2 (v128.const f64x2 inf inf))
+    (local.set $maxH2 (v128.const f64x2 -inf -inf))
     (local.set $minH (f64.const inf))
     (local.set $maxH (f64.const -inf))
 
-    ;; 67 x 67 height samples
+    ;; 67 x 67 height samples (2 columns per SIMD iteration: gx = 0,2,...,64 + tail gx = 66)
     (loop $GY
       (local.set $uM
         (f64.add
@@ -359,37 +381,73 @@
       (local.set $gx (i32.const 0))
 
       (loop $GX
-        (local.set $h
-          (f64.max
-            (f64.const 0.0)
-            (call $evalHeightCore
+        (local.set $h2
+          (f64x2.max
+            (v128.const f64x2 0.0 0.0)
+            (call $evalHeightCore2
               (local.get $tileTs0)
-              (f64.mul (f64.convert_i32_s (i32.sub (local.get $gx) (i32.const 1))) (local.get $stepM))
+              (f64x2.mul
+                (f64x2.add (f64x2.splat (f64.convert_i32_s (local.get $gx))) (v128.const f64x2 -1.0 0.0))
+                (local.get $step2)
+              )
               (local.get $uNorm)
               (local.get $rimTerm)
               (local.get $activeN)
             )
           )
         )
-        (f32.store (i32.add (local.get $rowPtr) (i32.shl (local.get $gx) (i32.const 2))) (f32.demote_f64 (local.get $h)))
-        (if (i32.and (local.get $inY) (i32.and (i32.ge_s (local.get $gx) (i32.const 1)) (i32.le_s (local.get $gx) (i32.const 65))))
+        (f64.store align=4
+          (i32.add (local.get $rowPtr) (i32.shl (local.get $gx) (i32.const 2)))
+          (f64x2.extract_lane 0 (f32x4.demote_f64x2_zero (local.get $h2)))
+        )
+        (if (local.get $inY)
           (then
-            (local.set $minH (f64.min (local.get $minH) (local.get $h)))
-            (local.set $maxH (f64.max (local.get $maxH) (local.get $h)))
+            (if (local.get $gx)
+              (then
+                (local.set $minH2 (f64x2.min (local.get $minH2) (local.get $h2)))
+                (local.set $maxH2 (f64x2.max (local.get $maxH2) (local.get $h2)))
+              )
+              (else
+                ;; gx == 0: lane 0 is border, lane 1 (gx=1) is interior
+                (local.set $hTail (f64x2.extract_lane 1 (local.get $h2)))
+                (local.set $minH (f64.min (local.get $minH) (local.get $hTail)))
+                (local.set $maxH (f64.max (local.get $maxH) (local.get $hTail)))
+              )
+            )
           )
         )
-        (local.set $gx (i32.add (local.get $gx) (i32.const 1)))
-        (br_if $GX (i32.lt_s (local.get $gx) (i32.const 67)))
+        (local.set $gx (i32.add (local.get $gx) (i32.const 2)))
+        (br_if $GX (i32.lt_s (local.get $gx) (i32.const 66)))
       )
+
+      ;; Column gx = 66 (border)
+      (local.set $hTail
+        (f64x2.extract_lane 0
+          (f64x2.max
+            (v128.const f64x2 0.0 0.0)
+            (call $evalHeightCore2
+              (local.get $tileTs0)
+              (f64x2.splat (f64.mul (f64.const 65.0) (local.get $stepM)))
+              (local.get $uNorm)
+              (local.get $rimTerm)
+              (local.get $activeN)
+            )
+          )
+        )
+      )
+      (f32.store (i32.add (local.get $rowPtr) (i32.const 264)) (f32.demote_f64 (local.get $hTail)))
+
       (local.set $gy (i32.add (local.get $gy) (i32.const 1)))
       (br_if $GY (i32.lt_s (local.get $gy) (i32.const 67)))
     )
 
+    (local.set $minH (f64.min (local.get $minH) (f64.min (f64x2.extract_lane 0 (local.get $minH2)) (f64x2.extract_lane 1 (local.get $minH2)))))
+    (local.set $maxH (f64.max (local.get $maxH) (f64.max (f64x2.extract_lane 0 (local.get $maxH2)) (f64x2.extract_lane 1 (local.get $maxH2)))))
     (f64.store (i32.const 0) (local.get $minH))
     (f64.store (i32.const 8) (local.get $maxH))
 
-    ;; 65 x 65 material ids from finite-difference height & slope (1-texel border guarantees in-bounds)
-    (local.set $inv2Step (f64.div (f64.const 1.0) (f64.mul (f64.const 2.0) (local.get $stepM))))
+    ;; 65 x 65 material ids from finite-difference height & slope (f64x2 2-wide + tail col 64)
+    (local.set $inv2Step2 (f64x2.splat (f64.div (f64.const 1.0) (f64.mul (f64.const 2.0) (local.get $stepM)))))
     (local.set $j (i32.const 0))
     (loop $MJ
       ;; center row hy = j + 1; starting at hx = 1 -> byte offset 1024 + (j+1)*268 + 4
@@ -398,53 +456,84 @@
       (local.set $i (i32.const 0))
 
       (loop $MI
-        (local.set $h (f64.promote_f32 (f32.load (local.get $cPtr))))
-        (local.set $dhds
-          (f64.mul
-            (f64.sub
-              (f64.promote_f32 (f32.load (i32.add (local.get $cPtr) (i32.const 4))))
-              (f64.promote_f32 (f32.load (i32.sub (local.get $cPtr) (i32.const 4))))
+        (local.set $h2 (f64x2.promote_low_f32x4 (v128.load64_zero align=4 (local.get $cPtr))))
+        (local.set $dhds2
+          (f64x2.mul
+            (f64x2.sub
+              (f64x2.promote_low_f32x4 (v128.load64_zero align=4 (i32.add (local.get $cPtr) (i32.const 4))))
+              (f64x2.promote_low_f32x4 (v128.load64_zero align=4 (i32.sub (local.get $cPtr) (i32.const 4))))
             )
-            (local.get $inv2Step)
+            (local.get $inv2Step2)
           )
         )
-        (local.set $dhdu
-          (f64.mul
-            (f64.sub
-              (f64.promote_f32 (f32.load (i32.add (local.get $cPtr) (i32.const 268))))
-              (f64.promote_f32 (f32.load (i32.sub (local.get $cPtr) (i32.const 268))))
+        (local.set $dhdu2
+          (f64x2.mul
+            (f64x2.sub
+              (f64x2.promote_low_f32x4 (v128.load64_zero align=4 (i32.add (local.get $cPtr) (i32.const 268))))
+              (f64x2.promote_low_f32x4 (v128.load64_zero align=4 (i32.sub (local.get $cPtr) (i32.const 268))))
             )
-            (local.get $inv2Step)
+            (local.get $inv2Step2)
           )
         )
-        (local.set $slope
-          (f64.sqrt
-            (f64.add (f64.mul (local.get $dhds) (local.get $dhds)) (f64.mul (local.get $dhdu) (local.get $dhdu)))
+        (local.set $slope2
+          (f64x2.sqrt
+            (f64x2.add (f64x2.mul (local.get $dhds2) (local.get $dhds2)) (f64x2.mul (local.get $dhdu2) (local.get $dhdu2)))
           )
         )
-        ;; syntheticMaterial(h, slope): 0=water, 1=sand, 4=snow, 3=rock, 2=grass
-        (if (f64.le (local.get $h) (f64.const 0.25))
-          (then (local.set $mat (i32.const 0)))
-          (else
-            (if (i32.and (f64.le (local.get $h) (f64.const 12.0)) (f64.lt (local.get $slope) (f64.const 0.28)))
-              (then (local.set $mat (i32.const 1)))
-              (else
-                (if (i32.and (f64.gt (local.get $h) (f64.const 360.0)) (f64.lt (local.get $slope) (f64.const 0.6)))
-                  (then (local.set $mat (i32.const 4)))
-                  (else
-                    (if (i32.or (f64.gt (local.get $slope) (f64.const 0.36)) (f64.gt (local.get $h) (f64.const 280.0)))
-                      (then (local.set $mat (i32.const 3)))
-                      (else (local.set $mat (i32.const 2)))
-                    )
-                  )
-                )
+        ;; syntheticMaterial(h, slope): 0=water, 1=sand, 4=snow, 3=rock, 2=grass (branchless i64x2 bitselect)
+        (local.set $mat2
+          (v128.bitselect
+            (v128.const i64x2 3 3)
+            (v128.const i64x2 2 2)
+            (v128.or
+              (f64x2.gt (local.get $slope2) (v128.const f64x2 0.36 0.36))
+              (f64x2.gt (local.get $h2) (v128.const f64x2 280.0 280.0))
+            )
+          )
+        )
+        (local.set $mat2
+          (v128.bitselect
+            (v128.const i64x2 4 4)
+            (local.get $mat2)
+            (v128.and
+              (f64x2.gt (local.get $h2) (v128.const f64x2 360.0 360.0))
+              (f64x2.lt (local.get $slope2) (v128.const f64x2 0.6 0.6))
+            )
+          )
+        )
+        (local.set $mat2
+          (v128.bitselect
+            (v128.const i64x2 1 1)
+            (local.get $mat2)
+            (v128.and
+              (f64x2.le (local.get $h2) (v128.const f64x2 12.0 12.0))
+              (f64x2.lt (local.get $slope2) (v128.const f64x2 0.28 0.28))
+            )
+          )
+        )
+        (local.set $mat2
+          (v128.bitselect
+            (v128.const i64x2 0 0)
+            (local.get $mat2)
+            (f64x2.le (local.get $h2) (v128.const f64x2 0.25 0.25))
+          )
+        )
+        (if (i32.lt_s (local.get $i) (i32.const 64))
+          (then
+            (i32.store16 align=1
+              (i32.add (local.get $matPtr) (local.get $i))
+              (i32.or
+                (i32.wrap_i64 (i64x2.extract_lane 0 (local.get $mat2)))
+                (i32.shl (i32.wrap_i64 (i64x2.extract_lane 1 (local.get $mat2))) (i32.const 8))
               )
             )
           )
+          (else
+            (i32.store8 (i32.add (local.get $matPtr) (local.get $i)) (i32.wrap_i64 (i64x2.extract_lane 0 (local.get $mat2))))
+          )
         )
-        (i32.store8 (i32.add (local.get $matPtr) (local.get $i)) (local.get $mat))
-        (local.set $cPtr (i32.add (local.get $cPtr) (i32.const 4)))
-        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (local.set $cPtr (i32.add (local.get $cPtr) (i32.const 8)))
+        (local.set $i (i32.add (local.get $i) (i32.const 2)))
         (br_if $MI (i32.lt_s (local.get $i) (i32.const 65)))
       )
       (local.set $j (i32.add (local.get $j) (i32.const 1)))
