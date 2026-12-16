@@ -108,6 +108,7 @@ describe('first-light top-center HUD clearance (Chromium, #3088)', () => {
     root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
     document.body.append(root);
     const app = makeBrowserApp();
+    assert(app.spec);
     const ui = mountUi(
       root,
       {
