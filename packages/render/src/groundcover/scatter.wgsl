@@ -1030,6 +1030,7 @@ fn cs(
   let hasClump = evalScatterCell(gid, &clumpInst);
   let maxClumps = u32(params.camFwd.z);
 
+  // @scatter-compact-begin
   if (lid == 0u) {
     atomicStore(&wgClumpCount, 0u);
   }
@@ -1055,4 +1056,5 @@ fn cs(
       outClumps[outIdx] = clumpInst;
     }
   }
+  // @scatter-compact-end
 }
