@@ -183,6 +183,15 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
     firstFrameP50Ms: null,
     note: 'Bare / 71,910 B gz (7 preloads); 144/149 SIMD (100% guard #6818), 128/128 idle WASM disposal, 9 allowlists ratcheted to 0 + -44,091 god-file LOC, light 8-21x SIMD (#6841), LoAF maxMs 189->61 ms.',
   },
+  {
+    date: '2026-12-16',
+    commit: '2271ff974',
+    label: 'Cold-Boot Diet (-42 kB gz), Batched SIMD Terrain & Modularization (#6858-#6970)',
+    initialHtmlAndPreloadGz: 71_114,
+    onboardingBootGz: 46_393,
+    firstFrameP50Ms: null,
+    note: 'Bare / 71,114 B gz (7/8 preloads, cap 72.5 kB); boot-features -44% to 51.4 kB, css-strip -11.6 kB & 100% WGSL strip; evalBaseHeightBatch v128 SIMD + collector MCP batching; 20+ god-files modularized (510 remain).',
+  },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
