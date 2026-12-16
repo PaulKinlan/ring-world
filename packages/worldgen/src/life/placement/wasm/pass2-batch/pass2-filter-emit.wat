@@ -169,7 +169,6 @@
     (local $j i32) (local $k i32) (local $k8 i32) (local $idx i32) (local $idx8 i32) (local $spPtr i32)
     (local $pOff i32) (local $dhds f64) (local $absD f64) (local $sMax f64) (local $sMax085 f64) (local $h f64)
     (local $covUB f64) (local $spUB f64) (local $matUB f64) (local $mask i32) (local $s2 i32)
-    (local $pv v128) (local $dm v128)
     (local.set $j (i32.const 0))
     (loop $lp
       (if (i32.lt_u (local.get $j) (local.get $s1))
@@ -298,8 +297,8 @@
     (local $dds f64) (local $ddu f64) (local $blocked i32) (local $spIdx i32)
     (local $cellLo i32) (local $cellU i32) (local $cellHi i32) (local $attrSeed i32)
     (local $h1 i32) (local $h2 i32) (local $ob i32)
-    (local $pv v128) (local $dm v128) (local $dsdu v128) (local $hv v128) (local $yt v128) (local $v0 v128) (local $v1 v128)
-    (local $diff v128) (local $scale f64)
+    (local $dsdu v128) (local $hv v128) (local $yt v128) (local $v0 v128) (local $v1 v128)
+    (local $scale f64)
 
     (local.set $foundBand (f64.load (i32.const 8)))
     (local.set $m (i32.const 0))
