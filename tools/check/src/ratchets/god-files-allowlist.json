@@ -246,7 +246,6 @@
   "packages/render/workbench/system-space.ts": 835,
   "packages/sim/src/agent-api/observe.ts": 681,
   "packages/sim/src/autopilot/autopilot.ts": 1023,
-  "packages/sim/src/building/log.ts": 1119,
   "packages/sim/src/cairns/log.ts": 818,
   "packages/sim/src/coriolis-hops/model.ts": 897,
   "packages/sim/src/craft/chord/solver.ts": 638,
