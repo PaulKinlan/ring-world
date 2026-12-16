@@ -94,6 +94,13 @@
     (i32.const 0)
   )
 
+  (func $pack4_f64 (param $a f64) (param $b f64) (param $c f64) (param $d f64) (result v128)
+    (i8x16.shuffle 0 1 2 3 4 5 6 7 16 17 18 19 20 21 22 23
+      (f32x4.demote_f64x2_zero (f64x2.replace_lane 1 (f64x2.splat (local.get $a)) (local.get $b)))
+      (f32x4.demote_f64x2_zero (f64x2.replace_lane 1 (f64x2.splat (local.get $c)) (local.get $d)))
+    )
+  )
+
   (func (export "packCloudVirga") (param $maxOut i32) (result i32)
     (local $camAbsS f64) (local $camU f64) (local $circM f64) (local $radiusM f64)
     (local $uLimit f64) (local $cellS f64) (local $cellU f64)
@@ -110,6 +117,7 @@
     (local $topAltM f64) (local $dropHeightM f64) (local $halfWidthM f64)
     (local $density f64) (local $phase01 f64) (local $streakFreq f64) (local $rainIntensity f64)
     (local $count i32) (local $outOff i32) (local $halfCirc f64)
+    (local $vh v128)
 
     (if (i32.le_s (local.get $maxOut) (i32.const 0)) (then (return (i32.const 0))))
 
@@ -185,26 +193,32 @@
                       (br_if $contDu
                         (f64.gt (call $hash_unit (local.get $h0)) (local.get $baseSpawnChance)))
 
-                      (local.set $h1
-                        (call $hash_u32
-                          (i32.xor (local.get $seed) (i32.const 0x6f4a8e91))
-                          (i32.add (i32.mul (local.get $cS) (i32.const 17)) (i32.const 3))
-                          (i32.add (i32.mul (local.get $cU) (i32.const 31)) (i32.const 7))))
-                      (local.set $h2
-                        (call $hash_u32
-                          (i32.xor (local.get $seed) (i32.const 0x9b71c2f5))
-                          (i32.add (i32.mul (local.get $cS) (i32.const 29)) (i32.const 11))
-                          (i32.add (i32.mul (local.get $cU) (i32.const 13)) (i32.const 19))))
-                      (local.set $h3
-                        (call $hash_u32
-                          (i32.xor (local.get $seed) (i32.const 0x3a6e5b1d))
-                          (i32.add (i32.mul (local.get $cS) (i32.const 37)) (i32.const 13))
-                          (i32.add (i32.mul (local.get $cU) (i32.const 41)) (i32.const 23))))
-                      (local.set $h4
-                        (call $hash_u32
-                          (i32.xor (local.get $seed) (i32.const 0x51a7c3d9))
-                          (i32.add (i32.mul (local.get $cS) (i32.const 43)) (i32.const 5))
-                          (i32.add (i32.mul (local.get $cU) (i32.const 53)) (i32.const 29))))
+                      ;; Fixed-width i32x4 4-lane hash for h1..h4 in parallel.
+                      (local.set $vh
+                        (v128.xor
+                          (v128.xor
+                            (i32x4.mul
+                              (v128.xor (i32x4.splat (local.get $seed)) (v128.const i32x4 0x6f4a8e91 0x9b71c2f5 0x3a6e5b1d 0x51a7c3d9))
+                              (i32x4.splat (i32.const 0x9e3779b1)))
+                            (i32x4.mul
+                              (i32x4.add
+                                (i32x4.mul (i32x4.splat (local.get $cS)) (v128.const i32x4 17 29 37 43))
+                                (v128.const i32x4 3 11 13 5))
+                              (i32x4.splat (i32.const 0x85ebca77))))
+                          (i32x4.mul
+                            (i32x4.add
+                              (i32x4.mul (i32x4.splat (local.get $cU)) (v128.const i32x4 31 13 41 53))
+                              (v128.const i32x4 7 19 23 29))
+                            (i32x4.splat (i32.const 0xc2b2ae3d)))))
+                      (local.set $vh (v128.xor (local.get $vh) (i32x4.shr_u (local.get $vh) (i32.const 16))))
+                      (local.set $vh (i32x4.mul (local.get $vh) (i32x4.splat (i32.const 0x7feb352d))))
+                      (local.set $vh (v128.xor (local.get $vh) (i32x4.shr_u (local.get $vh) (i32.const 15))))
+                      (local.set $vh (i32x4.mul (local.get $vh) (i32x4.splat (i32.const 0x846ca68b))))
+                      (local.set $vh (v128.xor (local.get $vh) (i32x4.shr_u (local.get $vh) (i32.const 16))))
+                      (local.set $h1 (i32x4.extract_lane 0 (local.get $vh)))
+                      (local.set $h2 (i32x4.extract_lane 1 (local.get $vh)))
+                      (local.set $h3 (i32x4.extract_lane 2 (local.get $vh)))
+                      (local.set $h4 (i32x4.extract_lane 3 (local.get $vh)))
 
                       (local.set $jitterS
                         (f64.mul
@@ -278,18 +292,12 @@
                         (f64.add (f64.const 0.35) (f64.mul (f64.const 0.65) (call $hash_unit (i32.xor (local.get $h3) (local.get $h4))))))
 
                       (local.set $outOff (i32.add (i32.const 256) (i32.mul (local.get $count) (i32.const 48))))
-                      (f32.store offset=0 (local.get $outOff) (f32.demote_f64 (local.get $ds)))
-                      (f32.store offset=4 (local.get $outOff) (f32.demote_f64 (local.get $du)))
-                      (f32.store offset=8 (local.get $outOff) (f32.demote_f64 (local.get $topAltM)))
-                      (f32.store offset=12 (local.get $outOff) (f32.demote_f64 (local.get $dropHeightM)))
-                      (f32.store offset=16 (local.get $outOff) (f32.demote_f64 (local.get $halfWidthM)))
-                      (f32.store offset=20 (local.get $outOff) (f32.demote_f64 (local.get $slantS)))
-                      (f32.store offset=24 (local.get $outOff) (f32.demote_f64 (local.get $slantU)))
-                      (f32.store offset=28 (local.get $outOff) (f32.demote_f64 (local.get $density)))
-                      (f32.store offset=32 (local.get $outOff) (f32.demote_f64 (local.get $phase01)))
-                      (f32.store offset=36 (local.get $outOff) (f32.demote_f64 (local.get $streakFreq)))
-                      (f32.store offset=40 (local.get $outOff) (f32.demote_f64 (local.get $rainIntensity)))
-                      (f32.store offset=44 (local.get $outOff) (f32.const 0.0))
+                      (v128.store offset=0 (local.get $outOff)
+                        (call $pack4_f64 (local.get $ds) (local.get $du) (local.get $topAltM) (local.get $dropHeightM)))
+                      (v128.store offset=16 (local.get $outOff)
+                        (call $pack4_f64 (local.get $halfWidthM) (local.get $slantS) (local.get $slantU) (local.get $density)))
+                      (v128.store offset=32 (local.get $outOff)
+                        (call $pack4_f64 (local.get $phase01) (local.get $streakFreq) (local.get $rainIntensity) (f64.const 0.0)))
 
                       (local.set $count (i32.add (local.get $count) (i32.const 1)))
                     )
