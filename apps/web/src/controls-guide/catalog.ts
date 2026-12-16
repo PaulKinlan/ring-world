@@ -19,7 +19,7 @@ export interface CommandState {
 }
 
 type Context = 'walk' | 'fly' | 'builder';
-export interface KeyboardCommand extends ControlBindingRow {
+interface KeyboardCommand extends ControlBindingRow {
   readonly id: string;
   readonly group: ControlBindingGroupId;
   readonly contexts: readonly Context[];

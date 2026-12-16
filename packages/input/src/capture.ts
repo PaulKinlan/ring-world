@@ -19,6 +19,7 @@ import {
   VIRTUAL_CODES,
   type VirtualAction,
 } from './bindings.ts';
+import { eventTarget } from './event-target.ts';
 import { type GamepadOptions, PAD, PAD_CODES, shapeStick } from './gamepad.ts';
 import { createWheelLimiter } from './wheel.ts';
 
@@ -199,18 +200,6 @@ function isEditable(t: EventTarget | null | undefined): boolean {
     }
   }
   return false;
-}
-
-function eventTarget(e: Event): EventTarget | null {
-  if (typeof e.composedPath === 'function') {
-    try {
-      const path = e.composedPath();
-      if (Array.isArray(path) && path.length > 0) return path[0] ?? e.target ?? null;
-    } catch {
-      // Fall through to e.target when composedPath throws on restricted/synthetic events.
-    }
-  }
-  return e.target ?? null;
 }
 
 function targetContains(target: HTMLElement, rawTarget: EventTarget | null): boolean {

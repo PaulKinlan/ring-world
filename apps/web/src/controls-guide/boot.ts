@@ -2,7 +2,7 @@
 // Zero `innerHTML`, `#5106`-compliant CSS (zero `.aw-ui[hidden]`, `body:has(.aw-ui.aw-clean)`),
 // live-adaptive across Keyboard/Trackpad, Touch, Gamepad, `arcward.a11y.v1` motor presets,
 // 4 categorized hotkey sections (`Alt+Shift+0..9` + `Alt+Shift+N`), and live filter searchbox.
-import { type Bindings, defaultBindings, parseBindingsPayload } from '@arcward/input';
+import type { Bindings } from '@arcward/input';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
@@ -14,8 +14,6 @@ import {
   localizeShortcutLabel,
   shouldHandlePanelEscape,
 } from '../keyboard-guards.ts';
-import { flagsOn } from '../skeleton/flag-helpers.ts';
-import { bootFlagPlaceholders } from '../skeleton/flag-manifest.ts';
 import {
   buildControlGroups,
   CONTROLS_A11Y_CHANGE_EVENT,
@@ -38,6 +36,7 @@ import {
   readControlsCustomBindings,
   shouldToggleControlsGuideKey,
 } from './bindings.ts';
+import { commandRuntime, eventBindings } from './runtime.ts';
 
 export const CONTROLS_GUIDE_STYLE_ID = 'aw-controls-guide-style';
 export const CONTROLS_GUIDE_TRIGGER_CLASS = 'aw-cg-trigger';
@@ -606,20 +605,9 @@ export function attachControlsGuide(
   const modeBtns = new Map<ControlsInputMode, HTMLButtonElement>();
   const deviceFilterBtns = new Map<ControlsDeviceFilter, HTMLButtonElement>();
 
-  // app.flags includes worker defaults, but not defaultEnabled page-only tools
-  // such as Photo Mode and Live Presence. Resolve descriptors, never feature boots.
-  const activeFlags = flagsOn(app.flags ?? [], bootFlagPlaceholders()).map((flag) => flag.name);
-  type Layout = { get(code: string): string | undefined };
-  let layout: Layout | undefined;
-  let requestedLayout = false;
+  const runtime = commandRuntime(app, doc, win);
   function getFilteredResult() {
-    const mode = app.readCurrentView?.()?.mode;
-    const allGroups = buildControlGroups(inputMode, a11y, customBindings, {
-      flags: activeFlags,
-      ...(mode && { mode }),
-      ...(layout && { layout }),
-      building: Boolean(doc?.querySelector?.('.aw-bld-reticle:not([hidden])')),
-    });
+    const allGroups = buildControlGroups(inputMode, a11y, customBindings, runtime.snapshot());
     return filterControlGroups(allGroups, filterQuery, deviceFilter);
   }
 
@@ -969,21 +957,9 @@ export function attachControlsGuide(
       }
     }
     triggerBtn?.setAttribute('aria-expanded', 'true');
-    if (!requestedLayout) {
-      requestedLayout = true;
-      // The API is optional and may be denied by Permissions Policy.
-      const nav = win?.navigator as
-        | (Navigator & { keyboard?: { getLayoutMap?(): Promise<Layout> } })
-        | undefined;
-      void Promise.resolve()
-        .then(() => nav?.keyboard?.getLayoutMap?.())
-        .then((map) => {
-          if (!map || stopped) return;
-          layout = map;
-          if (openState) renderDialogContent();
-        })
-        .catch(() => undefined);
-    }
+    void runtime.primeLayout(() => {
+      if (!stopped && openState) renderDialogContent();
+    });
     try {
       obs.event('controls_guide.toggle', { open: true, mode: inputMode });
     } catch {
@@ -1216,17 +1192,7 @@ export function attachControlsGuide(
 
   const onCustomBindingsChange = (ev: Event): void => {
     if (stopped) return;
-    const detail = (ev as CustomEvent<{ bindings?: unknown }> | undefined)?.detail;
-    const rawBindings = detail && typeof detail === 'object' ? detail.bindings : undefined;
-    if (rawBindings && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {
-      const parsed = parseBindingsPayload({ version: 1, bindings: rawBindings }, defaultBindings);
-      if (parsed.ok) {
-        customBindings = parsed.bindings;
-        renderDialogContent();
-        return;
-      }
-    }
-    customBindings = readControlsCustomBindings(storage);
+    customBindings = eventBindings(ev) ?? readControlsCustomBindings(storage);
     renderDialogContent();
   };
 
