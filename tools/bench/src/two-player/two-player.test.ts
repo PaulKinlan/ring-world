@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   analyzeTwoPlayerTraffic,
   extractSharedRouteInfo,
+  formatConsoleError,
   freshExchange,
   POSE_PACKET_BYTES,
   parseSummaryHumanCount,
@@ -28,6 +29,22 @@ import {
 } from './visibility.ts';
 
 import { runWriteRoundTrip } from './writes.ts';
+
+describe('two-player resource diagnostics', () => {
+  const error = 'Failed to load resource: the server responded with a status of 429';
+
+  it('identifies the failing endpoint without credentials, origin, query or fragment', () => {
+    const url = 'https://user:pass@preview.test/_/w/key/repairs?token=private#secret';
+    expect(formatConsoleError(error, url)).toBe(`${error} [/_/w/key/repairs]`);
+  });
+
+  it('leaves unrelated errors and unavailable or non-HTTP locations alone', () => {
+    expect(formatConsoleError('app error', 'http://localhost/app.js')).toBe('app error');
+    for (const url of ['', 'not a URL', 'data:text/plain,private', 'file:///private']) {
+      expect(formatConsoleError(error, url)).toBe(error);
+    }
+  });
+});
 
 const passed = { status: 'passed', elapsedMs: 10 } as const;
 const probes = {

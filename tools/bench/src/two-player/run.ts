@@ -14,6 +14,7 @@ import { browserLaunchOptions } from '../runner.ts';
 import {
   analyzeTwoPlayerTraffic,
   extractSharedRouteInfo,
+  formatConsoleError,
   freshExchange,
   parseSummaryHumanCount,
 } from './analyze.ts';
@@ -137,7 +138,7 @@ function attachNetworkCollectors(
   });
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
-      consoleErrors.push(msg.text());
+      consoleErrors.push(formatConsoleError(msg.text(), msg.location().url));
     }
   });
 }
