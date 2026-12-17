@@ -142,6 +142,22 @@ describe('craft panel (#331)', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', bubbles: true }));
     ui.flush();
     expect(calls).toEqual(['suit', 'flycycle']);
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', bubbles: true }));
+    ui.flush();
+    const foot = panel('craft').querySelector<HTMLButtonElement>('[data-craft-tier="none"]');
+    expect(foot).toBeTruthy();
+    for (const phase of ['climb', 'coast', 'reentry']) {
+      document.dispatchEvent(
+        new CustomEvent('arcward:chord-drive', { detail: { active: true, phase } }),
+      );
+      foot?.click();
+      expect(calls).toEqual(['suit', 'flycycle', 'ship']);
+    }
+    document.dispatchEvent(new CustomEvent('arcward:chord-drive', { detail: { active: false } }));
+    expect(foot?.disabled).toBe(false);
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', bubbles: true }));
+    ui.flush();
+    expect(calls).toEqual(['suit', 'flycycle', 'ship', 'none']);
   });
 
   it('meets 200% text scaling, touch targets (>=24px), and fast panel render budget', async () => {

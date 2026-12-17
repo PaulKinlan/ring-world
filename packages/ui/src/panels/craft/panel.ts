@@ -4,6 +4,7 @@ import type { CraftTier } from '@arcward/core';
 import { collapsibleHeader, h, setAttr, setText } from '../../dom.ts';
 import { wireRadioGroup } from '../../radiogroup.ts';
 import type { Panel, UiState } from '../../types.ts';
+import { CHORD_DRIVE_EVENT, type ChordDriveHudDetail } from '../chord-arc/types.ts';
 import {
   CRAFT_TIER_OPTIONS,
   craftTierHint,
@@ -185,7 +186,7 @@ const panel: Panel = {
             state.craft && typeof state.craft === 'object' && !Array.isArray(state.craft)
               ? state.craft
               : defaultCraftTelemetry('none', false);
-          if (cur.tier === opt.id) return;
+          if (cur.tier === opt.id && state.mode !== 'fly') return;
           try {
             api.setCraftTier?.(opt.id);
           } catch {
@@ -205,7 +206,7 @@ const panel: Panel = {
     const flyWarn = h(
       'div',
       { class: 'aw-craft-warn', hidden: true },
-      'Debug Fly active — switch to Walk (F) to pilot craft',
+      'F · Free flight active. Choose a tier to return to Walk.',
     );
     const speedVal = h('span', { class: 'aw-craft-v' }, '0 m/s');
     const altVal = h('span', { class: 'aw-craft-v' }, '0 m AGL');
@@ -292,19 +293,26 @@ const panel: Panel = {
       instruments,
       hintEl,
     );
-    // Tools invokes this same disclosure. Keep an idle craft out of the way, but
-    // surface instruments when a shortcut or a restored flight activates a tier.
+    // Tools and Explore share one disclosure and the same G-cycle state.
     let piloting = false;
-    const header = collapsibleHeader('Craft', body, false);
+    const header = collapsibleHeader('Choose vehicle', body, false);
     el.append(styleEl, header.heading, body);
     header.button.addEventListener('click', () => {
-      if (destroyed || piloting) return;
-      const tools = el
-        .closest('.aw-ui:not(.aw-phone)')
-        ?.querySelector<HTMLButtonElement>('.aw-p-tool-dock:not([hidden]) .aw-tooldock-open');
-      // The collapsed idle disclosure has no resting hit target when Tools is present.
-      if (tools) (header.isExpanded() ? header.button : tools).focus();
+      if (!destroyed && header.isExpanded()) header.button.focus();
     });
+
+    // Chord Drive consumes G in flight. Don't let a tap bypass that guard.
+    let locked = false;
+    const onChord = (event: Event) => {
+      const detail = (event as CustomEvent<ChordDriveHudDetail>).detail;
+      const phase = detail?.phase;
+      const active =
+        detail?.active === true && (phase === 'climb' || phase === 'coast' || phase === 'reentry');
+      if (active === locked) return;
+      locked = active;
+      for (const button of tierBtnList) button.disabled = active;
+    };
+    el.ownerDocument.addEventListener(CHORD_DRIVE_EVENT, onChord);
 
     let lastScaleX = '';
     return {
@@ -356,12 +364,16 @@ const panel: Panel = {
         piloting = craft.tier !== 'none';
         instruments.hidden = !piloting;
         setText(hintEl, craftTierHint(craft.tier));
-        flyWarn.hidden = !(state.mode === 'fly' && craft.tier !== 'none');
-        setText(header.summary, `${craftTierLabel(craft.tier)} · ${speedStr} · ${energy.pct}%`);
+        flyWarn.hidden = state.mode !== 'fly';
+        setText(
+          header.summary,
+          state.mode === 'fly' ? 'Free flight · F' : `${craftTierLabel(craft.tier)} · G`,
+        );
       },
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        el.ownerDocument.removeEventListener(CHORD_DRIVE_EVENT, onChord);
         tierGroup.destroy();
         tierButtons.clear();
         el.replaceChildren?.();

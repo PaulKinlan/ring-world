@@ -113,15 +113,14 @@ export const HELP_CONTROL_SECTIONS: readonly HelpControlSection[] = Object.freez
     title: 'Flying Craft',
     items: [
       {
-        keys: ['Craft'],
-        label: 'Spawn & Mount',
-        detail: 'Click Craft beside Walk | Fly for Personal Ship & Flycycle',
+        keys: ['Choose vehicle'],
+        label: 'Mount or dismount',
+        detail: 'Choose Foot to dismount. F toggles free flight, not a vehicle.',
       },
       {
         keys: ['G'],
         label: 'Craft Tiers',
-        detail:
-          'Switch Suit, Flycycle & Personal Ship tiers when active; hold Space at Suit apex to glide',
+        detail: 'Foot → Suit → Flycycle → Ship → Foot; hold Space at Suit apex to glide',
       },
     ],
   },
