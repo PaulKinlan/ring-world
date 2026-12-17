@@ -16,7 +16,6 @@ import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
-import { clearBerths, dockFixtures } from '../starship-docks/berths.ts';
 import { createAirTerminal } from './air-terminal.ts';
 import { harborSites } from './harbor.ts';
 import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
@@ -177,7 +176,8 @@ async function defaultFetchManifest(baseUrl: string): Promise<ModelManifest | nu
  * Attaches the `?flags=models` world-site & craft-model instance feeder to a running `App`.
  */
 export function attachModels(
-  app: Pick<App, 'spec' | 'sim' | 'address' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'sim' | 'address' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> &
+    Partial<Pick<App, 'flags'>>,
   opts: AttachModelsOptions = {},
 ): ModelsController {
   const safeOpts: AttachModelsOptions =
@@ -381,6 +381,8 @@ export function attachModels(
     return null;
   };
 
+  // Keep opt-in hangar code out of the default world-features closure.
+  let berths: typeof import('../starship-docks/berths.ts') | undefined;
   const refresh = (reuseSites?: readonly ModelSite[]): number => {
     if (stopped || !activeSpec || !manifest || manifest.models.length === 0) {
       lastInstanceCount = 0;
@@ -416,7 +418,7 @@ export function attachModels(
         // Reserve the last slot for the player's hull even in a dense port.
         maxInstances: hull ? maxInstances - 1 : maxInstances,
         fixtures:
-          dockFixtures(
+          berths?.dockFixtures(
             app,
             cam.pos,
             activeCraft?.mounted === true && activeCraft.tier === 'ship',
@@ -444,6 +446,16 @@ export function attachModels(
     sender?.sendInstances(activeRingKey, packedScratch, count);
     return count;
   };
+
+  if (app?.flags?.includes('starship-hangar')) {
+    void import('../starship-docks/berths.ts')
+      .then((module) => {
+        if (stopped) return;
+        berths = module;
+        refresh();
+      })
+      .catch((error) => safeObsError(error, { kind: 'models.berths' }));
+  }
 
   let manifestRequest: Promise<void> | null = null;
   const updateCraft = (tier: CraftTier, mounted: boolean): void => {
@@ -482,7 +494,7 @@ export function attachModels(
       if (stopped || !next?.spec) return;
       const prevRingKey = activeRingKey;
       // The model listener can refresh before the hangar hears the route change.
-      clearBerths(app);
+      berths?.clearBerths(app);
       activeCraft = null;
       craftView.reset();
       activeSpec = next.spec;
