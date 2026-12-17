@@ -7,21 +7,33 @@ import {
 } from '../transit/relay-bridge.ts';
 import { type ModelFixture, safeModelSiteDeltaS } from './packer.ts';
 
-// Umber Reach, line 1 to st:292:0. The survey test resolves the actual route and
-// ground; don't import the terrain generator onto the models frame path.
-const ALPINE = '1-dev:e79a99e2c89122ca:6a938e44efb7f79a';
-const CANOPY = '1-dev:e79a99e2c89122ca:72df4972dbfe7551';
-const HUB = {
-  id: 'st:290:0',
+// Survey each generator independently. Keep terrain queries off the frame path.
+const ALPINE = '1-dev:91cd84ceb72a7d0c:411e60f81c40d07e';
+const ALPINE_HUB = {
+  id: 'st:286:0',
   kind: 'surface-hub',
-  surfacePos: { ts0: 107742586, s: 9.150253295898438, u: -483770.9962104248, h: 93.90912835626031 },
+  surfacePos: {
+    ts0: 107841258,
+    s: 29.607142448425293,
+    u: -150843.14823906196,
+    h: 100.8360619248531,
+  },
+  ground: 98.89956073339413,
+} as const;
+const CANOPY = '1-dev:e79a99e2c89122ca:72df4972dbfe7551';
+const CANOPY_HUB = {
+  id: 'st:47:0',
+  kind: 'surface-hub',
+  surfacePos: { ts0: 17649383, s: 55.52420735359192, u: 68316.19929153344, h: 41.381561430468324 },
+  ground: 41.42756794308065,
 } as const;
 
 /** One visual feeder at the surface entrance, not a ride on the tube below. */
 export function createAirTerminal(key: string, app?: Pick<App, 'readCurrentView'>) {
   if (key !== ALPINE && key !== CANOPY) return undefined;
   const alpine = key === ALPINE;
-  const pos = { ...HUB.surfacePos, u: HUB.surfacePos.u - 12, h: 93.65 };
+  const hub = alpine ? ALPINE_HUB : CANOPY_HUB;
+  const pos = { ...hub.surfacePos, u: hub.surfacePos.u - 12, h: hub.ground };
   const terminal: ModelFixture = {
     modelKind: 'station',
     modelId: alpine
@@ -82,7 +94,7 @@ export function createAirTerminal(key: string, app?: Pick<App, 'readCurrentView'
     area.append(notice);
   }
   function sample(spec: RingSpec, timeS: number, reduced = motion?.matches) {
-    sampleWebTransitTimetableInto(spec, HUB, defaultRelayStageForSpec(spec), 'tube', timeS, clock);
+    sampleWebTransitTimetableInto(spec, hub, defaultRelayStageForSpec(spec), 'tube', timeS, clock);
     if (!clock.doorsOpen && (reduced || clock.boardingPhase === 'in-transit')) return empty;
     const travel =
       clock.boardingPhase === 'approaching'
