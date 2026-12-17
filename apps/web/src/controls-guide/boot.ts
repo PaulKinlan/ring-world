@@ -2,7 +2,7 @@
 // Zero `innerHTML`, `#5106`-compliant CSS (zero `.aw-ui[hidden]`, `body:has(.aw-ui.aw-clean)`),
 // live-adaptive across Keyboard/Trackpad, Touch, Gamepad, `arcward.a11y.v1` motor presets,
 // 4 categorized hotkey sections (`Alt+Shift+0..9` + `Alt+Shift+N`), and live filter searchbox.
-import { type Bindings, defaultBindings, parseBindingsPayload } from '@arcward/input';
+import type { Bindings } from '@arcward/input';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
@@ -36,6 +36,7 @@ import {
   readControlsCustomBindings,
   shouldToggleControlsGuideKey,
 } from './bindings.ts';
+import { commandRuntime, eventBindings } from './runtime.ts';
 
 export const CONTROLS_GUIDE_STYLE_ID = 'aw-controls-guide-style';
 export const CONTROLS_GUIDE_TRIGGER_CLASS = 'aw-cg-trigger';
@@ -604,8 +605,9 @@ export function attachControlsGuide(
   const modeBtns = new Map<ControlsInputMode, HTMLButtonElement>();
   const deviceFilterBtns = new Map<ControlsDeviceFilter, HTMLButtonElement>();
 
+  const runtime = commandRuntime(app, doc, win);
   function getFilteredResult() {
-    const allGroups = buildControlGroups(inputMode, a11y, customBindings);
+    const allGroups = buildControlGroups(inputMode, a11y, customBindings, runtime.snapshot());
     return filterControlGroups(allGroups, filterQuery, deviceFilter);
   }
 
@@ -938,6 +940,7 @@ export function attachControlsGuide(
     renderDialogContent();
     returnFocusEl = (doc?.activeElement as HTMLElement | null) ?? triggerBtn;
     try {
+      app.input?.releaseAll?.();
       app.exitPointerLock?.();
     } catch {
       // Ignore pointer-lock exit failures on headless/mocked environments.
@@ -954,6 +957,9 @@ export function attachControlsGuide(
       }
     }
     triggerBtn?.setAttribute('aria-expanded', 'true');
+    void runtime.primeLayout(() => {
+      if (!stopped && openState) renderDialogContent();
+    });
     try {
       obs.event('controls_guide.toggle', { open: true, mode: inputMode });
     } catch {
@@ -1186,17 +1192,7 @@ export function attachControlsGuide(
 
   const onCustomBindingsChange = (ev: Event): void => {
     if (stopped) return;
-    const detail = (ev as CustomEvent<{ bindings?: unknown }> | undefined)?.detail;
-    const rawBindings = detail && typeof detail === 'object' ? detail.bindings : undefined;
-    if (rawBindings && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {
-      const parsed = parseBindingsPayload({ version: 1, bindings: rawBindings }, defaultBindings);
-      if (parsed.ok) {
-        customBindings = parsed.bindings;
-        renderDialogContent();
-        return;
-      }
-    }
-    customBindings = readControlsCustomBindings(storage);
+    customBindings = eventBindings(ev) ?? readControlsCustomBindings(storage);
     renderDialogContent();
   };
 
