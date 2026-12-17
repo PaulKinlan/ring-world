@@ -22,3 +22,7 @@ For in-game verification open /?flags=craft, equip each vehicle from Craft,
 inspect rear and banking views on Low and High, then dismount. Check that
 the pilot clears the pod vanes and the camera clears the fins. Actual device
 draw counts, camera clearance and frame timings remain to be measured.
+
+The web loader test still expected the earlier meshes. Updated the two exact
+vertex counts to match the generated assets (8,683 and 3,486). All ten
+production craft files matched the checked-in GLBs byte for byte.
