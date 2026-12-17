@@ -7,8 +7,19 @@ import {
   type ModelManifest,
 } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { findTransitRoute, heightAt, ringContext, stationById } from '@arcward/worldgen';
+import {
+  findTransitRoute,
+  heightAt,
+  registerAllWorldGenerators,
+  ringContext,
+  stationById,
+} from '@arcward/worldgen';
 import { expect, it, vi } from 'vitest';
+import {
+  createWebTransitTimetableSample,
+  defaultRelayStageForSpec,
+  sampleWebTransitTimetableInto,
+} from '../transit/relay-bridge.ts';
 import { formatStationName } from '../transit/station-name.ts';
 import { placeFromAddress } from '../world.ts';
 import { createAirTerminal } from './air-terminal.ts';
@@ -18,44 +29,68 @@ import { packModelInstancesInto } from './packer.ts';
 const manifest = JSON.parse(
   readFileSync(new URL('../../../../assets/models/manifest.json', import.meta.url), 'utf8'),
 ) as ModelManifest;
-for (const [generator, terminal, vehicle] of [
-  ['alpine-fjord-v1', 'station/alpine-fjord-cable-terminal', 'craft/sky-gondola'],
-  ['cloud-forest-v1', 'station/cloud-canopy-aerostat-mooring', 'craft/solar-dirigible'],
+// Match the model worker even when this file runs alone.
+registerAllWorldGenerators();
+for (const { generator, terminal, vehicle, name, column, from, to, approach } of [
+  {
+    generator: 'alpine-fjord-v1',
+    terminal: 'station/alpine-fjord-cable-terminal',
+    vehicle: 'craft/sky-gondola',
+    name: 'mountain-371',
+    column: 286,
+    from: 'FJX',
+    to: '1YV',
+    approach: '/r/mountain-371/bonner-bil/-410.971,-150.881',
+  },
+  {
+    generator: 'cloud-forest-v1',
+    terminal: 'station/cloud-canopy-aerostat-mooring',
+    vehicle: 'craft/solar-dirigible',
+    name: 'umber-reach',
+    column: 47,
+    from: 'K3S',
+    to: '146',
+    approach: '/r/umber-reach/banvar-ber/-280.062,68.278',
+  },
 ] as const) {
   const spec = ringSpecFromName(
-    'umber-reach',
+    name,
     { ringClass: 'orbital', generator },
     { classAtmosphere: true },
   ).spec;
   const ctx = ringContext(spec);
-  const start = stationById(ctx, 'st:290:0');
-  const end = stationById(ctx, 'st:292:0');
+  const start = stationById(ctx, `st:${column}:0`);
+  const end = stationById(ctx, `st:${column + 2}:0`);
   if (!start || !end) throw new Error('Missing route');
   const hub = start.surfacePos;
+  const lane = generator === 'alpine-fjord-v1' ? 7 : 10;
+  const clock = createWebTransitTimetableSample();
+  sampleWebTransitTimetableInto(spec, start, defaultRelayStageForSpec(spec), 'tube', 0, clock);
+  // Align second 27 with departure regardless of station phase.
+  const epoch = clock.nextDepartureEtaS + clock.headwayS - 27;
   it(`${generator}: anchors to an accessible line 1 route and leaves the walk back clear`, () => {
     expect([start.kind, end.kind]).toEqual(['surface-hub', 'surface-hub']);
     expect(findTransitRoute(ctx, start.id, end.id, { allowBroken: false })?.stationIds).toEqual([
       start.id,
-      'st:291:0',
+      `st:${column + 1}:0`,
       end.id,
     ]);
     expect(start.lineIds).toEqual([1]);
-    expect(formatStationName(spec, start)).toContain('FOM');
-    expect(formatStationName(spec, end)).toContain('FQW');
-    const address = parseAddress(
-      `/r/umber-reach/bonnan-bis/-434.541,-483.809?class=orbital&generator=${generator}`,
-    );
+    expect(formatStationName(spec, start)).toContain(from);
+    expect(formatStationName(spec, end)).toContain(to);
+    const address = parseAddress(`${approach}?class=orbital&generator=${generator}`);
     if ('error' in address) throw new Error(address.error);
     const pos = placeFromAddress(spec, address)?.pos;
     if (!pos) throw new Error('Missing approach');
-    expect(absS(pos) - absS(hub)).toBeCloseTo(10, 0);
+    expect(absS(pos) - absS(hub)).toBeCloseTo(lane, 0);
     expect(pos.u - hub.u).toBeCloseTo(-38, 0);
     const site = createAirTerminal(ringKey(spec))?.sample(spec, 17, false)[0];
     if (!site) throw new Error('Missing terminal');
+    expect(site.pos.h).toBeCloseTo(heightAt(ctx, hub.ts0, hub.s, hub.u - 12), 3);
     expect(site.pos.u - hub.u).toBeCloseTo(-12);
     expect(absS(site.pos)).toBeCloseTo(absS(hub));
     for (let u = -38; u <= 0; u++) {
-      const ground = heightAt(ctx, hub.ts0, hub.s + 10, hub.u + u);
+      const ground = heightAt(ctx, hub.ts0, hub.s + lane, hub.u + u);
       expect(Math.abs(ground - site.pos.h)).toBeLessThan(1);
     }
     expect(createAirTerminal(ringKey({ ...spec, terrainVersion: 2 }))).toBeUndefined();
@@ -66,7 +101,7 @@ for (const [generator, terminal, vehicle] of [
     const out = new Float32Array(2 * MODEL_INSTANCE_STRIDE);
     const pack = (time: number, reduced = false, s = hub.s) =>
       packModelInstancesInto(out, [], { ...hub, s }, spec.circumferenceM, manifest, {
-        fixtures: traffic.sample(spec, time, reduced),
+        fixtures: traffic.sample(spec, epoch + time, reduced),
       });
     const field = (offset: number) => Number(out[MODEL_INSTANCE_STRIDE + offset]);
     expect(pack(0)).toBe(1);
@@ -97,7 +132,7 @@ for (const [generator, terminal, vehicle] of [
     expect(out).toEqual(parked);
     expect(pack(30, true)).toBe(1);
     expect(pack(17, false, hub.s + 4000)).toBe(0);
-    expect(pack(62)).toBe(2);
+    expect(pack(17 + clock.headwayS)).toBe(2);
     expect(out).toEqual(parked);
   });
 
@@ -111,7 +146,7 @@ for (const [generator, terminal, vehicle] of [
       frame = undefined;
     });
     let switchRing: ((next: unknown) => void) | undefined;
-    const view = { pos: hub, look: [0, 0], timeS: 8 };
+    const view = { pos: hub, look: [0, 0], timeS: epoch + 8 };
     const sendInstances = vi.fn();
     const clear = vi.fn();
     const ctrl = attachModels(
@@ -137,7 +172,7 @@ for (const [generator, terminal, vehicle] of [
       const initialCalls = sendInstances.mock.calls.length;
       frame?.(1);
       expect(sendInstances).toHaveBeenCalledTimes(initialCalls);
-      view.timeS = 9;
+      view.timeS = epoch + 9;
       frame?.(2);
       expect(buf[MODEL_INSTANCE_STRIDE + F.x]).toBeLessThan(x);
       view.pos = { ...hub, u: hub.u + 4000 };
