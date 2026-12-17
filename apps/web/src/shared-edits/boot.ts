@@ -663,8 +663,6 @@ export function attachSharedEdits(
 
   const readPos = () => {
     try {
-      // Presence can already deliver shard notices before the first sim tick.
-      // Use the spawn / port snapshot when no shared view is available yet.
       return app?.readLiveView?.()?.pos ?? app?.readCurrentView?.()?.pos;
     } catch {
       return undefined;
