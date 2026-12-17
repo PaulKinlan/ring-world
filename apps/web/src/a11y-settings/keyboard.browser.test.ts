@@ -1,4 +1,10 @@
-import { emptyInputState, INPUT_SNAPSHOT_BYTES, readInput, snapshotViews } from '@arcward/core';
+import {
+  emptyInputState,
+  INPUT_BUTTONS,
+  INPUT_SNAPSHOT_BYTES,
+  readInput,
+  snapshotViews,
+} from '@arcward/core';
 import { A11Y_SETTINGS_CHANGE_EVENT, A11Y_SETTINGS_STORAGE_KEY } from '@arcward/ui';
 import { expect, it } from 'vitest';
 import type { App } from '../app.ts';
@@ -28,6 +34,11 @@ it('routes saved and live one-handed keys to snapshots before competing shortcut
   try {
     key('KeyW');
     expect(read().moveY).toBe(0);
+    key('ArrowUp');
+    key('ShiftRight', { shiftKey: true });
+    expect(read().moveY).toBe(1);
+    expect(read().buttons & INPUT_BUTTONS.run).not.toBe(0);
+    input.releaseAll();
     shortcuts.length = 0;
     for (const [code, x, y] of [
       ['KeyI', 0, 1],
@@ -35,9 +46,10 @@ it('routes saved and live one-handed keys to snapshots before competing shortcut
       ['KeyK', 0, -1],
       ['KeyL', 1, 0],
     ] as const) {
-      key(code, { shiftKey: true });
+      key(code, { shiftKey: code === 'KeyL' });
       expect(read()).toMatchObject({ moveX: x, moveY: y });
-      input.releaseAll();
+      canvas.dispatchEvent(new KeyboardEvent('keyup', { code, bubbles: true }));
+      expect(read()).toMatchObject({ moveX: 0, moveY: 0 });
     }
     key('KeyP');
     key('KeyH');
@@ -77,6 +89,16 @@ it('routes saved and live one-handed keys to snapshots before competing shortcut
     key('KeyZ');
     key('KeyG');
     expect(read()).toMatchObject({ moveY: 1, jumpPresses: 1 });
+    expect(shortcuts.slice(-2)).toEqual(['KeyZ', 'KeyG']);
+    document.dispatchEvent(
+      new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, { detail: { oneHandedPreset: 'right-hand' } }),
+    );
+    key('KeyI');
+    expect(read().moveY).toBe(1);
+    prefs.stop();
+    expect(read().moveY).toBe(0);
+    key('KeyJ');
+    expect(read().jumpPresses).toBe(2);
   } finally {
     input.stop();
     prefs.stop();

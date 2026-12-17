@@ -12,6 +12,7 @@ import {
   normalizeA11yPreferences,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
+import { applyKeyboardPreset } from './keyboard.ts';
 
 export interface AttachA11ySettingsOptions {
   readonly doc?: Document;
@@ -246,6 +247,7 @@ export function attachA11ySettings(
   function applyPrefs(next: A11yPreferences): void {
     prefs = next;
     applyDocumentAccessibilityTokens(doc, prefs);
+    if (doc) applyKeyboardPreset(doc, prefs.oneHandedPreset);
     safeCall(() => safeOpts.onApplyPreferences?.({ ...prefs }));
   }
 
@@ -336,6 +338,7 @@ export function attachA11ySettings(
       safeCall(() => reducedMotionQuery?.removeEventListener?.('change', onMediaChange));
       safeCall(() => doc?.dispatchEvent?.(createA11yEvent(A11Y_SETTINGS_EVENT, { active: false })));
       clearDocumentAccessibilityTokens(doc);
+      if (doc) applyKeyboardPreset(doc);
     },
   };
 }
