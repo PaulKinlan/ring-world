@@ -16,6 +16,7 @@ import { cdp, page } from 'vitest/browser';
 import type { WorkerFactory, WorkerKind } from '../app.ts';
 import { attachFirstLight } from '../first-light/boot.ts';
 import audioSoundscapeFlag from '../flags/audio-soundscape.ts';
+import contextualHudFlag from '../flags/contextual-hud.ts';
 import controlsGuideFlag from '../flags/controls-guide.ts';
 import craftFlag from '../flags/craft.ts';
 import echoStonesFlag from '../flags/echo-stones.ts';
@@ -99,6 +100,7 @@ const BARE_HUD_FLAGS = [
   uiFlag,
   audioSoundscapeFlag,
   controlsGuideFlag,
+  contextualHudFlag,
   craftFlag,
   ringMinimapFlag,
   ringAtlasFlag,
@@ -451,6 +453,7 @@ describe('minimal default HUD on bare / (#5224)', () => {
     const tools = document.querySelector<HTMLButtonElement>('.aw-tooldock-open');
     const craft = document.querySelector<HTMLButtonElement>('.aw-p-craft .aw-collapse');
     assert(tools && craft);
+    await vi.waitFor(() => expect(document.documentElement.dataset.chudCraft).toBe('hide'));
     expect(visibleRect(craft)).not.toBeNull();
     expect(craft.textContent).toContain('Choose vehicle');
     craft.click();
