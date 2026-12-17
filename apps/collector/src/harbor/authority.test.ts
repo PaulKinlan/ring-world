@@ -4,26 +4,39 @@ import { createWater, groundFor, ringContext } from '@arcward/worldgen';
 import { expect, it } from 'vitest';
 import { HarborAuthority } from './authority.ts';
 
-const ring = ringSpecFromName('umber-reach', { ringClass: 'orbital' }, { classAtmosphere: true }).spec;
+const ring = ringSpecFromName(
+  'umber-reach',
+  { ringClass: 'orbital' },
+  { classAtmosphere: true },
+).spec;
 const ctx = ringContext(ring);
 const ground = groundFor(ctx);
 const water = createWater(ctx);
 const skiff = 'umber-reach:30222';
 const cat = 'umber-reach:51907';
 function shore(s = 32.5, u = 1219) {
-  return { ts0: 37, s, u, h: ground.heightAt(37, s, u) + EYE_HEIGHT_M };
+  // Stand the same 0.35 m capsule on the slope, not a point at its centre.
+  const h = ground.heightAt(37, s, u);
+  const start = { ts0: 37, s, u, h: 0.7 };
+  const { pos } = ground.sweepCapsule(start, { ...start, h: h - 0.1 }, 0.35, 1.8);
+  return { ...pos, h: pos.h + EYE_HEIGHT_M };
 }
 function rig(spec = ring) {
   const player = { eye: shore(), speedMps: 0, walking: true };
   const edits = { shallow: false, flooded: false };
-  const harbor = new HarborAuthority(spec, ground, {
-    waterAt(ts0, s, u) {
-      const sample = water.waterAt(ts0, s, u);
-      if (edits.shallow && sample.kind === 'sea') return { ...sample, depthM: 0.35 };
-      if (edits.flooded && sample.kind === 'none') return { ...sample, kind: 'sea', depthM: 1 };
-      return sample;
+  const harbor = new HarborAuthority(
+    spec,
+    ground,
+    {
+      waterAt(ts0, s, u) {
+        const sample = water.waterAt(ts0, s, u);
+        if (edits.shallow && sample.kind === 'sea') return { ...sample, depthM: 0.35 };
+        if (edits.flooded && sample.kind === 'none') return { ...sample, kind: 'sea', depthM: 1 };
+        return sample;
+      },
     },
-  }, (id) => id === 'unknown' ? null : player);
+    (id) => (id === 'unknown' ? null : player),
+  );
   return { harbor, player, edits };
 }
 
@@ -84,6 +97,23 @@ it('only server ticks move a craft; failed dismount retains ownership until safe
   expect(harbor.leave(seat)).toEqual(shore());
   expect(harbor.board('b', skiff)).not.toBeNull();
   expect(harbor.leave(seat)).toBeNull();
+});
+
+it('resumes on the final grace tick and reverses to the original landing', () => {
+  const { harbor } = rig();
+  const first = harbor.board('a', skiff);
+  harbor.steer(first, 0, 1);
+  for (let i = 0; i < TICK_HZ / 2; i++) harbor.tick();
+  harbor.disconnect(first);
+  for (let i = 0; i < 10 * TICK_HZ - 1; i++) harbor.tick();
+  const seat = harbor.resume('a');
+  expect(harbor.steer(seat, 0, -1)).toBe(true);
+  for (let i = 0; i < TICK_HZ / 2; i++) harbor.tick();
+  harbor.steer(seat, 0, 0);
+  for (let i = 0; i < TICK_HZ / 2; i++) harbor.tick();
+  expect(harbor.snapshot(skiff)?.pos.s).toBeCloseTo(38);
+  expect(harbor.leave(first)).toBeNull();
+  expect(harbor.leave(seat)).toEqual(shore());
 });
 
 it('fences stale sockets, brakes during grace and recalls abandoned craft without publishing an offshore spawn', () => {
