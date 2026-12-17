@@ -17,3 +17,10 @@ defaults. Help retains the walk glider instructions.
 Local checks include the mode and Help Chromium suites, their Node tests and
 the adaptive Controls Node suite. Use Low and High, inspect at 768×432 and
 check a keyboard-only return to walking. No new assets or simulation changes.
+
+After integrating the shared catalog, test the three travel keys in Fly and
+check that a custom Page Up speed binding raises a conflict. On a shared
+390×844 arrival the mode panel could cover both Hide me and AI Visible.
+The regression forces the mode panel to 160 px high. The collapsed presence
+controls now wrap in the left column, leaving an open drawer unconstrained.
+The Chromium overlap and centre hit tests failed before and passed after.
