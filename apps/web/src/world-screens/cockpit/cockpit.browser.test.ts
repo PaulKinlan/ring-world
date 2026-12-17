@@ -117,7 +117,9 @@ describe('World-screen craft cockpit panel (Chromium, #4901)', () => {
     expect(flyPanel?.element.querySelector('[data-field="waypoint"]')?.textContent).toBe(
       'North Beacon',
     );
-    const bankBar = flyPanel?.element.querySelector('[data-field="bank-bar"]') as HTMLElement | null;
+    const bankBar = flyPanel?.element.querySelector(
+      '[data-field="bank-bar"]',
+    ) as HTMLElement | null;
     expect(bankBar?.style.transform).toContain('rotate(');
 
     // 2b. Switching to first-person opt-in switches cleanly to the 3D world-screen handle,

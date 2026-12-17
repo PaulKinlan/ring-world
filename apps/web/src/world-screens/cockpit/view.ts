@@ -458,9 +458,7 @@ export function createCockpitView(
       height.sub.textContent = vm.heightSub;
       heading.val.textContent = vm.headingValue;
       heading.sub.textContent = vm.headingSub;
-      const bankDeg = Number.isFinite(vm.bankDeg)
-        ? Math.max(-75, Math.min(75, vm.bankDeg))
-        : 0;
+      const bankDeg = Number.isFinite(vm.bankDeg) ? Math.max(-75, Math.min(75, vm.bankDeg)) : 0;
       bankBar.style.transform = `rotate(${bankDeg.toFixed(1)}deg)`;
       wpCard.setAttribute('data-empty', vm.hasWaypoint ? 'false' : 'true');
       wpVal.textContent = vm.waypointLabel;
