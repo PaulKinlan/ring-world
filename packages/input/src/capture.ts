@@ -20,7 +20,7 @@ import {
   type VirtualAction,
 } from './bindings.ts';
 import { type GamepadOptions, PAD, PAD_CODES, shapeStick } from './gamepad.ts';
-import { isMetaEvent, keyPolicy } from './keyboard.ts';
+import { isEditable, isMetaEvent, keyPolicy } from './keyboard.ts';
 import { createWheelLimiter } from './wheel.ts';
 
 export interface DragLookOptions {
@@ -170,37 +170,7 @@ const deadZoneOr = (v: number | undefined, fallback: number): number =>
   v !== undefined && Number.isFinite(v) && v >= 0 && v < 1 ? v : fallback;
 const BITS = ACTIONS.map((a) => ACTION_BUTTON_BITS[a]);
 
-interface EditableTargetLike {
-  isContentEditable?: unknown;
-  tagName?: unknown;
-  getAttribute?(name: string): unknown;
-}
-
-const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
-const EDITABLE_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
 const MAX_GAMEPADS = 32;
-
-function isEditable(t: EventTarget | null | undefined): boolean {
-  if (!t || typeof t !== 'object') return false;
-  const el = t as EditableTargetLike;
-  if (el.isContentEditable === true) return true;
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-  if (EDITABLE_TAGS.has(tag)) return true;
-  if (typeof el.getAttribute === 'function') {
-    try {
-      const ce = el.getAttribute('contenteditable');
-      if (typeof ce === 'string') {
-        const norm = ce.trim().toLowerCase();
-        if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
-      }
-      const role = el.getAttribute('role');
-      if (typeof role === 'string' && EDITABLE_ROLES.has(role.trim().toLowerCase())) return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
 
 function eventTarget(e: Event): EventTarget | null {
   if (typeof e.composedPath === 'function') {
