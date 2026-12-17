@@ -20,7 +20,7 @@ import {
 } from './analyze.ts';
 import { evaluateWritePolicy, mergeQueryFlags } from './args.ts';
 import { smokeDisplay } from './display.ts';
-import { readRepairs, spectatorProbe, timedProbe } from './probes.ts';
+import { readRepairs, spectatorProbe, timedProbe, waitForPoseExchange } from './probes.ts';
 import type {
   CapturedHttpRequest,
   CapturedWsConnection,
@@ -158,31 +158,13 @@ async function pollUntil(
 }
 
 function primaryShardFor(sockets: readonly CapturedWsConnection[], player: TwoPlayerId) {
-  let found: {
-    readonly ringKey: string;
-    readonly rs: number;
-    readonly ru: number;
-    sent: number;
-    received: number;
-  } | null = null;
   for (const s of sockets) {
     if (s.player !== player) continue;
     const info = extractSharedRouteInfo(s.url, player, 'ws', 'WS');
     if (!info?.shard || info.shard.readOnly) continue;
-    if (!found) {
-      found = {
-        ringKey: info.ringKey,
-        rs: info.shard.rs,
-        ru: info.shard.ru,
-        sent: s.sentBinaryLengths.length,
-        received: s.receivedBinaryLengths.length,
-      };
-    } else {
-      found.sent += s.sentBinaryLengths.length;
-      found.received += s.receivedBinaryLengths.length;
-    }
+    return { ringKey: info.ringKey, rs: info.shard.rs, ru: info.shard.ru };
   }
-  return found;
+  return null;
 }
 
 function playerObservedSummaryTwo(
@@ -251,7 +233,13 @@ async function driveMovementPulse(page: Page, holdMs: number): Promise<void> {
   }
 }
 
+async function pulseBoth(pageA: Page, pageB: Page) {
+  await Promise.all([driveMovementPulse(pageA, 800), driveMovementPulse(pageB, 800)]);
+  await new Promise((r) => setTimeout(r, 250));
+}
+
 async function reconnect(
+  initialExchange: boolean,
   pageA: Page,
   pageB: Page,
   sockets: MutableWsConnection[],
@@ -259,7 +247,7 @@ async function reconnect(
 ) {
   // Recovery must not turn a failed initial join into a passing aggregate report.
   if (
-    !freshExchange([])(sockets) ||
+    !initialExchange ||
     !playerObservedSummaryTwo(sockets, 'a') ||
     !playerObservedSummaryTwo(sockets, 'b')
   ) {
@@ -296,13 +284,12 @@ async function reconnect(
     );
   });
   if (!joined) throw new Error('Missing new B primary shard or fresh two-human summaries');
-  const exchanged = freshExchange(sockets);
-  const deadline = Date.now() + opts.poseWaitMs;
-  do {
-    await Promise.all([driveMovementPulse(pageA, 800), driveMovementPulse(pageB, 800)]);
-    if (exchanged(sockets)) return;
-  } while (Date.now() < deadline);
-  throw new Error('No fresh bidirectional poses on the same primary shard');
+  const recovered = await waitForPoseExchange(sockets, freshExchange(sockets), opts, () =>
+    pulseBoth(pageA, pageB),
+  );
+  if (!recovered) {
+    throw new Error('No fresh bidirectional poses on the same primary shard');
+  }
 }
 
 /** Runs the full Playwright two-player shared-world smoke verification against `opts.url`. */
@@ -435,21 +422,16 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       );
     });
 
+    // Cold shard startup can consume the entire boot budget before the HUD mounts.
+    const visibilityDeadline = Date.now() + opts.timeoutMs;
     await Promise.all([
-      ensurePublicVisibility(playerA, Math.max(Date.now() + 2_000, bootDeadline)),
-      ensurePublicVisibility(playerB, Math.max(Date.now() + 2_000, bootDeadline)),
+      ensurePublicVisibility(playerA, visibilityDeadline),
+      ensurePublicVisibility(playerB, visibilityDeadline),
     ]);
 
-    const poseDeadline = Date.now() + opts.poseWaitMs;
-    while (Date.now() < poseDeadline) {
-      const pA = primaryShardFor(sockets, 'a');
-      const pB = primaryShardFor(sockets, 'b');
-      if (pA && pB && pA.sent > 0 && pA.received > 0 && pB.sent > 0 && pB.received > 0) {
-        break;
-      }
-      await Promise.all([driveMovementPulse(pageA, 800), driveMovementPulse(pageB, 800)]);
-      await new Promise((r) => setTimeout(r, 250));
-    }
+    const initialExchange = await waitForPoseExchange(sockets, freshExchange([]), opts, () =>
+      pulseBoth(pageA, pageB),
+    );
 
     const sA = primaryShardFor(sockets, 'a');
     probes.repairsSnapshot = await timedProbe(async () => {
@@ -491,7 +473,9 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       }
     }
 
-    probes.reconnect = await timedProbe(() => reconnect(pageA, pageB, sockets, opts));
+    probes.reconnect = await timedProbe(() =>
+      reconnect(initialExchange, pageA, pageB, sockets, opts),
+    );
   } catch (err) {
     fatalError = err instanceof Error ? err.message : String(err);
   } finally {
