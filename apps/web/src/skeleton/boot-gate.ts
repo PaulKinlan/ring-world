@@ -3,6 +3,7 @@
 // short-circuits + tears them down immediately on `render.fatal` (`no-adapter` / `device-lost`),
 // while keeping diagnostics (`compat-request`, `crash-replay`) and core boot UI intact.
 import type { App } from '../app.ts';
+import { isSharedWorldPath, resolveWindowPathname } from '../shared-world/pathname.ts';
 import { applyFlagsStaggered, type FeatureFlag } from './flag-helpers.ts';
 
 /**
@@ -248,7 +249,11 @@ export async function applyBootFlagPhases(opts: BootFlagPhasesOptions): Promise<
       if (outcome !== 'drawn' || opts.isWorldStopped()) return;
       if (postPaintWorld.length > 0) {
         void applyFlagsStaggered(postPaintWorld, opts.app, {
-          immediateNames: new Set(),
+          // Start loading the shared visibility control at first paint, not after
+          // one potentially stalled frame per preceding world flag (#7137).
+          immediateNames: isSharedWorldPath(resolveWindowPathname())
+            ? new Set(['live-presence'])
+            : new Set(),
           maxSyncOptIn: 0,
           sliceSize: 1,
           sliceBudgetMs: 4,

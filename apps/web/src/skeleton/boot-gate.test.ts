@@ -132,33 +132,36 @@ describe('cold-boot boot-shell LoAF prevention (#6695)', () => {
     ]);
   });
 
-  it.each(['/w/test', '/r/test'])('prioritizes presence only after shared first paint on %s', async (pathname) => {
-    vi.stubGlobal('location', { pathname });
-    const events: string[] = [];
-    const stops: string[] = [];
-    const fake = makeFakeApp();
-    const sk = startSkeleton(
-      {
-        canvas: {} as HTMLCanvasElement,
-        message: fakeMessageEl(),
-        hud: false,
-        location: { pathname, search: '?flags=fauna,live-presence' } as Location,
-      },
-      ['fauna', 'live-presence'].map((name) => makeFlag(name, events, stops)),
-      { startApp: () => fake.app, gateWorldOnFirstFrame: true },
-    );
-    await sk.applied;
-    expect(events).toEqual([]);
-    fake.emitFirstFrame();
-    // Drain firstFrame and its gate, but no animation frames or timers.
-    await fake.app.firstFrame;
-    await Promise.resolve();
-    const shared = pathname === '/w/test';
-    expect(events).toEqual(shared ? ['apply:live-presence'] : []);
-    fake.emitFatal('device-lost');
-    expect(stops).toEqual(shared ? ['stop:live-presence'] : []);
-    sk.stop();
-  });
+  it.each(['/w/test', '/r/test'])(
+    'prioritizes presence only after shared first paint on %s',
+    async (pathname) => {
+      vi.stubGlobal('location', { pathname });
+      const events: string[] = [];
+      const stops: string[] = [];
+      const fake = makeFakeApp();
+      const sk = startSkeleton(
+        {
+          canvas: {} as HTMLCanvasElement,
+          message: fakeMessageEl(),
+          hud: false,
+          location: { pathname, search: '?flags=fauna,live-presence' } as Location,
+        },
+        ['fauna', 'live-presence'].map((name) => makeFlag(name, events, stops)),
+        { startApp: () => fake.app, gateWorldOnFirstFrame: true },
+      );
+      await sk.applied;
+      expect(events).toEqual([]);
+      fake.emitFirstFrame();
+      // Drain firstFrame and its gate, but no animation frames or timers.
+      await fake.app.firstFrame;
+      await Promise.resolve();
+      const shared = pathname === '/w/test';
+      expect(events).toEqual(shared ? ['apply:live-presence'] : []);
+      fake.emitFatal('device-lost');
+      expect(stops).toEqual(shared ? ['stop:live-presence'] : []);
+      sk.stop();
+    },
+  );
 
   it('defers world bridges until app.firstFrame and tears them down on late render.fatal while keeping compat-request alive', async () => {
     const events: string[] = [];
