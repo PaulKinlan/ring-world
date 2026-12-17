@@ -273,6 +273,7 @@ describe('mobile layout: the menu', () => {
     await page.viewport(844, 390);
     const m = await mountPhone({
       explore: true,
+      setCraftTier: () => {},
       initial: {
         ...fakeApi().initial,
         craft: defaultCraftTelemetry('suit', false),
@@ -281,7 +282,9 @@ describe('mobile layout: the menu', () => {
     m.ui.flush();
     const sheet = m.sheet();
     expect(sheet.querySelector('[data-panel="atlas"]')).not.toBeNull();
-    expect(sheet.querySelector('[data-panel="craft"]')).not.toBeNull();
+    expect(
+      sheet.querySelector('[data-panel="mode"] + [data-panel="craft"] .aw-collapse')?.textContent,
+    ).toContain('Choose vehicle');
     expect(sheet.querySelector('[data-panel="tool-dock"]')).not.toBeNull();
     // Touch controls and top-bar HUD overlays remain outside the sheet.
     expect(sheet.querySelector('[data-panel="touch-controls"]')).toBeNull();
