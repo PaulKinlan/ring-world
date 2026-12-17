@@ -185,34 +185,34 @@
     {
       "id": "craft/maglev-transit-car",
       "kind": "craft",
-      "file": "craft/maglev-transit-car/maglev-transit-car.291354bb.glb",
-      "bytes": 66636,
-      "vertexCount": 6422,
+      "file": "craft/maglev-transit-car/maglev-transit-car.02d61f75.glb",
+      "bytes": 70040,
+      "vertexCount": 7326,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 15876,
+          "indexCount": 17196,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 15876,
+          "firstIndex": 17196,
           "indexCount": 12000,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 27876,
+          "firstIndex": 29196,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
       ],
       "boundsM": {
         "min": [
-          -1.9119999408721924,
+          -2.1500000953674316,
           0,
           -5.699999809265137
         ],
         "max": [
-          1.9119999408721924,
+          2.1500000953674316,
           3.5999999046325684,
           6.849999904632568
         ],

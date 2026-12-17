@@ -1,6 +1,6 @@
 // Procedural M4 Maglev Transit Car generator (`ModelKind = 'craft'`).
 //
-// M4 Under-Floor Tube & Rim-Wall Pressurized Panoramic Maglev Coach: a ~3.8 m wide x 3.6 m tall x
+// M4 Under-Floor Tube & Rim-Wall Pressurized Panoramic Maglev Coach: a ~4.3 m wide x 3.6 m tall x
 // 12.4 m long high-speed inter-regional observation transit coach:
 //   - Under-slung articulated front & rear electromagnetic levitation bogie skirts grounded on
 //     ceramic-composite emergency brake skids (`min.y === 0`), fitted with twin rows of bronze
@@ -12,11 +12,7 @@
 //   - Dorsal dual-busbar electromagnetic collector rail on ceramic insulator pylons with swept
 //     collector stabilizer fins reaching exact `y = 3.60 m`
 //
-// Coordinate frame (`packages/core/src/models.ts`):
-//   Metres, right-handed, +y up, origin (0, 0, 0) at centre of base (min.y === 0),
-//   chamfered nose fairing & cab windshield facing +z, symmetric across x = 0,
-//   CCW outward triangles on closed 2-manifold solids. No colour is stored; looks come from
-//   per-model material names and the province palette.
+// Core model frame: +y up, +z nose, base at y=0. CCW closed solids, province palette.
 import type { SourceMesh } from '@arcward/core';
 
 /**
@@ -56,7 +52,7 @@ export type MaglevTransitCarMaterialId =
 
 /** Nominal bounding dimensions of the Maglev Transit Car (metres). */
 export const MAGLEV_TRANSIT_CAR_SIZE = {
-  widthM: 3.8,
+  widthM: 4.3,
   heightM: 3.6,
   depthM: 12.4,
 } as const;
@@ -520,8 +516,24 @@ export function buildMaglevTransitCarModel(): MaglevTransitCarModel {
     // Upper & lower recessed window trim frame rails
     addBox(acc, side * 1.82, 2.6, -0.7, 0.16, 0.12, 7.55, M.trim);
     addBox(acc, side * 1.82, 1.56, -0.7, 0.16, 0.12, 7.55, M.trim);
-    // 9 radially offset vertical panoramic window mullions per side (x = ±1.88 -> 0 shared verts!)
+    // Paired pressure doors at z=-2.44. The step meets the portal curb at
+    // y=1.28 with the skids on the .62 m rail; the lintel carries a line lamp.
+    addBox(acc, side * 1.8, 0.61, -2.44, 0.7, 0.1, 1.74, M.metal);
+    addBox(acc, side * 1.81, 1.71, -2.44, 0.24, 2.11, 1.7, M.secondary);
+    addBox(acc, side * 1.92, 2.8, -2.44, 0.2, 0.12, 1.65, M.accent);
+    for (const leaf of [-1, 1]) {
+      const z = -2.44 + leaf * 0.4;
+      addBox(acc, side * 1.94, 1.7, z, 0.08, 2.03, 0.75, M.primary);
+      addBox(acc, side * 1.99, 2.13, z, 0.04, 0.84, 0.54, M.glass);
+      addBox(acc, side * 2.02, 1.58, z - leaf * 0.28, 0.06, 0.54, 0.05, M.metal);
+    }
+    // Seat backs and overhead reading lights visible against the panoramic band.
+    for (const z of [-3.76, -1.12, -0.24, 0.64, 1.52, 2.4]) {
+      addBox(acc, side * 1.855, 1.78, z, 0.024, 0.3, 0.46, M.secondary);
+      addBox(acc, side * 1.86, 2.48, z, 0.04, 0.05, 0.55, M.accent);
+    }
     for (let m = 0; m < 9; m++) {
+      if (m === 2) continue;
       const mz = -4.2 + m * 0.88;
       addStrut(acc, [side * 1.87, 1.52, mz], [side * 1.87, 2.64, mz], 0.042, 0.042, 8, M.trim);
     }
