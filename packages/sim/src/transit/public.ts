@@ -1,5 +1,12 @@
 // Public exports for packages/sim/src/transit (#1495, #2049, #5751).
 export {
+  createFeederAuthority,
+  type FeederHost,
+  type FeederSnapshot,
+  type FeederStop,
+  feederProgress,
+} from './feeder.ts';
+export {
   abortTransitRide,
   advanceTransitRelay,
   computeCorridorRelayBoost,
