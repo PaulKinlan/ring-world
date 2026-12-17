@@ -19,6 +19,7 @@ import {
   parseSummaryHumanCount,
 } from './analyze.ts';
 import { evaluateWritePolicy, mergeQueryFlags } from './args.ts';
+import { smokeDisplay } from './display.ts';
 import { readRepairs, spectatorProbe, timedProbe, waitForPoseExchange } from './probes.ts';
 import type {
   CapturedHttpRequest,
@@ -346,17 +347,17 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
   let fatalError: string | undefined;
 
   try {
-    browser = await chromium.launch(
-      browserLaunchOptions(
-        opts.headless,
-        opts.chromeArgs,
-        process.env.ARCWARD_CHROMIUM,
-        process.platform,
-        opts.channel,
-      ),
+    const launch = browserLaunchOptions(
+      opts.headless,
+      opts.chromeArgs,
+      process.env.ARCWARD_CHROMIUM,
+      process.platform,
+      opts.channel,
     );
-    const contextA = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    const contextB = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    browser = await chromium.launch(launch);
+    const display = smokeDisplay(parsed, launch);
+    const contextA = await browser.newContext(display);
+    const contextB = await browser.newContext(display);
     const pageA = await contextA.newPage();
     const pageB = await contextB.newPage();
 

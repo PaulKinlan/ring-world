@@ -1,3 +1,12 @@
+# Two-player smoke on SwiftShader
+
+The [HTTP smoke](../../../../docs/ops/two-player-smoke.md) uses `q=low`,
+`no-render-hifi` and half device scale when headless Chromium launches with
+`--use-vulkan=swiftshader`. Both players keep the 1280×800 CSS layout and
+Playwright's normal click checks. Pass an explicit quality (e.g. `?q=high`)
+or `?flags=render-hifi` to retain the original display settings. This does not
+change the separate UI trial below.
+
 # Two-player UI trial
 
 Run separately from the [HTTP smoke](../../../../docs/ops/two-player-smoke.md).
