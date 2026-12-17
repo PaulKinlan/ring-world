@@ -1128,7 +1128,7 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
       origWrite(buf, off, data);
     };
 
-    pass.encode(gpu.makeCtx({}));
+    pass.encode(gpu.makeCtx({ frameSeq: 1 }));
     expect(writes.length).toBeGreaterThanOrEqual(1);
     const roles = writes.at(-1) as Uint32Array;
     expect(roles[CRAFT_ATTITUDE_SLOT_IDX]).toBe(1);

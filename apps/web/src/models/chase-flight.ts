@@ -3,7 +3,7 @@
 // (±39° Flycycle / ±58° Ship), pitches into climbs/dives, swings naturally in the chase frame,
 // pulls back subtly under boost, and holds its heading while Alt / right-drag free-look orbits it.
 import type { CraftTelemetry, MountedCraftTier } from '@arcward/core';
-import { CRAFT_MODEL_PLACEMENT } from '../models/packer.ts';
+import { CRAFT_MODEL_PLACEMENT } from './packer.ts';
 
 const TWO_PI = 2 * Math.PI;
 

@@ -12,10 +12,10 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { createMountedCraftChaseDriver } from '../models/chase-driver.ts';
 import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from '../models/mounted-view.ts';
 import { createModelsSender, type ModelsSender } from '../models/render-bridge.ts';
 import { readLatestCraftTelemetry, subscribeCraftTelemetry } from './bridge.ts';
-import { createMountedCraftChaseDriver } from './chase-driver.ts';
 
 export const DEFAULT_CRAFT_MODELS_BASE_URL = '/assets/models/';
 const MAX_MANIFEST_BYTES = 512 * 1024;

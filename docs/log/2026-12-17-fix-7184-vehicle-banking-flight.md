@@ -18,7 +18,7 @@
 - **`@arcward/render` (`packages/render/src/models/pass-shared.ts`, `model.wgsl.ts`, `pass-cull.ts`, `pass.ts`, `pass.test.ts`):**
   - Extended `modelRoles` with 3 tail `u32` words (`257..259`: active craft slot, packed `2x16snorm` `(pitch, roll)`, packed `yawOffset`) and added `ModelPass.setCraftAttitude(...)` — zero changes to `@arcward/core` (`MODEL_INSTANCE_STRIDE = 8`), zero changes to `models-cull-pack.wasm`, and zero cost for static scenery instances.
   - Added `modelApplyAttitude` to `PLACE_WGSL` so both lit/prepass vertices + normals AND shadow casters bank and pitch identically across Flycycle (`yawOffset = 0`) and Personal Ship (`yawOffset = -pi/2`).
-- **`@arcward/web` (`apps/web/src/craft/chase-flight.ts`, `chase-reticle.ts`, `chase-driver.ts`, `craft-models.ts`, `apps/web/src/models/render-bridge.ts`, `packer.ts`, `mounted-view.ts`, `boot.ts`):**
+- **`@arcward/web` (`apps/web/src/models/chase-flight.ts`, `chase-reticle.ts`, `chase-driver.ts`, `render-bridge.ts`, `packer.ts`, `mounted-view.ts`, `boot.ts`, `apps/web/src/craft/craft-models.ts`):**
   - Added 60–120 Hz `stepChaseFlightPose` decoupling 3D craft heading, pitch, and bank roll from mouse look with natural chase-cam lateral swing, boost pullback, true 3D camera-pitch framing, and `Alt` / right-mouse drag free-look.
   - Added feather-light chase-target steering reticle + tilted craft nose chevron (`createChaseReticle`) with full Clean View, HUD z-ladder, `forced-colors`, and `prefers-reduced-motion` compliance.
   - Wired `setCraftAttitude` through `ModelsSender` / `attachModelsRenderBridge` with replay on device recovery and reset on ring change/dismount.

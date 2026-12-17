@@ -8,18 +8,18 @@ import type {
   RingKey,
 } from '@arcward/core';
 import {
-  appendCraftModelInstance,
-  type MountedCraftModelPose,
-  resolveCraftModelIndex,
-} from '../models/packer.ts';
-import type { ModelsSender } from '../models/render-bridge.ts';
-import {
   attachFreeLookTracker,
   createChaseFlightState,
   resetChaseFlightState,
   stepChaseFlightPose,
 } from './chase-flight.ts';
 import { createChaseReticle } from './chase-reticle.ts';
+import {
+  appendCraftModelInstance,
+  type MountedCraftModelPose,
+  resolveCraftModelIndex,
+} from './packer.ts';
+import type { ModelsSender } from './render-bridge.ts';
 
 function isMountedTier(tier: CraftTier | null | undefined): tier is MountedCraftTier {
   return tier === 'flycycle' || tier === 'ship';

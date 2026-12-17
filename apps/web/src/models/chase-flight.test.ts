@@ -4,16 +4,16 @@ import type { CraftTelemetry, RenderPass } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  attachModelsRenderBridge,
-  createModelsSender,
-  type ModelsPassTaker,
-} from '../models/render-bridge.ts';
-import {
   createChaseFlightState,
   resetChaseFlightState,
   stepChaseFlightPose,
 } from './chase-flight.ts';
 import { CHASE_RETICLE_CSS } from './chase-reticle.ts';
+import {
+  attachModelsRenderBridge,
+  createModelsSender,
+  type ModelsPassTaker,
+} from './render-bridge.ts';
 
 function makeTelemetry(overrides: Partial<CraftTelemetry> = {}): CraftTelemetry {
   return {

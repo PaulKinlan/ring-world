@@ -15,10 +15,10 @@ import {
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { readLatestCraftTelemetry, subscribeCraftTelemetry } from '../craft/bridge.ts';
-import { createMountedCraftChaseDriver } from '../craft/chase-driver.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import { createAirTerminal } from './air-terminal.ts';
+import { createMountedCraftChaseDriver } from './chase-driver.ts';
 import { harborSites } from './harbor.ts';
 import {
   isFinitePos,
