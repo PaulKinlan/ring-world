@@ -1,5 +1,8 @@
-// `?flags=models` (#1116): offload site sweeps to site-worker.ts when possible,
-// pack nearby sites, surveyed fixtures and mounted craft into one reused buffer.
+// Main-thread coordinator for `?flags=models` (task `models-integration`, #1116).
+// Loads `/assets/models/manifest.json`, offloads worldgen `modelSitesFor` tile sweeps to a
+// dedicated Web Worker (`site-worker.ts`, falling back cleanly when `Worker` is unavailable or
+// a custom `queryModelSites` is injected), packs camera-relative instances into a reused
+// `Float32Array`, appends mounted craft instances, and forwards batches to the render worker.
 import {
   type CraftTier,
   MODEL_INSTANCE_STRIDE,
@@ -12,13 +15,12 @@ import {
   tileKeyString,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
-import { createAirTerminal } from './air-terminal.ts';
 import { harborSites } from './harbor.ts';
+import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
 import {
   appendCraftModelInstance,
   MODELS_DRAW_DISTANCE_M,
@@ -103,33 +105,6 @@ function sanitizeBaseUrl(raw: unknown): string {
 function sanitizePositiveFinite(value: number | undefined, fallback: number, min: number): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;
   return Math.max(min, value);
-}
-
-function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
-  return (
-    pos != null &&
-    typeof pos === 'object' &&
-    !Array.isArray(pos) &&
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
-  );
-}
-
-function safeYaw(look: readonly number[] | null | undefined, fallback = 0): number {
-  const yaw = Array.isArray(look) ? look[0] : undefined;
-  return typeof yaw === 'number' && Number.isFinite(yaw) ? yaw : fallback;
-}
-
-function safeRingKey(spec: RingSpec | null | undefined): string {
-  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
-  try {
-    const rk = ringKey(spec);
-    return typeof rk === 'string' ? rk : '';
-  } catch {
-    return '';
-  }
 }
 
 function safeObsError(err: unknown, fields: Record<string, unknown>): void {
@@ -236,7 +211,6 @@ export function attachModels(
   let stopped = false;
   let activeSpec: RingSpec | undefined = app?.spec;
   let activeRingKey = safeRingKey(activeSpec);
-  let airTerminal = createAirTerminal(activeRingKey, app);
   let manifest: ModelManifest | null = null;
   let lastViewPos: RingPos | null = null;
   let lastYawRad = 0;
@@ -244,6 +218,7 @@ export function attachModels(
   let lastSentCount = -1;
   let lastSentRingKey = '';
   let activeCraft: { tier: CraftTier; mounted: boolean } | null = null;
+  const craftView = trackCraftView();
 
   let siteWorker: Worker | null = null;
   let siteWorkerRingKey = '';
@@ -406,7 +381,7 @@ export function attachModels(
     return null;
   };
 
-  const refresh = (reuseSites?: readonly ModelSite[]): number => {
+  const refresh = (): number => {
     if (stopped || !activeSpec || !manifest || manifest.models.length === 0) {
       lastInstanceCount = 0;
       return 0;
@@ -417,9 +392,7 @@ export function attachModels(
       return 0;
     }
     let sites: readonly ModelSite[];
-    if (reuseSites) {
-      sites = reuseSites;
-    } else if (fallbackReady) {
+    if (fallbackReady) {
       sites = cache.collectNear(activeSpec, cam.pos);
     } else {
       const probe = cache.collectCachedAndMissing(activeSpec, cam.pos);
@@ -428,6 +401,7 @@ export function attachModels(
         dispatchMissingToWorker(activeSpec, activeRingKey, probe.missing);
       }
     }
+    const hull = craftView.visible && activeCraft?.mounted ? activeCraft : null;
     let count = packModelInstancesInto(
       packedScratch,
       sites,
@@ -437,16 +411,15 @@ export function attachModels(
       {
         fadeStartM,
         maxDistM,
-        maxInstances,
-        fixtures:
-          airTerminal?.fixtures(activeSpec, cam.pos, () => refresh(sites)) ??
-          harborSites(activeRingKey, safeOpts.renderWater === true),
+        // Reserve the last slot for the player's hull even in a dense port.
+        maxInstances: hull ? maxInstances - 1 : maxInstances,
+        fixtures: harborSites(activeRingKey, safeOpts.renderWater === true),
       },
     );
 
-    if (activeCraft?.mounted) {
+    if (hull) {
       const craftPose: MountedCraftModelPose = {
-        tier: activeCraft.tier,
+        tier: hull.tier,
         mounted: true,
         yawRad: cam.yawRad,
       };
@@ -463,18 +436,22 @@ export function attachModels(
     return count;
   };
 
+  let manifestRequest: Promise<void> | null = null;
   const updateCraft = (tier: CraftTier, mounted: boolean): void => {
     if (stopped) return;
     const prevTier = activeCraft?.tier;
     const prevMounted = activeCraft?.mounted ?? false;
     activeCraft = { tier, mounted };
     if (prevTier !== tier || prevMounted !== mounted) {
+      // A new mount is a retry opportunity, not every telemetry sample.
+      if (mounted && !manifest) void ensureManifest();
       refresh();
     }
   };
 
   const offView = app?.sim?.on('view', (m) => {
     if (stopped || !m || !isFinitePos(m.pos)) return;
+    craftView.update(m.mode);
     lastViewPos = m.pos;
     if (Array.isArray(m.look) && Number.isFinite(m.look[0])) lastYawRad = m.look[0];
     refresh();
@@ -495,10 +472,10 @@ export function attachModels(
     offRingChange = app?.onRingChange?.((next) => {
       if (stopped || !next?.spec) return;
       const prevRingKey = activeRingKey;
+      activeCraft = null;
+      craftView.reset();
       activeSpec = next.spec;
       activeRingKey = safeRingKey(next.spec);
-      airTerminal?.clear();
-      airTerminal = createAirTerminal(activeRingKey, app);
       if (isFinitePos(next.spawn)) {
         lastViewPos = next.spawn;
       }
@@ -546,26 +523,36 @@ export function attachModels(
     }
   }
 
-  const loadManifestFn =
-    typeof safeOpts.fetchManifest === 'function' ? safeOpts.fetchManifest : defaultFetchManifest;
-  const ready = Promise.resolve()
-    .then(() => loadManifestFn(baseUrl))
-    .then((loaded) => {
-      if (stopped || !loaded || !isValidManifest(loaded)) return;
+  function ensureManifest(): Promise<void> {
+    manifestRequest ??= Promise.resolve().then(loadManifest);
+    return manifestRequest;
+  }
+
+  async function loadManifest(): Promise<void> {
+    if (stopped) return;
+    try {
+      const load =
+        typeof safeOpts.fetchManifest === 'function'
+          ? safeOpts.fetchManifest
+          : defaultFetchManifest;
+      const loaded = await load(baseUrl);
+      if (stopped || !loaded || !isValidManifest(loaded) || !loaded.models.length) return;
       manifest = loaded;
       sender?.setManifest(loaded, baseUrl);
       refresh();
-    })
-    .catch((err) => {
+    } catch (err) {
       if (isOfflineManifestError(err)) {
         safeObsCount('asset.manifest.offline', 1);
       } else {
         safeObsError(err, { kind: 'models.manifest.load', baseUrl });
       }
-    });
+    } finally {
+      if (!manifest) manifestRequest = null;
+    }
+  }
 
   return {
-    ready,
+    ready: ensureManifest(),
     getStats(): ModelsStats {
       return {
         ringKey: activeRingKey,
@@ -574,14 +561,14 @@ export function attachModels(
         instanceCount: lastInstanceCount,
       };
     },
-    refresh: () => refresh(),
+    refresh,
     stop() {
       if (stopped) return;
       stopped = true;
-      airTerminal?.clear();
       safeCall(offView);
       safeCall(offCraft);
       safeCall(offCraftBridge);
+      craftView.stop();
       safeCall(offRingChange);
       safeCall(stopSiteWorker);
       safeCall(() => cache.clear());
