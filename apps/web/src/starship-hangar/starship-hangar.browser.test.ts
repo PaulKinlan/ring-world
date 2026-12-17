@@ -78,6 +78,28 @@ describe('starship-hangar browser DOM, :has() yield, WCAG AA, forced-colors & gu
     document.body.classList.remove('aw-clean');
   });
 
+  it('visits a berth in free flight, departs by personal ship and returns without held input', () => {
+    const { app, sentSim } = makeBrowserApp(ringSpecFromName('solaris-deck').spec);
+    const releaseAll = vi.fn();
+    Object.assign(app, { flags: [STARSHIP_HANGAR_FLAG, 'models', 'craft'], input: { releaseAll } });
+    activeCtrl = attachStarshipHangar(app, { initialOpen: true });
+    const inspect = () => document.querySelector<HTMLButtonElement>('[data-berth="craft/orbital-shuttle"]')!.click();
+    inspect();
+    expect(activeCtrl.open).toBe(false);
+    expect(sentSim.at(-2)).toMatchObject({ type: 'setCraftTier', tier: 'none' });
+    const first = sentSim.at(-1);
+    expect(first).toMatchObject({ type: 'teleport' });
+    activeCtrl.setOpen(true);
+    document.querySelector<HTMLButtonElement>('[data-action="depart"]')!.click();
+    expect(activeCtrl.open).toBe(false);
+    expect(sentSim.at(-2)).toMatchObject({ type: 'setCraftTier', tier: 'ship' });
+    expect(sentSim.at(-1)).not.toEqual(first);
+    activeCtrl.setOpen(true);
+    inspect();
+    expect(sentSim.at(-1)).toEqual(first);
+    expect(releaseAll.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
   it('mounts non-overlapping collapsible card + native <dialog>, yields via :has(), meets WCAG AA & forced-colors, and enforces all keyboard/dialog/Clean-View guards', async () => {
     const spec = ringSpecFromName('solaris-deck', { ringClass: 'bishop' }).spec;
     const { app, sentSim } = makeBrowserApp(spec);
