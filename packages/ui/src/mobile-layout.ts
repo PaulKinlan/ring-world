@@ -117,6 +117,7 @@ export const MENU_PANEL_IDS: readonly string[] = [
   'ring-picker',
   'time',
   'mode',
+  'craft',
   'share',
   'telemetry-notice',
   'perf-hud',
