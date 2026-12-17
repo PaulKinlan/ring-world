@@ -16,7 +16,7 @@ import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
-import { dockFixtures } from '../starship-docks/berths.ts';
+import { clearBerths, dockFixtures } from '../starship-docks/berths.ts';
 import { createAirTerminal } from './air-terminal.ts';
 import { harborSites } from './harbor.ts';
 import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
@@ -481,6 +481,8 @@ export function attachModels(
     offRingChange = app?.onRingChange?.((next) => {
       if (stopped || !next?.spec) return;
       const prevRingKey = activeRingKey;
+      // The model listener can refresh before the hangar hears the route change.
+      clearBerths(app);
       activeCraft = null;
       craftView.reset();
       activeSpec = next.spec;

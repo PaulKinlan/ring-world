@@ -221,8 +221,11 @@ export function createHangarActions(ctx: HangarControllerContext) {
         look: berth ? [0, -Math.atan2(4.5, 18)] : bookmarkLookRad(bm),
       });
       if (visit === 'depart') {
-        applyCraftBridgeTier(tier);
-        app.sim.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier });
+        // The craft controller sends setCraftTier and yields autopilot. Do
+        // not mount a second time via the raw channel on this path.
+        const mount = craftUiApi(app).setCraftTier;
+        if (mount) mount(tier);
+        else app.sim.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier });
       }
     } catch {
       setStatus('Flight controls unavailable.');
@@ -269,6 +272,7 @@ export function createHangarActions(ctx: HangarControllerContext) {
     // Ignore stale queued 'close' events if the dialog has already been re-opened.
     if (state.stopped || !state.open || state.dom?.dialog.open) return;
     state.open = false;
+    app.input?.releaseAll();
     syncState();
     focusTriggerIfVisible(doc, win, state.dom?.openBtn ?? null);
     emitEvent();

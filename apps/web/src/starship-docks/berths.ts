@@ -96,7 +96,15 @@ export function dockFixtures(
   const visit = visits.get(owner);
   if (!visit) return undefined;
   const { centre, circumference } = visit;
-  if (Math.hypot(eye.h - centre.h, eye.u - centre.u, deltaPosS(eye, centre, circumference)) > 700)
-    return undefined;
-  return shipMounted ? visit.departed : visit.parked;
+  const distance = Math.hypot(
+    eye.h - centre.h,
+    eye.u - centre.u,
+    deltaPosS(eye, centre, circumference),
+  );
+  if (distance >= 700) return undefined;
+  const fixtures = shipMounted ? visit.departed : visit.parked;
+  // Fade the whole berth together before the hull's last manifest LOD ends.
+  const visibility = Math.min(1, (700 - distance) / 100);
+  for (const fixture of fixtures) fixture.visibility = visibility;
+  return fixtures;
 }
