@@ -199,6 +199,13 @@ interface CounterDom {
   stamp: number;
 }
 
+// Prefer CPU raster for this small, low-rate graph. An accelerated 2D canvas can
+// synchronously wait behind seconds of WebGPU work on SwiftShader, blocking
+// main-thread input and shard delivery (#7156). The first getContext wins.
+function graphContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
+  return canvas.getContext('2d', { willReadFrequently: true });
+}
+
 function drawGraph(
   canvas: HTMLCanvasElement,
   frames: FrameRing,
@@ -216,7 +223,7 @@ function drawGraph(
   if (w <= 0 || hgt <= 0) return ctx2d;
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== hgt) canvas.height = hgt;
-  const g = ctx2d ?? canvas.getContext('2d');
+  const g = ctx2d ?? graphContext(canvas);
   if (!g) return null;
   g.clearRect(0, 0, w, hgt);
   const safeBudgetMs =
@@ -674,7 +681,7 @@ const panel: Panel = {
     let selectedBudgetMs = 0;
 
     const warmCtx = () => {
-      ctx2d ??= canvas.getContext('2d');
+      ctx2d ??= graphContext(canvas);
     };
 
     const updateInspectLine = () => {
