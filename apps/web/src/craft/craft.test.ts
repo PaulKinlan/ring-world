@@ -134,11 +134,24 @@ describe('craft bridge and controller (#1054)', () => {
     }
     expect(readLatestCraftTelemetry(app)?.tier).toBe('flycycle');
 
+    const picker = vi.fn();
+    const unsubscribe = subscribeCraftTelemetry(app, picker);
     // Hot-swapping rings clears cached craft telemetry immediately so audio/UI never read stale craft state.
     for (const cb of ringListeners) {
       cb({ mode: 'walk' } as unknown as AppRingUpdate);
     }
     expect(readLatestCraftTelemetry(app)).toBeUndefined();
+
+    expect(picker).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tier: 'none', mounted: false }),
+    );
+    unsubscribe();
+    for (const cb of simListeners.get('view') ?? []) cb({ mode: 'fly' } as never);
+    ctrl.setCraftTier('none');
+    expect(simSent.slice(-2)).toEqual([
+      { v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' },
+      { v: PROTOCOL_VERSION, type: 'setCraftTier', tier: 'none' },
+    ]);
 
     // Re-publish mounted telemetry, then stop controller -> render worker gets reset & cache clears.
     for (const cb of simListeners.get('craft') ?? []) {
