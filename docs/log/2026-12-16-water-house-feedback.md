@@ -21,3 +21,7 @@ displayed controls with the hidden attribute. A layout regression test saw
 Set course and Look at arch before completion. With the scoped CSS fix,
 only Scan and Work occupy space on arrival. After completion only Scan,
 Look at arch and Replay occupy space. Both suites passed (9 tests).
+
+Moved the unchanged storage helpers out of the encounter state machine to
+stay within the 600-line source limit. The original exports remain available.
+All five Water House Node tests passed after extraction.
