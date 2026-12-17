@@ -1,8 +1,5 @@
-// Main-thread coordinator for `?flags=models` (task `models-integration`, #1116).
-// Loads `/assets/models/manifest.json`, offloads worldgen `modelSitesFor` tile sweeps to a
-// dedicated Web Worker (`site-worker.ts`, falling back cleanly when `Worker` is unavailable or
-// a custom `queryModelSites` is injected), packs camera-relative instances into a reused
-// `Float32Array`, appends mounted craft instances, and forwards batches to the render worker.
+// `?flags=models` (#1116): offload site sweeps to site-worker.ts when possible,
+// pack nearby sites, surveyed fixtures and mounted craft into one reused buffer.
 import {
   type CraftTier,
   MODEL_INSTANCE_STRIDE,
@@ -239,8 +236,7 @@ export function attachModels(
   let stopped = false;
   let activeSpec: RingSpec | undefined = app?.spec;
   let activeRingKey = safeRingKey(activeSpec);
-  let airTerminal = createAirTerminal(activeRingKey);
-  let timeS = 0;
+  let airTerminal = createAirTerminal(activeRingKey, app);
   let manifest: ModelManifest | null = null;
   let lastViewPos: RingPos | null = null;
   let lastYawRad = 0;
@@ -410,13 +406,7 @@ export function attachModels(
     return null;
   };
 
-  let airFrame: number | undefined;
-  const cancelAirFrame = () => {
-    if (airFrame !== undefined) cancelAnimationFrame(airFrame);
-    airFrame = undefined;
-  };
   const refresh = (reuseSites?: readonly ModelSite[]): number => {
-    cancelAirFrame();
     if (stopped || !activeSpec || !manifest || manifest.models.length === 0) {
       lastInstanceCount = 0;
       return 0;
@@ -438,7 +428,6 @@ export function attachModels(
         dispatchMissingToWorker(activeSpec, activeRingKey, probe.missing);
       }
     }
-    if (!reuseSites) airTerminal?.updateProximity(cam.pos, activeSpec.circumferenceM);
     let count = packModelInstancesInto(
       packedScratch,
       sites,
@@ -450,7 +439,7 @@ export function attachModels(
         maxDistM,
         maxInstances,
         fixtures:
-          airTerminal?.sample(activeSpec, timeS) ??
+          airTerminal?.fixtures(activeSpec, cam.pos, () => refresh(sites)) ??
           harborSites(activeRingKey, safeOpts.renderWater === true),
       },
     );
@@ -464,23 +453,6 @@ export function attachModels(
       count = appendCraftModelInstance(packedScratch, count, craftPose, manifest);
     }
 
-    // Sim view messages arrive at 2 Hz. Only while moving near a terminal,
-    // sample the shared clock between messages, without another tile sweep.
-    if (airTerminal?.movingNearby && typeof requestAnimationFrame === 'function') {
-      const animate = () => {
-        airFrame = undefined;
-        const snap = app.readCurrentView?.();
-        if (!snap || !airTerminal?.movingNearby) return;
-        if (snap.timeS === timeS) {
-          // Displays can refresh faster than the simulation ticks.
-          airFrame = requestAnimationFrame(animate);
-          return;
-        }
-        timeS = snap.timeS;
-        refresh(sites);
-      };
-      airFrame = requestAnimationFrame(animate);
-    }
     lastInstanceCount = count;
     if (count === 0 && lastSentCount === 0 && lastSentRingKey === activeRingKey) {
       return 0;
@@ -504,7 +476,6 @@ export function attachModels(
   const offView = app?.sim?.on('view', (m) => {
     if (stopped || !m || !isFinitePos(m.pos)) return;
     lastViewPos = m.pos;
-    timeS = m.timeS;
     if (Array.isArray(m.look) && Number.isFinite(m.look[0])) lastYawRad = m.look[0];
     refresh();
   });
@@ -527,8 +498,7 @@ export function attachModels(
       activeSpec = next.spec;
       activeRingKey = safeRingKey(next.spec);
       airTerminal?.clear();
-      airTerminal = createAirTerminal(activeRingKey);
-      timeS = next.timeS;
+      airTerminal = createAirTerminal(activeRingKey, app);
       if (isFinitePos(next.spawn)) {
         lastViewPos = next.spawn;
       }
@@ -552,7 +522,6 @@ export function attachModels(
     const initialSnap = app?.readCurrentView?.();
     if (initialSnap && isFinitePos(initialSnap.pos)) {
       lastViewPos = initialSnap.pos;
-      timeS = initialSnap.timeS;
       lastYawRad = safeYaw(initialSnap.look, 0);
     } else {
       const initialLive = app?.readLiveView?.();
@@ -609,7 +578,6 @@ export function attachModels(
     stop() {
       if (stopped) return;
       stopped = true;
-      cancelAirFrame();
       airTerminal?.clear();
       safeCall(offView);
       safeCall(offCraft);

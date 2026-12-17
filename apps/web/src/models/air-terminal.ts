@@ -1,4 +1,5 @@
 import type { RingPos, RingSpec } from '@arcward/core';
+import type { App } from '../app.ts';
 import {
   createWebTransitTimetableSample,
   defaultRelayStageForSpec,
@@ -17,7 +18,7 @@ const HUB = {
 } as const;
 
 /** One visual feeder at the surface entrance, not a ride on the tube below. */
-export function createAirTerminal(key: string) {
+export function createAirTerminal(key: string, app?: Pick<App, 'readCurrentView'>) {
   if (key !== ALPINE && key !== CANOPY) return undefined;
   const alpine = key === ALPINE;
   const pos = { ...HUB.surfacePos, u: HUB.surfacePos.u - 12, h: 93.65 };
@@ -52,60 +53,86 @@ export function createAirTerminal(key: string) {
   const clock = createWebTransitTimetableSample();
   const motion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   let notice: HTMLElement | undefined;
-  let nearby = false;
-  function clear() {
-    notice?.remove();
-    notice = undefined;
+  let frame: number | undefined;
+  function readClock() {
+    try {
+      return app?.readCurrentView?.()?.timeS;
+    } catch {
+      // The shared snapshot may be unavailable during a ring change.
+      return undefined;
+    }
+  }
+  function cancelFrame() {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+  }
+  function updateNotice(distance: number) {
+    if (distance > 32) {
+      notice?.remove();
+      notice = undefined;
+      return;
+    }
+    if (notice?.isConnected || typeof document === 'undefined') return;
+    const area = document.querySelector('.aw-area.aw-bottom-left');
+    if (!area) return;
+    notice = document.createElement('div');
+    notice.className = 'aw-panel';
+    notice.setAttribute('role', 'status');
+    notice.textContent = `${alpine ? 'Sky gondola' : 'Solar dirigible'} · No passenger service`;
+    area.append(notice);
+  }
+  function sample(spec: RingSpec, timeS: number, reduced = motion?.matches) {
+    sampleWebTransitTimetableInto(spec, HUB, defaultRelayStageForSpec(spec), 'tube', timeS, clock);
+    if (!clock.doorsOpen && (reduced || clock.boardingPhase === 'in-transit')) return empty;
+    const travel =
+      clock.boardingPhase === 'approaching'
+        ? 1 - clock.boardingProgress
+        : clock.boardingPhase === 'departing'
+          ? clock.boardingProgress
+          : 0;
+    // Ease to rest; dither out the far end rather than popping off the line.
+    craft.pos.s = stopS + 42 * travel * travel;
+    craft.visibility = Math.min(1, (1 - travel) * 5);
+    return occupied;
   }
   return {
-    clear,
-    get movingNearby() {
-      return (
-        nearby &&
-        !motion?.matches &&
-        (clock.boardingPhase === 'approaching' || clock.boardingPhase === 'departing')
-      );
+    sample,
+    clear() {
+      cancelFrame();
+      notice?.remove();
     },
-    updateProximity(camera: RingPos, circumferenceM: number) {
+    fixtures(spec: RingSpec, camera: RingPos, repack: () => void) {
+      cancelFrame();
       const distance = Math.hypot(
-        safeModelSiteDeltaS(camera, pos, circumferenceM),
+        safeModelSiteDeltaS(camera, pos, spec.circumferenceM),
         camera.u - pos.u,
         camera.h - pos.h,
       );
-      nearby = distance < 120;
-      if (distance > 32) {
-        clear();
-        return;
+      updateNotice(distance);
+      const timeS = readClock();
+      if (timeS === undefined) return empty;
+      const batch = sample(spec, timeS);
+      // View messages arrive at 2 Hz. During nearby approach/departure only,
+      // read the shared simulation clock between them and reuse the tile sweep.
+      if (
+        distance < 120 &&
+        batch === occupied &&
+        !clock.doorsOpen &&
+        typeof requestAnimationFrame === 'function'
+      ) {
+        // Allow displays faster than the sim tick, but don't poll indefinitely
+        // when paused. The next view message restarts the sampler.
+        let retries = 4;
+        const animate = () => {
+          frame = undefined;
+          const next = readClock();
+          if (next === undefined) return;
+          if (next !== timeS) repack();
+          else if (retries-- > 0) frame = requestAnimationFrame(animate);
+        };
+        frame = requestAnimationFrame(animate);
       }
-      if (notice?.isConnected || typeof document === 'undefined') return;
-      const area = document.querySelector('.aw-area.aw-bottom-left');
-      if (!area) return;
-      notice = document.createElement('div');
-      notice.className = 'aw-panel';
-      notice.setAttribute('role', 'status');
-      notice.textContent = `${alpine ? 'Sky gondola' : 'Solar dirigible'} · No passenger service`;
-      area.append(notice);
-    },
-    sample(spec: RingSpec, timeS: number, reduced = motion?.matches) {
-      sampleWebTransitTimetableInto(
-        spec,
-        HUB,
-        defaultRelayStageForSpec(spec),
-        'tube',
-        timeS,
-        clock,
-      );
-      if (!clock.doorsOpen && (reduced || clock.boardingPhase === 'in-transit')) return empty;
-      const travel =
-        clock.boardingPhase === 'approaching'
-          ? 1 - clock.boardingProgress
-          : clock.boardingPhase === 'departing'
-            ? clock.boardingProgress
-            : 0;
-      // Ease to rest; dither out the far end rather than popping off the line.
-      craft.pos.s = stopS + 42 * travel * travel;
-      craft.visibility = Math.min(1, (1 - travel) * 5);
-      return occupied;
+      return batch;
     },
   };
 }
