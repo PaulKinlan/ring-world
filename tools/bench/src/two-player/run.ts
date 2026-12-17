@@ -417,9 +417,11 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       );
     });
 
+    // Cold shard startup can consume the entire boot budget before the HUD mounts.
+    const visibilityDeadline = Date.now() + opts.timeoutMs;
     await Promise.all([
-      ensurePublicVisibility(playerA, Math.max(Date.now() + 2_000, bootDeadline)),
-      ensurePublicVisibility(playerB, Math.max(Date.now() + 2_000, bootDeadline)),
+      ensurePublicVisibility(playerA, visibilityDeadline),
+      ensurePublicVisibility(playerB, visibilityDeadline),
     ]);
 
     const initialExchange = await waitForPoseExchange(sockets, freshExchange([]), opts, () =>

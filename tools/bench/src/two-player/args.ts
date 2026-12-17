@@ -19,7 +19,7 @@ Options:
   --read-only               Force strictly read-only smoke run even on local dev
   --flags <csv>             Append feature flags (e.g. shared-world-sync,shared-edits)
   --keep-writes             Keep temporary smoke cairn in local/preview D1 after verification
-  --timeout-ms <ms>         Boot, shard/summary and pose warmup timeout per stage (default 30000)
+  --timeout-ms <ms>         Per-stage timeout for boot, join, visibility and pose warmup (default 30000)
   --pose-wait-ms <ms>       Bidirectional pose window once both players send (default 8000)
   --poll-timeout-ms <ms>    Wait window for cross-player write read-back (default 20000)
   --headed                  Launch headed Chromium (default headless)
