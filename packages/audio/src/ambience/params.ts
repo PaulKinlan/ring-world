@@ -248,24 +248,28 @@ export function computeAmbienceTargets(
   const surfaceEnv = airScale * (1 - 0.88 * submerged);
   const windScale = windTrim * surfaceEnv * shelterGain;
 
-  out.windBodyGain = (0.04 + 0.28 * exposure * exposure) * windScale;
-  out.windBodyCutoffHz = Math.max(90, (220 + 2100 * exposure) * shelterFreq);
+  // Keep enough low air to excite sheltered reflections, rolling off the rush at speed.
+  out.windBodyGain = (0.04 + 0.28 * exposure * exposure) * (1 - 0.34 * speedT) * windScale;
+  out.windBodyCutoffHz = Math.max(
+    90,
+    (220 + 2100 * exposure - 870 * exposure * exposure) * shelterFreq,
+  );
 
   const whistleDrive = Math.max(0, exposure * 0.55 + speedT * 0.65 - 0.22);
-  const whistleBase = Math.min(0.18, 0.14 * whistleDrive * whistleDrive);
+  const whistleBase = Math.min(0.065, 0.048 * whistleDrive * whistleDrive);
   out.windWhistleGain = whistleBase * windScale * (1 - 0.9 * shelter);
   out.windWhistleCutoffHz = Math.max(
     260,
-    (520 + 1950 * (0.4 * exposure + 0.6 * speedT)) * (1 - 0.55 * shelter),
+    (470 + 1220 * (0.4 * exposure + 0.6 * speedT)) * (1 - 0.55 * shelter),
   );
-  out.windWhistleQ = 1.4 + 2.6 * speedT * (1 - shelter);
+  out.windWhistleQ = 0.75 + 0.45 * speedT * (1 - shelter);
 
   // Water sound propagates through air above the surface or directly through water when submerged.
   const waterMedium = Math.max(airScale, submerged);
   const waterLevel =
     waterProx <= 0
       ? 0
-      : (0.05 + 0.34 * waterProx * waterProx) * (0.65 + 0.55 * waterFlow) * waterTrim * waterMedium;
+      : 0.39 * waterProx * waterProx * (0.65 + 0.55 * waterFlow) * waterTrim * waterMedium;
 
   if (mono) {
     const m = waterLevel * Math.SQRT1_2;
@@ -280,7 +284,7 @@ export function computeAmbienceTargets(
   }
   out.waterCutoffHz = Math.max(
     220,
-    (420 + 2800 * (0.25 + 0.75 * waterFlow)) * (1 - 0.45 * shelter),
+    (420 + 2800 * (0.25 + 0.75 * waterFlow)) * (1 - 0.45 * shelter) * (1 - 0.32 * submerged),
   );
   out.waterFlow = waterFlow;
   out.masterCutoffHz = SUBMERGED_MASTER_HZ * MASTER_HZ_RATIO ** (1 - submerged);

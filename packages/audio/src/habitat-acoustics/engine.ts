@@ -1,7 +1,8 @@
 // Zero-allocation Habitat & Biome Micro-Soundscape DSP (`HabitatAcousticsEngine`),
 // consolidated onto shared Fixed-Width v128 SIMD kernels (`noise-svf-simd` + `fdn-simd`).
 import { airDensityScale } from '../ambience/params.ts';
-import { clamp01, nextXorshift32 } from '../dsp-wasm/dsp-shared.ts';
+import { FieldCalls } from '../core/field-calls.ts';
+import { clamp01 } from '../dsp-wasm/dsp-shared.ts';
 import {
   emptyHabitatAcousticsParams,
   type HabitatAcousticProfile,
@@ -39,9 +40,7 @@ import {
   NSVF_AUX_INC,
   NSVF_AUX_PANL,
   NSVF_AUX_PANR,
-  NSVF_AUX_PHASE,
   NSVF_AUX_SWEEP,
-  NSVF_AUX_TARGET,
   NSVF_F32_CEIL,
   NSVF_F32_KNEE,
   NSVF_F32_MASTER_ALPHA,
@@ -102,9 +101,7 @@ export class HabitatAcousticsEngine {
   #fdnDampAlpha = 0.25;
   #targetsDirty = true;
 
-  #rng: number;
-  #nextChirpSamples: number;
-  #chorusPulsePhase = 0;
+  readonly #calls: FieldCalls;
   #peakAbs = 0;
 
   constructor(opts: HabitatAcousticsEngineOptions = {}) {
@@ -129,8 +126,8 @@ export class HabitatAcousticsEngine {
     this.#fdnLens = [l0, l1, l2, l3];
 
     const seed = (this.#profile.seed === 0 ? 0x6d2b_79f5 : this.#profile.seed >>> 0) >>> 0;
-    this.#rng = seed;
-    this.#nextChirpSamples = Math.floor(0.22 * this.#sr);
+    this.#calls = new FieldCalls(this.#sr);
+    this.#calls.reset(seed, false);
 
     this.#nsvf = createHabitatAcousticsNsvf(seed);
     this.#fdn = createHabitatAcousticsFdn(this.#fdnLens);
@@ -211,9 +208,7 @@ export class HabitatAcousticsEngine {
 
   reset(): void {
     const seed = (this.#profile.seed === 0 ? 0x6d2b_79f5 : this.#profile.seed >>> 0) >>> 0;
-    this.#rng = seed;
-    this.#nextChirpSamples = Math.floor(0.22 * this.#sr);
-    this.#chorusPulsePhase = 0;
+    this.#calls.reset(seed, false);
     this.#peakAbs = 0;
     this.#nsvf.reset(seed);
     this.#fdn.resetDelays();
@@ -242,7 +237,7 @@ export class HabitatAcousticsEngine {
         cutoffHz: 1150,
         q: 0.75,
         bpW: 1.0,
-        targetEnv: this.#targetCanopyLevel() * 0.22,
+        targetEnv: this.#targetCanopyLevel() * 0.13,
         alpha: a,
         panL: 0.85,
         panR: 0.65,
@@ -258,7 +253,7 @@ export class HabitatAcousticsEngine {
         cutoffHz: 380,
         q: 0.65,
         bpW: 1.0,
-        targetEnv: this.#targetCoastLevel() * bCoast * 0.28,
+        targetEnv: this.#targetCoastLevel() * bCoast * 0.18,
         alpha: a,
         panL: 0.7,
         panR: 0.75,
@@ -272,9 +267,9 @@ export class HabitatAcousticsEngine {
       const whistleHz = 680 + Math.min(500, Math.max(0, p.aglM - 600) * 0.16);
       nsvf.configureBand1(2, this.#sr, {
         cutoffHz: whistleHz,
-        q: 9.5,
+        q: 1.25,
         bpW: 1.0,
-        targetEnv: this.#targetWhistleLevel() * 0.14,
+        targetEnv: this.#targetWhistleLevel() * 0.075,
         alpha: a,
         panL: 0.65,
         panR: 0.65,
@@ -282,64 +277,26 @@ export class HabitatAcousticsEngine {
         lfoDepth: 0.2,
       });
 
-      nsvf.f32[NSVF_AUX_INC + 0] = prof.chorusPitchHz * invSr;
-      nsvf.f32[NSVF_AUX_INC + 1] = prof.chorusPitchHz * 1.118 * invSr;
+      nsvf.f32[NSVF_AUX_INC + 0] = prof.chorusPitchHz * 0.69 * invSr;
+      nsvf.f32[NSVF_AUX_INC + 1] = prof.chorusPitchHz * 0.77 * invSr;
       this.#targetsDirty = false;
     }
 
-    // Update chorus twilight pulse modulation per chunk
-    const pulseInc = TWO_PI * (p.reducedMotion ? 2.2 : 4.6) * invSr;
-    this.#chorusPulsePhase = (this.#chorusPulsePhase + pulseInc * chunk) % TWO_PI;
-    const pulse = 0.55 + 0.45 * Math.sin(this.#chorusPulsePhase);
-    const chorusLvl = this.#targetChorusLevel() * 0.095 * pulse;
-    nsvf.f32[NSVF_AUX_TARGET + 0] = chorusLvl;
-    nsvf.f32[NSVF_AUX_TARGET + 1] = chorusLvl * 0.85;
-  }
-
-  #maybeTriggerChirp(chunk: number): void {
-    const p = this.#params;
+    this.#calls.insects(nsvf.f32, 0, chunk, this.#targetChorusLevel(), p.reducedMotion);
     const bBird = biomeWeights(p.biome)[0];
     const birdDay = smoothstep(0.28, 0.55, p.daylight);
     const birdAlt = 1 - smoothstep(18, 85, p.aglM);
     const birdActivity =
       bBird * birdDay * birdAlt * clamp01(p.forestCanopy * 0.75 + p.meadowOpenness * 0.65);
-    if (birdActivity <= 0.05) return;
-
-    this.#nextChirpSamples -= chunk;
-    if (this.#nextChirpSamples > 0) return;
-
-    const i32 = this.#nsvf.i32;
-    const f32 = this.#nsvf.f32;
-    const slot = i32[NSVF_AUX_ACTIVE + 2] === 0 ? 2 : i32[NSVF_AUX_ACTIVE + 3] === 0 ? 3 : -1;
-
-    let rng = nextXorshift32(this.#rng);
-    const u0 = (rng >>> 0) / 0x1_0000_0000;
-    rng = nextXorshift32(rng);
-    const u1 = (rng >>> 0) / 0x1_0000_0000;
-    rng = nextXorshift32(rng);
-    const u2 = (rng >>> 0) / 0x1_0000_0000;
-    rng = nextXorshift32(rng);
-    const u3 = (rng >>> 0) / 0x1_0000_0000;
-    this.#rng = rng;
-
-    if (slot >= 2) {
-      const baseHz = (1_450 + u0 * 1_650) * this.#profile.birdPitchScale;
-      const durS = 0.045 + u1 * 0.07;
-      const sweepPerSample = Math.exp(((u2 - 0.35) * 0.45) / (durS * this.#sr));
-      const pan = (u3 * 2 - 1) * 0.8;
-      const angle = (pan + 1) * 0.25 * Math.PI;
-      i32[NSVF_AUX_ACTIVE + slot] = -1;
-      f32[NSVF_AUX_PHASE + slot] = 0;
-      f32[NSVF_AUX_INC + slot] = baseHz * this.#invSr;
-      f32[NSVF_AUX_SWEEP + slot] = sweepPerSample;
-      f32[NSVF_AUX_ENV + slot] = 0.095 * birdActivity;
-      f32[NSVF_AUX_DECAY + slot] = Math.exp(-4.8 / (durS * this.#sr));
-      f32[NSVF_AUX_TARGET + slot] = -1;
-      f32[NSVF_AUX_PANL + slot] = Math.cos(angle);
-      f32[NSVF_AUX_PANR + slot] = Math.sin(angle);
-    }
-
-    this.#nextChirpSamples = Math.floor((0.18 + u3 * (0.44 - 0.25 * birdActivity)) * this.#sr);
+    this.#calls.birds(
+      nsvf.i32,
+      nsvf.f32,
+      2,
+      chunk,
+      birdActivity,
+      p.reducedMotion,
+      prof.birdPitchScale,
+    );
   }
 
   processCylinderTail(
@@ -420,10 +377,9 @@ export class HabitatAcousticsEngine {
     const useFdn = wet > 1e-5 && this.#fdnFeedback > 1e-5;
     const forceTs = isHabitatAcousticsWasmDisabledForTest() || !nsvf.usingWasm;
 
-    for (let off = 0; off < n; off += HABITAT_ACOUSTICS_CHUNK_FRAMES) {
-      const chunk = Math.min(HABITAT_ACOUSTICS_CHUNK_FRAMES, n - off);
+    for (let off = 0; off < n; off += 128) {
+      const chunk = Math.min(128, n - off);
       this.#syncTargets(chunk);
-      this.#maybeTriggerChirp(chunk);
 
       nsvf.f32[NSVF_F32_KNEE] = useFdn ? 10.0 : SOFT_KNEE;
       nsvf.f32[NSVF_F32_CEIL] = PEAK_CEILING;

@@ -394,10 +394,10 @@ export class TraversalAudioEngine {
         const climbEase = clamp01(p.verticalSpeedMps / 35);
         const modeScale = p.mode === 'glider' ? 1.0 : p.mode === 'fly' ? 0.92 : 0.72;
         const diveScale = p.reducedMotion ? 1 : 1 + 0.34 * diveBoost - 0.14 * climbEase;
-        targetAeroEnv = clamp01(speedNorm * modeScale * diveScale) * 0.42 * p.aeroGain;
+        targetAeroEnv = clamp01(speedNorm * modeScale * diveScale) * 0.35 * p.aeroGain;
 
         const baseCut =
-          280 + speedNorm * 1950 + (p.reducedMotion ? 0 : diveBoost * 620 - climbEase * 180);
+          280 + speedNorm * 1280 + (p.reducedMotion ? 0 : diveBoost * 420 - climbEase * 180);
         const bankSkew = p.mono || p.reducedMotion ? 0 : (p.bankRad / (Math.PI * 0.5)) * 280;
         targetCutL = Math.max(180, Math.min(4200, baseCut - bankSkew));
         targetCutR = Math.max(180, Math.min(4200, baseCut + bankSkew));
@@ -407,9 +407,7 @@ export class TraversalAudioEngine {
           p.mode === 'glider'
             ? clamp01((p.speedMps - 7) / 28) *
               (0.22 + 0.35 * Math.abs(p.bankRad) + 0.35 * diveBoost)
-            : p.mode === 'fly'
-              ? clamp01((p.speedMps - 18) / 80) * 0.22
-              : 0;
+            : 0; // Free flight has no wingtip to sing at cruise speed.
         targetWingFreq = Math.max(
           260,
           Math.min(
@@ -417,7 +415,7 @@ export class TraversalAudioEngine {
             340 + speedNorm * 380 + (p.reducedMotion ? 0 : diveBoost * 240 - climbEase * 75),
           ),
         );
-        targetWingAmp = wingIntensity * 0.22 * p.aeroGain;
+        targetWingAmp = wingIntensity * 0.1 * p.aeroGain;
       } else if (p.speedMps >= 8.0) {
         // Subtle brisk sprint/dash air-rush near ears (`9.5..15.0 m/s`), muted when grounded & idle.
         const dashNorm = clamp01((p.speedMps - 8.0) / 14.0);
