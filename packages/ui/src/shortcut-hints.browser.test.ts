@@ -54,7 +54,7 @@ it.each([
   ui.flush();
   const strip = peek();
   assert(strip);
-  expect(strip.textContent).toMatch(/Fly.*Speed.*Walk/);
+  expect(strip.textContent).toMatch(/Fly.*Speed.*PgUp PgDn ×10 \/ ÷10.*Walk/);
   expect(getComputedStyle(strip).pointerEvents).toBe('none');
   const bounds = root.getBoundingClientRect();
   for (const child of [strip, ...strip.children]) {
