@@ -3,9 +3,10 @@
 // (2,048 m) `RegionShardDO` + up to 3 read-only border-neighbor shards over 44-byte binary
 // pose packets, visible by default on `/w/`, enforcing `/r/` zero-network silence, and feeding
 // decoded human + AI-agent poses directly to `ExplorerAvatarsPass` (`arcward:explorer-avatars`).
-// #4765: Explicit `?flags=live-presence` loads eagerly; bare `/` (/r/) loads a tiny stub until
+// #4765: Shared routes and explicit `?flags=live-presence` load directly; solo loads a stub until
 // Alt+Shift+P or navigating to `/w/<ring>`.
 import type { LivePresenceController } from '../live-presence/boot.ts';
+import { isSharedWorldPath, resolveWindowPathname } from '../shared-world/pathname.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
@@ -32,20 +33,21 @@ const flag: FeatureFlag = {
     const explicit =
       Array.isArray(app.address?.flags) && app.address.flags.includes(LIVE_PRESENCE_FLAG);
 
+    const eager = explicit || isSharedWorldPath(resolveWindowPathname());
     const mountOpts = {
       isStopped: () => stopped,
       onError: () => {
         // Optional feature flag: dynamic load failure never blocks the game.
       },
-      ...(explicit ? { priority: 'high' as const } : {}),
+      ...(eager ? { priority: 'high' as const } : {}),
     };
 
-    if (explicit) {
+    if (eager) {
       mountLazyFlag(
         () => import('../live-presence/boot.ts'),
         ({ attachLivePresence }) => {
           if (stopped) return;
-          controller = attachLivePresence(app, { mountTrigger: true });
+          controller = attachLivePresence(app, { mountTrigger: explicit });
         },
         mountOpts,
       );

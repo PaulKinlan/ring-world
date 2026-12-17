@@ -2,11 +2,14 @@
 // `/r/*` routes & arbitrary minimal test fixtures; `startPrebundledBenchServer` builds
 // `apps/web/src/bench/runner.html` once into static immutable ES bundles & workers,
 // eliminating ~9,600 unbundled ESM requests per `pnpm bench` run).
+import { execFile } from 'node:child_process';
 import { createReadStream, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
-import { build, createServer as createViteServer, type Plugin, type ViteDevServer } from 'vite';
+import { promisify } from 'node:util';
+import { createServer as createViteServer, type Plugin, type ViteDevServer } from 'vite';
+import { buildRunner } from './build-runner.ts';
 import { REPO_ROOT } from './discover.ts';
 import { benchFlagManifestPlugin } from './flag-manifest.ts';
 import { BENCH_MODELS_URL_PREFIX, benchModelsPlugin, resolveBenchModelAsset } from './models.ts';
@@ -24,6 +27,8 @@ export interface BenchServer {
 export interface PrebundledBenchServerOptions {
   /** Temporary directory prefix for the built static bundle (default `arcward-bench-bundle-`). */
   tempPrefix?: string;
+  /** Release compiler memory before starting memory-intensive software captures. */
+  isolateBuild?: boolean;
 }
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -141,26 +146,16 @@ export async function startPrebundledBenchServer(
   const outDir = mkdtempSync(join(tmpdir(), opts.tempPrefix ?? 'arcward-bench-bundle-'));
 
   try {
-    await build({
-      root: webRoot,
-      configFile: false,
-      logLevel: 'error',
-      define: { 'import.meta.env.ARCWARD_BUILD': JSON.stringify('bench') },
-      worker: { format: 'es' },
-      plugins: [benchFlagManifestPlugin(repoRoot)],
-      build: {
+    if (opts.isolateBuild) {
+      // Wait for process exit, not just Vite completion: Rolldown can retain GiBs (#7107).
+      await promisify(execFile)(process.execPath, [
+        join(import.meta.dirname, 'build-runner.ts'),
+        repoRoot,
         outDir,
-        emptyOutDir: true,
-        minify: false,
-        sourcemap: false,
-        target: 'es2023',
-        rolldownOptions: {
-          input: {
-            runner: runnerInput,
-          },
-        },
-      },
-    });
+      ]);
+    } else {
+      await buildRunner(repoRoot, outDir);
+    }
     const entryHtml = resolve(outDir, 'src/bench/runner.html');
     if (!existsSync(entryHtml)) {
       throw new Error(`Prebundled bench build missing ${entryHtml}`);

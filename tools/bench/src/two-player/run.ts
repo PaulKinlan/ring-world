@@ -14,14 +14,19 @@ import { browserLaunchOptions } from '../runner.ts';
 import {
   analyzeTwoPlayerTraffic,
   extractSharedRouteInfo,
+  formatConsoleError,
+  freshExchange,
   parseSummaryHumanCount,
 } from './analyze.ts';
-import { evaluateWritePolicy } from './args.ts';
+import { evaluateWritePolicy, mergeQueryFlags } from './args.ts';
+import { smokeDisplay } from './display.ts';
+import { readRepairs, spectatorProbe, timedProbe, waitForPoseExchange } from './probes.ts';
 import type {
   CapturedHttpRequest,
   CapturedWsConnection,
   HealthProbeInfo,
   PlayerUiSnapshot,
+  Probes,
   TwoPlayerCliOptions,
   TwoPlayerId,
   TwoPlayerReport,
@@ -31,6 +36,7 @@ import {
   ensurePublicVisibilityState,
   parseVisibilityButtonState,
   type VisibilityButtonSnapshot,
+  waitForReloadStealth,
 } from './visibility.ts';
 import { runWriteRoundTrip } from './writes.ts';
 
@@ -87,9 +93,14 @@ function attachNetworkCollectors(
   sockets: MutableWsConnection[],
   pageErrors: string[],
   consoleErrors: string[],
+  proofs: Map<string, string>,
 ): void {
   let wsSeq = 0;
   page.on('request', (req) => {
+    if (req.method() === 'GET' && req.url().endsWith('/repairs')) {
+      const proof = req.headers()['x-arcward-ring-spec'];
+      if (proof) proofs.set(req.url(), proof);
+    }
     requests.push({
       player,
       method: req.method(),
@@ -127,7 +138,7 @@ function attachNetworkCollectors(
   });
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
-      consoleErrors.push(msg.text());
+      consoleErrors.push(formatConsoleError(msg.text(), msg.location().url));
     }
   });
 }
@@ -147,31 +158,13 @@ async function pollUntil(
 }
 
 function primaryShardFor(sockets: readonly CapturedWsConnection[], player: TwoPlayerId) {
-  let found: {
-    readonly ringKey: string;
-    readonly rs: number;
-    readonly ru: number;
-    sent: number;
-    received: number;
-  } | null = null;
   for (const s of sockets) {
     if (s.player !== player) continue;
     const info = extractSharedRouteInfo(s.url, player, 'ws', 'WS');
     if (!info?.shard || info.shard.readOnly) continue;
-    if (!found) {
-      found = {
-        ringKey: info.ringKey,
-        rs: info.shard.rs,
-        ru: info.shard.ru,
-        sent: s.sentBinaryLengths.length,
-        received: s.receivedBinaryLengths.length,
-      };
-    } else {
-      found.sent += s.sentBinaryLengths.length;
-      found.received += s.receivedBinaryLengths.length;
-    }
+    return { ringKey: info.ringKey, rs: info.shard.rs, ru: info.shard.ru };
   }
-  return found;
+  return null;
 }
 
 function playerObservedSummaryTwo(
@@ -240,6 +233,65 @@ async function driveMovementPulse(page: Page, holdMs: number): Promise<void> {
   }
 }
 
+async function pulseBoth(pageA: Page, pageB: Page) {
+  await Promise.all([driveMovementPulse(pageA, 800), driveMovementPulse(pageB, 800)]);
+  await new Promise((r) => setTimeout(r, 250));
+}
+
+async function reconnect(
+  initialExchange: boolean,
+  pageA: Page,
+  pageB: Page,
+  sockets: MutableWsConnection[],
+  opts: TwoPlayerCliOptions,
+) {
+  // Recovery must not turn a failed initial join into a passing aggregate report.
+  if (
+    !initialExchange ||
+    !playerObservedSummaryTwo(sockets, 'a') ||
+    !playerObservedSummaryTwo(sockets, 'b')
+  ) {
+    throw new Error('Missing initial two-player summary or bidirectional poses');
+  }
+  // Public is the default. Only a non-default choice can prove persistence.
+  const toggle = pageB.locator(VISIBILITY_BTN_SELECTOR);
+  const visible = async (expected: string) =>
+    pollUntil(Date.now() + opts.timeoutMs, 150, async () => {
+      const button = await readVisibilityState(pageB);
+      return button?.state === expected && !button.disabled;
+    });
+  if (!(await visible('public'))) throw new Error('B not public before reload');
+  await toggle.click({ timeout: opts.timeoutMs });
+  if (!(await visible('stealth'))) throw new Error('B could not hide');
+  const start = sockets.length;
+  const previousTexts = new Map(sockets.map((s) => [s.socketId, s.receivedTexts.length]));
+  await pageB.reload({ waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
+  await waitForReloadStealth(() => readVisibilityState(pageB), {
+    deadlineMs: Date.now() + opts.timeoutMs,
+  });
+  await toggle.click({ timeout: opts.timeoutMs });
+  if (!(await visible('public'))) throw new Error('B could not go public again');
+  const joined = await pollUntil(Date.now() + opts.timeoutMs, 150, () => {
+    const next = sockets.slice(start);
+    const fresh = sockets.map((s) => ({
+      ...s,
+      receivedTexts: s.receivedTexts.slice(previousTexts.get(s.socketId) ?? 0),
+    }));
+    return (
+      !!primaryShardFor(next, 'b') &&
+      playerObservedSummaryTwo(next, 'b') &&
+      playerObservedSummaryTwo(fresh, 'a')
+    );
+  });
+  if (!joined) throw new Error('Missing new B primary shard or fresh two-human summaries');
+  const recovered = await waitForPoseExchange(sockets, freshExchange(sockets), opts, () =>
+    pulseBoth(pageA, pageB),
+  );
+  if (!recovered) {
+    throw new Error('No fresh bidirectional poses on the same primary shard');
+  }
+}
+
 /** Runs the full Playwright two-player shared-world smoke verification against `opts.url`. */
 export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoPlayerReport> {
   const startedAt = Date.now();
@@ -259,11 +311,21 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
     consoleErrors: [],
   });
 
+  const skipped = { status: 'skipped', elapsedMs: 0, reason: 'not reached' } as const;
+  const probes: Probes = {
+    reconnect: skipped,
+    repairsSnapshot: skipped,
+    spectatorDenied: {
+      ...skipped,
+      reason: policy.mode === 'read-only' ? policy.reason : 'not reached',
+    },
+  };
   if (!policy.ok) {
     return analyzeTwoPlayerTraffic({
       targetUrl: opts.url,
       policy,
       health,
+      probes,
       requests: [],
       sockets: [],
       playerUi: { a: emptyUi(), b: emptyUi() },
@@ -285,17 +347,17 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
   let fatalError: string | undefined;
 
   try {
-    browser = await chromium.launch(
-      browserLaunchOptions(
-        opts.headless,
-        opts.chromeArgs,
-        process.env.ARCWARD_CHROMIUM,
-        process.platform,
-        opts.channel,
-      ),
+    const launch = browserLaunchOptions(
+      opts.headless,
+      opts.chromeArgs,
+      process.env.ARCWARD_CHROMIUM,
+      process.platform,
+      opts.channel,
     );
-    const contextA = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    const contextB = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    browser = await chromium.launch(launch);
+    const display = smokeDisplay(parsed, launch);
+    const contextA = await browser.newContext(display);
+    const contextB = await browser.newContext(display);
     const pageA = await contextA.newPage();
     const pageB = await contextB.newPage();
 
@@ -320,6 +382,9 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       clickedGoPublic: false,
     };
 
+    // Use each browser's proof only for the exact same-origin snapshot URL.
+    const proofsA = new Map<string, string>();
+    const proofsB = new Map<string, string>();
     attachNetworkCollectors(
       'a',
       pageA,
@@ -327,6 +392,7 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       sockets,
       playerA.pageErrors,
       playerA.consoleErrors,
+      proofsA,
     );
     attachNetworkCollectors(
       'b',
@@ -335,11 +401,13 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       sockets,
       playerB.pageErrors,
       playerB.consoleErrors,
+      proofsB,
     );
 
+    mergeQueryFlags(parsed, 'ring-repairs');
     await Promise.all([
-      pageA.goto(opts.url, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs }),
-      pageB.goto(opts.url, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs }),
+      pageA.goto(parsed.href, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs }),
+      pageB.goto(parsed.href, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs }),
     ]);
 
     const bootDeadline = Date.now() + opts.timeoutMs;
@@ -354,40 +422,60 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
       );
     });
 
+    // Cold shard startup can consume the entire boot budget before the HUD mounts.
+    const visibilityDeadline = Date.now() + opts.timeoutMs;
     await Promise.all([
-      ensurePublicVisibility(playerA, Math.max(Date.now() + 2_000, bootDeadline)),
-      ensurePublicVisibility(playerB, Math.max(Date.now() + 2_000, bootDeadline)),
+      ensurePublicVisibility(playerA, visibilityDeadline),
+      ensurePublicVisibility(playerB, visibilityDeadline),
     ]);
 
-    const poseDeadline = Date.now() + opts.poseWaitMs;
-    while (Date.now() < poseDeadline) {
-      const pA = primaryShardFor(sockets, 'a');
-      const pB = primaryShardFor(sockets, 'b');
-      if (pA && pB && pA.sent > 0 && pA.received > 0 && pB.sent > 0 && pB.received > 0) {
-        break;
-      }
-      await Promise.all([driveMovementPulse(pageA, 800), driveMovementPulse(pageB, 800)]);
-      await new Promise((r) => setTimeout(r, 250));
-    }
+    const initialExchange = await waitForPoseExchange(sockets, freshExchange([]), opts, () =>
+      pulseBoth(pageA, pageB),
+    );
 
+    const sA = primaryShardFor(sockets, 'a');
+    probes.repairsSnapshot = await timedProbe(async () => {
+      if (!sA) throw new Error('No primary shard for repairs');
+      const snapshot = `${parsed.origin}/_/w/${encodeURIComponent(sA.ringKey)}/repairs`;
+      await pollUntil(
+        Date.now() + opts.timeoutMs,
+        150,
+        () => proofsA.has(snapshot) && proofsB.has(snapshot),
+      );
+      await readRepairs(
+        parsed.origin,
+        sA.ringKey,
+        contextA.request,
+        contextB.request,
+        { a: proofsA.get(snapshot), b: proofsB.get(snapshot) },
+        opts.pollTimeoutMs,
+      );
+    });
+    probes.spectatorDenied = await spectatorProbe(policy, parsed.origin, opts.pollTimeoutMs);
     if (policy.mode === 'write') {
-      const sA = primaryShardFor(sockets, 'a');
       if (!sA) {
         writeResult = { status: 'failed', reason: 'Player A never joined a primary shard WS' };
       } else {
-        writeResult = await runWriteRoundTrip({
-          pageA,
-          pageB,
-          ringKey: sA.ringKey,
-          rs: sA.rs,
-          ru: sA.ru,
-          pollTimeoutMs: opts.pollTimeoutMs,
-          keepWrites: opts.keepWrites,
-        });
+        const snapshot = `${parsed.origin}/_/w/${encodeURIComponent(sA.ringKey)}/repairs`;
+        const specHeader = proofsA.get(snapshot);
+        writeResult = specHeader
+          ? await runWriteRoundTrip({
+              pageA,
+              pageB,
+              ringKey: sA.ringKey,
+              specHeader,
+              rs: sA.rs,
+              ru: sA.ru,
+              pollTimeoutMs: opts.pollTimeoutMs,
+              keepWrites: opts.keepWrites,
+            })
+          : { status: 'failed', reason: 'Missing ring spec on Player A repairs snapshot' };
       }
     }
 
-    await new Promise((r) => setTimeout(r, 200));
+    probes.reconnect = await timedProbe(() =>
+      reconnect(initialExchange, pageA, pageB, sockets, opts),
+    );
   } catch (err) {
     fatalError = err instanceof Error ? err.message : String(err);
   } finally {
@@ -402,6 +490,7 @@ export async function runTwoPlayerSmoke(opts: TwoPlayerCliOptions): Promise<TwoP
     targetUrl: opts.url,
     policy,
     health,
+    probes,
     requests,
     sockets,
     playerUi: {
