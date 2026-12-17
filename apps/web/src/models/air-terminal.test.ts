@@ -40,7 +40,8 @@ for (const { generator, terminal, vehicle, name, column, from, to, approach } of
     column: 286,
     from: 'FJX',
     to: '1YV',
-    approach: '/r/mountain-371/bonner-bil/-410.971,-150.881',
+    approach:
+      '/r/mountain-371/bonner-bil/-410.971,-150.881?terrainVersion=1&class=orbital&generator=alpine-fjord-v1&alt=102&flags=fly,models,class-atmosphere,no-scenery,no-living-ring,no-render-shadows,no-render-reflections,no-render-clouds,no-render-trees,no-render-ground-cover,no-render-ambient,no-taa&q=low&t=0.55&look=105,10',
   },
   {
     generator: 'cloud-forest-v1',
@@ -50,7 +51,8 @@ for (const { generator, terminal, vehicle, name, column, from, to, approach } of
     column: 47,
     from: 'K3S',
     to: '146',
-    approach: '/r/umber-reach/banvar-ber/-280.062,68.278',
+    approach:
+      '/r/umber-reach/banvar-ber/-280.062,68.278?terrainVersion=1&class=orbital&generator=cloud-forest-v1&alt=45&flags=fly,models,class-atmosphere,no-scenery,no-living-ring,no-render-shadows,no-render-reflections,no-render-clouds,no-render-trees,no-render-ground-cover,no-render-ambient,no-taa&q=low&t=0.55&look=105,10',
   },
 ] as const) {
   const spec = ringSpecFromName(
@@ -78,14 +80,19 @@ for (const { generator, terminal, vehicle, name, column, from, to, approach } of
     expect(start.lineIds).toEqual([1]);
     expect(formatStationName(spec, start)).toContain(from);
     expect(formatStationName(spec, end)).toContain(to);
-    const address = parseAddress(`${approach}?class=orbital&generator=${generator}`);
+    const address = parseAddress(approach);
     if ('error' in address) throw new Error(address.error);
-    const pos = placeFromAddress(spec, address)?.pos;
-    if (!pos) throw new Error('Missing approach');
+    const place = placeFromAddress(spec, address);
+    const pos = place?.pos;
+    if (!pos || place?.altM === undefined) throw new Error('Missing flight approach');
     expect(absS(pos) - absS(hub)).toBeCloseTo(lane, 0);
     expect(pos.u - hub.u).toBeCloseTo(-38, 0);
     const site = createAirTerminal(ringKey(spec))?.sample(spec, 17, false)[0];
     if (!site) throw new Error('Missing terminal');
+    expect(place.altM).toBeGreaterThan(heightAt(ctx, pos.ts0, pos.s, pos.u));
+    expect(
+      Math.hypot(absS(pos) - absS(site.pos), pos.u - site.pos.u, place.altM - site.pos.h),
+    ).toBeLessThan(32);
     expect(site.pos.h).toBeCloseTo(heightAt(ctx, hub.ts0, hub.s, hub.u - 12), 3);
     expect(site.pos.u - hub.u).toBeCloseTo(-12);
     expect(absS(site.pos)).toBeCloseTo(absS(hub));
