@@ -3,7 +3,7 @@
 Status: **design, accepted in scope by Paul 2026-12-17** (card WC1 "Everything", decision
 `2026-12-17-sidekick-building-everything`; WC3 private first, decision
 `2026-12-17-blueprints-private-first`). WC2 (which brain builds) is open: decision
-`2026-12-17-which-brain-builds` (proposed). Tasks: waves 57 to 60, flag `?flags=sidekick-build`.
+`2026-12-17-which-brain-builds` (proposed). Tasks: waves 57 to 60, issues #7187 to #7205, flag `?flags=sidekick-build`.
 
 Builds on: `39-ai-sidekicks.md` (sidekick, registry, resolver, brains, §9 security),
 `40-security-and-agent-threat-model.md`, `10-digging-and-building.md`,
@@ -164,24 +164,24 @@ worlds there is no capture and no refine pass (39 §9.1).
 
 ## Tasks
 
-| Wave | Task | Size | Depends on |
-| --- | --- | --- | --- |
-| 57 | `contract-sidekick-build` | S | - |
-| 57 | `content-building-parts-expansion` | L | - |
-| 58 | `sim-blueprint-validate` | M | `contract-sidekick-build` |
-| 58 | `capabilities-build-tools` | S | `contract-sidekick-build` |
-| 58 | `sim-ref-selected` | S | `contract-sidekick-build` |
-| 58 | `web-sidekick-jobs` | M | `contract-sidekick-build` |
-| 58 | `dependency-quickjs-wasm` | S | - |
-| 59 | `sim-sidekick-build` | M | `sim-blueprint-validate` |
-| 59 | `web-sidekick-stream-apply` | S | `web-sidekick-jobs` |
-| 59 | `web-layout-sandbox` | M | `contract-sidekick-build`, `dependency-quickjs-wasm` |
-| 59 | `render-build-check-capture` | S | `contract-sidekick-build` |
-| 59 | `web-blueprint-library` | M | `contract-sidekick-build` |
-| 59 | `collector-blueprint-library` | M | `contract-sidekick-build` |
-| 59 | `collector-build-brain` | L | `contract-sidekick-build` (and WC2 = b) |
-| 60 | `web-sidekick-refine` | S | `render-build-check-capture`, `web-sidekick-stream-apply` |
-| 60 | `web-sidekick-cost-meter` | S | `collector-build-brain`, `web-sidekick-jobs` |
-| 60 | `security-sidekick-build-redteam` | M | `sim-sidekick-build`, `web-layout-sandbox`, `capabilities-build-tools` |
-| 60 | `perf-sidekick-build` | S | `sim-sidekick-build`, `web-layout-sandbox` |
-| 60 | `web-sidekick-build-integration` | M | the sim, capability, content and web tasks above (hosted brain and account sync join when ready) |
+| Wave | Task | Issue | Size | Depends on |
+| --- | --- | --- | --- | --- |
+| 57 | `contract-sidekick-build` | #7187 | S | - |
+| 57 | `content-building-parts-expansion` | #7188 | L | - |
+| 58 | `sim-blueprint-validate` | #7189 | M | `contract-sidekick-build` |
+| 58 | `capabilities-build-tools` | #7190 | S | `contract-sidekick-build` |
+| 58 | `sim-ref-selected` | #7191 | S | `contract-sidekick-build` |
+| 58 | `web-sidekick-jobs` | #7192 | M | `contract-sidekick-build` |
+| 58 | `dependency-quickjs-wasm` | #7193 | S | - |
+| 59 | `sim-sidekick-build` | #7194 | M | `sim-blueprint-validate` |
+| 59 | `web-sidekick-stream-apply` | #7195 | S | `web-sidekick-jobs` |
+| 59 | `web-layout-sandbox` | #7196 | M | `contract-sidekick-build`, `dependency-quickjs-wasm` |
+| 59 | `render-build-check-capture` | #7197 | S | `contract-sidekick-build` |
+| 59 | `web-blueprint-library` | #7198 | M | `contract-sidekick-build` |
+| 59 | `collector-blueprint-library` | #7199 | M | `contract-sidekick-build` |
+| 59 | `collector-build-brain` | #7200 | L | `contract-sidekick-build` (and WC2 = b) |
+| 60 | `web-sidekick-refine` | #7201 | S | `render-build-check-capture`, `web-sidekick-stream-apply` |
+| 60 | `web-sidekick-cost-meter` | #7202 | S | `collector-build-brain`, `web-sidekick-jobs` |
+| 60 | `security-sidekick-build-redteam` | #7203 | M | `sim-sidekick-build`, `web-layout-sandbox`, `capabilities-build-tools` |
+| 60 | `perf-sidekick-build` | #7204 | S | `sim-sidekick-build`, `web-layout-sandbox` |
+| 60 | `web-sidekick-build-integration` | #7205 | M | the sim, capability, content and web tasks above (hosted brain and account sync join when ready) |
