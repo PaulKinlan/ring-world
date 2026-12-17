@@ -20,6 +20,7 @@ import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
+import { createAirTerminal } from './air-terminal.ts';
 import { harborSites } from './harbor.ts';
 import {
   appendCraftModelInstance,
@@ -238,6 +239,8 @@ export function attachModels(
   let stopped = false;
   let activeSpec: RingSpec | undefined = app?.spec;
   let activeRingKey = safeRingKey(activeSpec);
+  let airTerminal = createAirTerminal(activeRingKey);
+  let timeS = 0;
   let manifest: ModelManifest | null = null;
   let lastViewPos: RingPos | null = null;
   let lastYawRad = 0;
@@ -427,6 +430,7 @@ export function attachModels(
         dispatchMissingToWorker(activeSpec, activeRingKey, probe.missing);
       }
     }
+    airTerminal?.updateNotice(cam.pos, activeSpec.circumferenceM);
     let count = packModelInstancesInto(
       packedScratch,
       sites,
@@ -437,7 +441,9 @@ export function attachModels(
         fadeStartM,
         maxDistM,
         maxInstances,
-        fixtures: harborSites(activeRingKey, safeOpts.renderWater === true),
+        fixtures:
+          airTerminal?.sample(activeSpec, timeS) ??
+          harborSites(activeRingKey, safeOpts.renderWater === true),
       },
     );
 
@@ -473,6 +479,7 @@ export function attachModels(
   const offView = app?.sim?.on('view', (m) => {
     if (stopped || !m || !isFinitePos(m.pos)) return;
     lastViewPos = m.pos;
+    timeS = m.timeS;
     if (Array.isArray(m.look) && Number.isFinite(m.look[0])) lastYawRad = m.look[0];
     refresh();
   });
@@ -494,6 +501,9 @@ export function attachModels(
       const prevRingKey = activeRingKey;
       activeSpec = next.spec;
       activeRingKey = safeRingKey(next.spec);
+      airTerminal?.clear();
+      airTerminal = createAirTerminal(activeRingKey);
+      timeS = next.timeS;
       if (isFinitePos(next.spawn)) {
         lastViewPos = next.spawn;
       }
@@ -517,6 +527,7 @@ export function attachModels(
     const initialSnap = app?.readCurrentView?.();
     if (initialSnap && isFinitePos(initialSnap.pos)) {
       lastViewPos = initialSnap.pos;
+      timeS = initialSnap.timeS;
       lastYawRad = safeYaw(initialSnap.look, 0);
     } else {
       const initialLive = app?.readLiveView?.();
@@ -573,6 +584,7 @@ export function attachModels(
     stop() {
       if (stopped) return;
       stopped = true;
+      airTerminal?.clear();
       safeCall(offView);
       safeCall(offCraft);
       safeCall(offCraftBridge);
