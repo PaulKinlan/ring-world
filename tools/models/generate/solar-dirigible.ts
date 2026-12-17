@@ -16,7 +16,9 @@
 //   mooring nose pointing +z, symmetric across x = 0, CCW outward triangles on closed
 //   2-manifold solids. No colour is stored; looks come from per-model material names and
 //   the province palette.
+
 import type { SourceMesh } from '@arcward/core';
+import { propellers } from './fleet-fittings.ts';
 
 /**
  * Per-model material names indexed by material id (`decision 2026-12-09-per-model-material-names`).
@@ -648,18 +650,12 @@ function addPropulsorsAndTailFins(acc: MeshAcc): void {
 
 /** Build the complete Arcward Solar Observation Dirigible model `{ mesh, materials }`. */
 export function buildSolarDirigibleModel(): SolarDirigibleModel {
-  const acc: MeshAcc = {
-    positions: [],
-    normals: [],
-    uvs: [],
-    materialIds: [],
-    indices: [],
-  };
+  const acc: MeshAcc = { positions: [], normals: [], uvs: [], materialIds: [], indices: [] };
 
   addLiftingEnvelope(acc);
   addObservationGondolaAndSkids(acc);
   addPropulsorsAndTailFins(acc);
-
+  propellers(acc);
   const mesh: SourceMesh = {
     positions: new Float32Array(acc.positions),
     normals: new Float32Array(acc.normals),
