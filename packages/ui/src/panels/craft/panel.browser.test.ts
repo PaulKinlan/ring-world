@@ -103,7 +103,7 @@ describe('craft panel (#331)', () => {
 
   it('cycles tiers via KeyG while honoring typing, modifier, dialog, and clean-view guards', () => {
     const calls: string[] = [];
-    const { ui } = mountFake({
+    const { ui, panel } = mountFake({
       initial: fakeState({ craft: defaultCraftTelemetry('none', false) }),
       setCraftTier: (tier) => calls.push(tier),
     });
