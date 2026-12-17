@@ -43,7 +43,6 @@ body:has(#arcward-ui):has(.aw-sw-entry[data-mode="shared"]) .aw-live-presence > 
     top: 212px;
     max-width: calc(100dvw - 24px);
   }
-  /* Reserve the right column when flight controls wrap or show key hints. */
   body:has(#arcward-ui .aw-top-right > .aw-p-mode:not([hidden])):has(.aw-sw-entry[data-mode="shared"])
     .aw-live-presence:not(:has(.aw-live-presence__drawer:not([hidden]))) {
     max-width: calc(50dvw - 20px);
