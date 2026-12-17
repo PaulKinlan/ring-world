@@ -37,6 +37,12 @@ import {
   ModelPass,
   modelOneillBandPairCount,
 } from './pass.ts';
+import {
+  CRAFT_ATTITUDE_PR_IDX,
+  CRAFT_ATTITUDE_SLOT_IDX,
+  CRAFT_ATTITUDE_YO_IDX,
+  pack2x16SnormAnglePair,
+} from './pass-shared.ts';
 
 const RING: RingSpec = skyPresetById('tuned').spec;
 
@@ -1096,5 +1102,43 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     await expect(initP).rejects.toThrow('aborted f16');
     expect(pass.usingF16).toBe(false);
     expect(moduleLabels).toEqual(['models.shadow', 'models.f16']);
+  });
+
+  it('packs 3D craft pitch/roll/yawOffset attitude into modelRoles tail and preserves it across material updates (#7184)', async () => {
+    const packed = pack2x16SnormAnglePair(0.42, -0.68);
+    const lo = ((packed & 0xffff) << 16) >> 16;
+    const hi = ((packed >>> 16) << 16) >> 16;
+    expect(Math.abs((lo / 32767) * Math.PI - 0.42)).toBeLessThan(2e-4);
+    expect(Math.abs((hi / 32767) * Math.PI - -0.68)).toBeLessThan(2e-4);
+
+    const gpu = makeMockGpu();
+    const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
+    await pass.init(gpu.device, RING);
+    pass.setInstances(packInstances(1), 1);
+    pass.setCraftAttitude(0, 0.35, 0.72, -Math.PI / 2);
+    // Updating material roles must preserve the active craft attitude tail words.
+    pass.setModelMaterials([{ materials: [] }]);
+
+    const writes: Uint32Array[] = [];
+    const origWrite = gpu.device.queue.writeBuffer.bind(gpu.device.queue);
+    (gpu.device.queue as { writeBuffer: typeof origWrite }).writeBuffer = (buf, off, data) => {
+      if ((buf as { label?: string }).label === 'models.roles' && data instanceof Uint32Array) {
+        writes.push(new Uint32Array(data));
+      }
+      origWrite(buf, off, data);
+    };
+
+    pass.encode(gpu.makeCtx({}));
+    expect(writes.length).toBeGreaterThanOrEqual(1);
+    const roles = writes.at(-1) as Uint32Array;
+    expect(roles[CRAFT_ATTITUDE_SLOT_IDX]).toBe(1);
+    expect(roles[CRAFT_ATTITUDE_PR_IDX]).toBe(pack2x16SnormAnglePair(0.35, 0.72));
+    expect(roles[CRAFT_ATTITUDE_YO_IDX]).toBe(pack2x16SnormAnglePair(-Math.PI / 2, 0));
+
+    // Clearing craft attitude resets slot index to 0.
+    pass.setCraftAttitude(-1, 0, 0, 0);
+    pass.encode(gpu.makeCtx({ frameSeq: 2 }));
+    expect(writes.at(-1)?.[CRAFT_ATTITUDE_SLOT_IDX]).toBe(0);
+    pass.destroy();
   });
 });

@@ -27,6 +27,46 @@ export const MODELS_PASS_ORDER = PASS_ORDER.trees + 10;
 /** Most model indices the pass draws (indices at or above it are skipped). */
 export const MAX_MODELS = 256;
 
+/** Tail `u32` slots in `modelRoles` carrying optional active craft 3D pitch/roll attitude (#7184). */
+export const CRAFT_ATTITUDE_SLOT_IDX = MAX_MODELS + 1;
+export const CRAFT_ATTITUDE_PR_IDX = MAX_MODELS + 2;
+export const CRAFT_ATTITUDE_YO_IDX = MAX_MODELS + 3;
+export const MODEL_ROLES_WORDS = MAX_MODELS + 4;
+
+/** Packs two radian angles in `[-pi, +pi]` into a WGSL `unpack2x16snorm`-compatible `u32`. */
+export function pack2x16SnormAnglePair(aRad: number, bRad: number): number {
+  const aNorm = Number.isFinite(aRad) ? Math.max(-1, Math.min(1, aRad / Math.PI)) : 0;
+  const bNorm = Number.isFinite(bRad) ? Math.max(-1, Math.min(1, bRad / Math.PI)) : 0;
+  const aI16 = Math.round(aNorm * 32767) & 0xffff;
+  const bI16 = Math.round(bNorm * 32767) & 0xffff;
+  return ((bI16 << 16) | aI16) >>> 0;
+}
+
+/** Writes active craft attitude tail words into `roles`; returns true iff any word changed. */
+export function writeCraftAttitudeRoles(
+  roles: Uint32Array,
+  modelIndex: number,
+  pitchRad: number,
+  rollRad: number,
+  yawOffsetRad: number,
+): boolean {
+  const nextSlot =
+    Number.isInteger(modelIndex) && modelIndex >= 0 && modelIndex < MAX_MODELS ? modelIndex + 1 : 0;
+  const nextPr = nextSlot > 0 ? pack2x16SnormAnglePair(pitchRad, rollRad) : 0;
+  const nextYo = nextSlot > 0 ? pack2x16SnormAnglePair(yawOffsetRad, 0) : 0;
+  if (
+    roles[CRAFT_ATTITUDE_SLOT_IDX] === nextSlot &&
+    roles[CRAFT_ATTITUDE_PR_IDX] === nextPr &&
+    roles[CRAFT_ATTITUDE_YO_IDX] === nextYo
+  ) {
+    return false;
+  }
+  roles[CRAFT_ATTITUDE_SLOT_IDX] = nextSlot;
+  roles[CRAFT_ATTITUDE_PR_IDX] = nextPr;
+  roles[CRAFT_ATTITUDE_YO_IDX] = nextYo;
+  return true;
+}
+
 /** Largest tint seed fraction kept when a model index rides in the seed's integer part. */
 export const ROLE_SEED_MAX = 1 - 2 ** -14;
 

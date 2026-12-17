@@ -123,6 +123,14 @@ export const CRAFT_MODEL_PLACEMENT: Readonly<Partial<Record<CraftTier, CraftMode
   ship: { forwardM: 11.0, upM: -2.8, yawOffsetRad: -Math.PI / 2 },
 };
 
+/** Resolves the manifest model index for a mounted craft tier (`-1` when absent). */
+export function resolveCraftModelIndex(tier: CraftTier, manifest: ModelManifest | null): number {
+  if (!manifest || typeof tier !== 'string' || !Object.hasOwn(CRAFT_MODEL_IDS, tier)) return -1;
+  const wantedId = CRAFT_MODEL_IDS[tier];
+  if (!wantedId) return -1;
+  return indexModelManifest(manifest).byId.get(wantedId) ?? -1;
+}
+
 export interface ModelManifestIndex {
   readonly manifest: ModelManifest;
   readonly byKind: Readonly<Record<ModelKind, readonly number[]>>;
