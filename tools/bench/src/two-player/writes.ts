@@ -23,6 +23,7 @@ export async function runWriteRoundTrip(opts: {
   readonly pageA: Page;
   readonly pageB: Page;
   readonly ringKey: string;
+  readonly specHeader: string;
   readonly rs: number;
   readonly ru: number;
   readonly pollTimeoutMs: number;
@@ -171,10 +172,10 @@ export async function runWriteRoundTrip(opts: {
   }
 
   const digPost = await opts.pageA.evaluate(
-    async ({ rk, entityId, clientOpId, p }) => {
+    async ({ rk, entityId, clientOpId, p, specHeader }) => {
       const res = await fetch(`/_/w/${rk}/edits`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-arcward-ring-spec': specHeader },
         body: JSON.stringify({
           kind: 'dig',
           action: 'carve',
@@ -188,7 +189,13 @@ export async function runWriteRoundTrip(opts: {
       });
       return { status: res.status, text: await res.text() };
     },
-    { rk: encodedRk, entityId: digEntityId, clientOpId: digClientOpId, p: pos },
+    {
+      rk: encodedRk,
+      entityId: digEntityId,
+      clientOpId: digClientOpId,
+      p: pos,
+      specHeader: opts.specHeader,
+    },
   );
 
   if (digPost.status !== 200 && digPost.status !== 201) {

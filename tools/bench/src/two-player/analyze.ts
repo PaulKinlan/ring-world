@@ -5,6 +5,7 @@ import type {
   ExplorerLocalLeak,
   HealthProbeInfo,
   PlayerUiSnapshot,
+  Probes,
   SharedRouteSample,
   TwoPlayerId,
   TwoPlayerReport,
@@ -118,6 +119,39 @@ function findPrimaryShard(sockets: readonly CapturedWsConnection[], player: TwoP
   return { shardKey, ringKey, sent, received, validPacketSizes };
 }
 
+/** Checkpoint the latest primary sockets only; old or border frames cannot prove recovery. */
+export function freshExchange(before: readonly CapturedWsConnection[]) {
+  const counts = new Map(
+    before.map((s) => [
+      s.socketId,
+      { sent: s.sentBinaryLengths.length, received: s.receivedBinaryLengths.length },
+    ]),
+  );
+  return (after: readonly CapturedWsConnection[]) => {
+    const latest = (player: TwoPlayerId) =>
+      after.findLast((s) => {
+        if (s.player !== player) return false;
+        const shard = extractSharedRouteInfo(s.url, player, 'ws', 'WS')?.shard;
+        return shard && !shard.readOnly;
+      });
+    const delta = (s: CapturedWsConnection) => ({
+      ...s,
+      sentBinaryLengths: s.sentBinaryLengths.slice(counts.get(s.socketId)?.sent ?? 0),
+      receivedBinaryLengths: s.receivedBinaryLengths.slice(counts.get(s.socketId)?.received ?? 0),
+    });
+    const a = latest('a'),
+      b = latest('b');
+    if (!a || !b) return false;
+    const sa = findPrimaryShard([delta(a)], 'a'),
+      sb = findPrimaryShard([delta(b)], 'b');
+    return (
+      sa.shardKey === sb.shardKey &&
+      sa.ringKey === sb.ringKey &&
+      [sa, sb].every((s) => s.validPacketSizes && s.sent > 0 && s.received > 0)
+    );
+  };
+}
+
 function collectSummaryCounts(
   sockets: readonly CapturedWsConnection[],
   player: TwoPlayerId,
@@ -191,6 +225,7 @@ export function analyzeTwoPlayerTraffic(input: {
     readonly a: PlayerUiSnapshot;
     readonly b: PlayerUiSnapshot;
   };
+  readonly probes: Probes;
   readonly writeResult: WritePhaseResult;
   readonly elapsedMs: number;
   readonly fatalError?: string;
@@ -284,7 +319,10 @@ export function analyzeTwoPlayerTraffic(input: {
     sameRingKeyPassed &&
     noExplorerLocalPassed &&
     readOnlySafetyPassed &&
-    writesPassed;
+    writesPassed &&
+    input.probes.reconnect.status === 'passed' &&
+    input.probes.repairsSnapshot.status === 'passed' &&
+    input.probes.spectatorDenied.status === (input.policy.mode === 'write' ? 'passed' : 'skipped');
 
   return {
     v: 1,
@@ -325,6 +363,7 @@ export function analyzeTwoPlayerTraffic(input: {
       },
     },
     checks: {
+      ...input.probes,
       sameShard: {
         passed: sameShardPassed,
         shardA: shardA.shardKey,

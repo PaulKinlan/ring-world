@@ -72,6 +72,17 @@ export interface ExplorerLocalLeak {
   readonly detail: string;
 }
 
+export interface ProbeResult {
+  readonly status: 'passed' | 'failed' | 'skipped';
+  readonly elapsedMs: number;
+  readonly reason?: string;
+}
+export interface Probes {
+  reconnect: ProbeResult;
+  repairsSnapshot: ProbeResult;
+  spectatorDenied: ProbeResult;
+}
+
 export interface WritePhaseResult {
   readonly status: 'passed' | 'failed' | 'skipped';
   readonly reason: string;
@@ -129,7 +140,7 @@ export interface TwoPlayerReport {
     readonly a: PlayerCaptureSummary;
     readonly b: PlayerCaptureSummary;
   };
-  readonly checks: {
+  readonly checks: Probes & {
     readonly sameShard: {
       readonly passed: boolean;
       readonly shardA: string | null;
