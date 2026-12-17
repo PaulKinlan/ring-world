@@ -16,6 +16,7 @@ import { cdp, page } from 'vitest/browser';
 import type { WorkerFactory, WorkerKind } from '../app.ts';
 import { attachFirstLight } from '../first-light/boot.ts';
 import audioSoundscapeFlag from '../flags/audio-soundscape.ts';
+import contextualHudFlag from '../flags/contextual-hud.ts';
 import controlsGuideFlag from '../flags/controls-guide.ts';
 import craftFlag from '../flags/craft.ts';
 import echoStonesFlag from '../flags/echo-stones.ts';
@@ -99,6 +100,7 @@ const BARE_HUD_FLAGS = [
   uiFlag,
   audioSoundscapeFlag,
   controlsGuideFlag,
+  contextualHudFlag,
   craftFlag,
   ringMinimapFlag,
   ringAtlasFlag,
@@ -453,12 +455,24 @@ describe('minimal default HUD on bare / (#5224)', () => {
     }
   });
 
-  it('moves focus into idle Craft from Tools and returns it on collapse (#6894)', async () => {
+  it('offers the vehicle cycle directly on Explore and keeps Tools keyboard access', async () => {
     sk = await bootRoute('?telemetry=off');
     const tools = document.querySelector<HTMLButtonElement>('.aw-tooldock-open');
     const craft = document.querySelector<HTMLButtonElement>('.aw-p-craft .aw-collapse');
     assert(tools && craft);
-    expect(visibleRect(craft)).toBeNull();
+    await vi.waitFor(() => expect(document.documentElement.dataset.chudCraft).toBe('hide'));
+    expect(visibleRect(craft)).not.toBeNull();
+    expect(craft.textContent).toContain('Choose vehicle');
+    craft.click();
+    const choices = document.querySelectorAll<HTMLButtonElement>('.aw-p-craft [data-craft-tier]');
+    expect([...choices].map((button) => button.textContent)).toEqual([
+      'Foot',
+      'Suit',
+      'Flycycle',
+      'Ship',
+    ]);
+    for (const choice of choices) expect(visibleRect(choice)).not.toBeNull();
+    craft.click();
     tools.focus();
     tools.click();
     const action = await vi.waitFor(() => {
@@ -472,8 +486,9 @@ describe('minimal default HUD on bare / (#5224)', () => {
     await vi.waitFor(() => expect(document.activeElement).toBe(craft));
     expect(visibleRect(craft)).not.toBeNull();
     craft.click();
-    expect(visibleRect(craft)).toBeNull();
-    expect(document.activeElement).toBe(tools);
+    expect(visibleRect(craft)).not.toBeNull();
+    expect(craft.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(craft);
   });
 
   it('opens tucked History from Tools search and returns keyboard focus (#6894)', async () => {
