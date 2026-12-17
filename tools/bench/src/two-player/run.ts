@@ -35,6 +35,7 @@ import {
   ensurePublicVisibilityState,
   parseVisibilityButtonState,
   type VisibilityButtonSnapshot,
+  waitForReloadStealth,
 } from './visibility.ts';
 import { runWriteRoundTrip } from './writes.ts';
 
@@ -276,7 +277,9 @@ async function reconnect(
   const start = sockets.length;
   const previousTexts = new Map(sockets.map((s) => [s.socketId, s.receivedTexts.length]));
   await pageB.reload({ waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
-  if (!(await visible('stealth'))) throw new Error('B lost stealth preference on reload');
+  await waitForReloadStealth(() => readVisibilityState(pageB), {
+    deadlineMs: Date.now() + opts.timeoutMs,
+  });
   await toggle.click({ timeout: opts.timeoutMs });
   if (!(await visible('public'))) throw new Error('B could not go public again');
   const joined = await pollUntil(Date.now() + opts.timeoutMs, 150, () => {

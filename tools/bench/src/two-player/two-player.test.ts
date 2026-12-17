@@ -24,6 +24,7 @@ import {
   parseVisibilityActionText,
   parseVisibilityButtonState,
   type VisibilityButtonSnapshot,
+  waitForReloadStealth,
 } from './visibility.ts';
 
 import { runWriteRoundTrip } from './writes.ts';
@@ -496,6 +497,36 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
     ).toBeNull();
     expect(parseSummaryHumanCount('{"type":"summary","humanCount":2}')).toBe(2);
     expect(parseSummaryHumanCount('not-json')).toBeNull();
+  });
+
+  it('distinguishes reload UI timeouts from an enabled public toggle (#7130)', async () => {
+    const check = (snapshot: VisibilityButtonSnapshot | null) =>
+      waitForReloadStealth(async () => snapshot, { deadlineMs: 0 });
+    await expect(check(null)).rejects.toThrow('UI timeout on reload: toggle missing');
+    await expect(check(parseVisibilityButtonState('Hide me', true))).rejects.toThrow(
+      'UI timeout on reload: toggle disabled',
+    );
+    await expect(check(parseVisibilityButtonState('Connecting', false))).rejects.toThrow(
+      'UI timeout on reload: unknown toggle label',
+    );
+    await expect(check(parseVisibilityButtonState('Hide me', false))).rejects.toThrow(
+      'B lost stealth preference on reload',
+    );
+  });
+
+  it('allows a late stealth label to settle before the reload verdict', async () => {
+    let now = 0;
+    await waitForReloadStealth(
+      async () => parseVisibilityButtonState(now ? 'Go Public' : 'Hide me', false),
+      {
+        deadlineMs: 100,
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms;
+        },
+      },
+    );
+    expect(now).toBe(100);
   });
 
   it('interprets visibility toggle action labels without clicking Hide me or unknown states (#6198)', async () => {
