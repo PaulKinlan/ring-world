@@ -3,7 +3,7 @@ import { onPlatformMotion, type PlatformService, platformTravel } from '../trans
 import { type ModelFixture, safeModelSiteDeltaS } from './packer.ts';
 
 /** One reversible pair on the inward side of the departures board. Model
- * positions are local offsets like the air terminal (packer wraps delta S). */
+ * positions use local offsets (packer wraps delta S). */
 export function createPassengerTrain(app?: object) {
   let anchor: RingPos | undefined;
   let pair: ModelFixture[] = [];

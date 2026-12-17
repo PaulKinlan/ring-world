@@ -1,6 +1,12 @@
 import { deltaPosS } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { findTransitRoute, ringContext, stationById } from '@arcward/worldgen';
+import {
+  ensureGeneratorForSpec,
+  findTransitRoute,
+  heightAt,
+  ringContext,
+  stationById,
+} from '@arcward/worldgen';
 import { expect, it, vi } from 'vitest';
 import {
   createWebTransitTimetableSample,
@@ -14,6 +20,7 @@ const spec = ringSpecFromName(
   { ringClass: 'orbital', generator: 'ring-v1' },
   { classAtmosphere: true },
 ).spec;
+await ensureGeneratorForSpec(spec);
 const ctx = ringContext(spec);
 const start = stationById(ctx, 'st:290:0');
 if (!start) throw new Error('Missing FOM');
@@ -22,6 +29,8 @@ const timetable = createWebTransitTimetableSample();
 const stop = { station: start, timetable, reducedMotion: false, ride: null };
 
 it('docks one coupled pair at the existing platform, clears on distance and returns without accumulating cars', () => {
+  expect(start.kind).toBe('surface-hub');
+  expect(heightAt(ctx, hub.ts0, hub.s, hub.u)).toBeCloseTo(hub.h);
   expect(findTransitRoute(ctx, start.id, 'st:292:0')?.distanceM).toBeGreaterThan(0);
   const train = createPassengerTrain();
   const sample = (t: number, reducedMotion = false) => {
