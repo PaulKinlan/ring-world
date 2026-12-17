@@ -50,13 +50,13 @@ export function terrainOceanAltFloorLift(camAboveWaterM: number): number {
   return smoothstep01(TERRAIN_OCEAN_ALT_LIFT_START_M, TERRAIN_OCEAN_ALT_LIFT_END_M, alt);
 }
 
-export interface OceanProbeProvider extends RenderPass {
+interface OceanProbeProvider extends RenderPass {
   readonly probeView?: GPUTextureView | null;
   readonly probeSampler?: GPUSampler | null;
   readonly probeRebuildCount?: number;
 }
 
-export interface LiveOceanProbeBinding {
+interface LiveOceanProbeBinding {
   readonly view: GPUTextureView;
   readonly sampler: GPUSampler | null;
 }
@@ -81,7 +81,7 @@ export function findLiveOceanProbe(
   return null;
 }
 
-export interface FallbackOceanProbeResources {
+interface FallbackOceanProbeResources {
   readonly texture: GPUTexture;
   readonly view: GPUTextureView;
   readonly sampler: GPUSampler;

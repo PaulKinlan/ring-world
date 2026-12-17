@@ -1373,8 +1373,9 @@ describe('TerrainPass (WebGPU)', () => {
     };
     const cornerHeight = (s: number, u: number): number => {
       const d = Math.hypot(s - cam.s, u - cam.u);
+      const rampStartM = suppressBeforeM * 1.09;
       const sw =
-        d <= suppressBeforeM ? 1 : d >= fadeEndM ? 0 : 1 - smoothstep(suppressBeforeM, fadeEndM, d);
+        d <= rampStartM ? 1 : d >= fadeEndM ? 0 : 1 - smoothstep(rampStartM, fadeEndM, d);
       return seabedDepthM * sw;
     };
     const expectedCoarseHeight = (s: number, u: number): number => {

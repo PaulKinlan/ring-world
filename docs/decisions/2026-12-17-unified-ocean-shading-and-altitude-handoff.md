@@ -1,9 +1,9 @@
 # Unified ocean shading and altitude-adaptive water handoff (Option A), with Option B fallback note
 
-- **Date:** 2026-12-17
-- **Status:** accepted
-- **Decided by:** Paul
-- **Issue:** #7162
+- Date: 2026-12-17
+- Status: accepted
+- Decided by: Paul
+- Issue: #7162
 
 ## Context
 
