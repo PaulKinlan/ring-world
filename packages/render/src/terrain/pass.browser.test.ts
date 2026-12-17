@@ -1363,7 +1363,7 @@ describe('TerrainPass (WebGPU)', () => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing(2 * Math.PI * 1e10);
     const seabedDepthM = -800;
-    const suppressBeforeM = 960;
+    const suppressBeforeM = 910;
     const fadeEndM = suppressBeforeM * 1.15;
     const cam = { ts0: 0, s: 0, u: 136, h: 300 };
 
@@ -1374,8 +1374,7 @@ describe('TerrainPass (WebGPU)', () => {
     const cornerHeight = (s: number, u: number): number => {
       const d = Math.hypot(s - cam.s, u - cam.u);
       const rampStartM = suppressBeforeM * 1.09;
-      const sw =
-        d <= rampStartM ? 1 : d >= fadeEndM ? 0 : 1 - smoothstep(rampStartM, fadeEndM, d);
+      const sw = d <= rampStartM ? 1 : d >= fadeEndM ? 0 : 1 - smoothstep(rampStartM, fadeEndM, d);
       return seabedDepthM * sw;
     };
     const expectedCoarseHeight = (s: number, u: number): number => {
