@@ -2,16 +2,16 @@ import { deltaPosS } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { findTransitRoute, ringContext, stationById } from '@arcward/worldgen';
 import { expect, it, vi } from 'vitest';
-import { publishPlatform } from '../transit/platform.ts';
 import {
   createWebTransitTimetableSample,
+  publishPlatform,
   sampleWebTransitTimetableInto,
 } from '../transit/relay-bridge.ts';
 import { createPassengerTrain } from './passenger-train.ts';
 
 const spec = ringSpecFromName(
   'umber-reach',
-  { ringClass: 'orbital', generator: 'alpine-fjord-v1' },
+  { ringClass: 'orbital', generator: 'ring-v1' },
   { classAtmosphere: true },
 ).spec;
 const ctx = ringContext(spec);

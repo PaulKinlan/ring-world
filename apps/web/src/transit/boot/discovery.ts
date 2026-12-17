@@ -30,10 +30,10 @@ import {
   UNDERCROFT_DISCOVER_RADIUS_M,
   worstSegmentState,
 } from '../contract.ts';
-import { publishPlatform } from '../platform.ts';
 import {
   applyRelaySpeedToRideS,
   defaultRelayStageForSpec,
+  publishPlatform,
   resolveStationLineClass,
   sampleWebTransitCorridorContextInto,
   sampleWebTransitTimetableInto,

@@ -230,7 +230,10 @@ describe('maglev-transit-car procedural M4 craft generator', () => {
     for (const side of [-1, 1]) {
       const heights: number[] = [];
       for (let i = 0; i < mesh.positions.length; i += 3) {
-        if ((mesh.positions[i] ?? 0) * side >= 2 && Math.abs((mesh.positions[i + 2] ?? 0) + 2.44) < 1) {
+        if (
+          (mesh.positions[i] ?? 0) * side >= 2 &&
+          Math.abs((mesh.positions[i + 2] ?? 0) + 2.44) < 1
+        ) {
           heights.push(mesh.positions[i + 1] ?? 0);
         }
       }

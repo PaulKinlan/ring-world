@@ -1,5 +1,5 @@
 import type { RingPos, RingSpec } from '@arcward/core';
-import { onPlatformMotion, type PlatformService, platformTravel } from '../transit/platform.ts';
+import { onPlatformMotion, type PlatformService, platformTravel } from '../transit/relay-bridge.ts';
 import { type ModelFixture, safeModelSiteDeltaS } from './packer.ts';
 
 /** One reversible pair on the inward side of the departures board. Model

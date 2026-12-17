@@ -27,7 +27,7 @@ import {
   WCAG_MAX_SHADOW_FLICKER_HZ,
   worstSegmentState,
 } from './contract.ts';
-import { currentPlatform } from './platform.ts';
+import { currentPlatform } from './relay-bridge.ts';
 import {
   attachTransitRideRenderBridge,
   createTransitRideSender,
@@ -290,7 +290,7 @@ describe('transit/boot end-to-end controller (#1355)', () => {
   it('tracks the visited platform, boards a rim express and returns to the tube hub on foot', () => {
     const spec = ringSpecFromName(
       'umber-reach',
-      { ringClass: 'orbital', generator: 'alpine-fjord-v1' },
+      { ringClass: 'orbital', generator: 'ring-v1' },
       { classAtmosphere: true },
     ).spec;
     const ctx = ringContext(spec);
