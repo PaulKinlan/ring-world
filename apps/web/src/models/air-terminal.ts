@@ -52,18 +52,27 @@ export function createAirTerminal(key: string) {
   const clock = createWebTransitTimetableSample();
   const motion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   let notice: HTMLElement | undefined;
+  let nearby = false;
   function clear() {
     notice?.remove();
     notice = undefined;
   }
   return {
     clear,
-    updateNotice(camera: RingPos, circumferenceM: number) {
+    get movingNearby() {
+      return (
+        nearby &&
+        !motion?.matches &&
+        (clock.boardingPhase === 'approaching' || clock.boardingPhase === 'departing')
+      );
+    },
+    updateProximity(camera: RingPos, circumferenceM: number) {
       const distance = Math.hypot(
         safeModelSiteDeltaS(camera, pos, circumferenceM),
         camera.u - pos.u,
         camera.h - pos.h,
       );
+      nearby = distance < 120;
       if (distance > 32) {
         clear();
         return;

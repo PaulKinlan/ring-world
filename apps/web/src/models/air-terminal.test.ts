@@ -8,10 +8,11 @@ import {
 } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { findTransitRoute, heightAt, ringContext, stationById } from '@arcward/worldgen';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { formatStationName } from '../transit/station-name.ts';
 import { placeFromAddress } from '../world.ts';
 import { createAirTerminal } from './air-terminal.ts';
+import { attachModels } from './boot.ts';
 import { packModelInstancesInto } from './packer.ts';
 
 const manifest = JSON.parse(
@@ -38,7 +39,9 @@ for (const [generator, terminal, vehicle] of [
       'st:291:0',
       end.id,
     ]);
-    console.log(formatStationName(spec, start), formatStationName(spec, end));
+    expect(start.lineIds).toEqual([1]);
+    expect(formatStationName(spec, start)).toContain('FOM');
+    expect(formatStationName(spec, end)).toContain('FQW');
     const address = parseAddress(
       `/r/umber-reach/bonnan-bis/-434.541,-483.809?class=orbital&generator=${generator}`,
     );
@@ -96,5 +99,60 @@ for (const [generator, terminal, vehicle] of [
     expect(pack(17, false, hub.s + 4000)).toBe(0);
     expect(pack(62)).toBe(2);
     expect(out).toEqual(parked);
+  });
+
+  it(`${generator}: samples the live clock between view messages and cancels on departure from the ring`, async () => {
+    let frame: FrameRequestCallback | undefined;
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      frame = cb;
+      return 1;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => {
+      frame = undefined;
+    });
+    let switchRing: ((next: unknown) => void) | undefined;
+    const view = { pos: hub, look: [0, 0], timeS: 8 };
+    const sendInstances = vi.fn();
+    const clear = vi.fn();
+    const ctrl = attachModels(
+      {
+        spec,
+        readCurrentView: () => view,
+        onRingChange(cb: (next: unknown) => void) {
+          switchRing = cb;
+        },
+      } as unknown as Parameters<typeof attachModels>[0],
+      {
+        queryModelSites: (_ctx, key) => ({ key, sites: [] }),
+        fetchManifest: async () => manifest,
+        renderSender: { sendInstances, clear, close: vi.fn(), setManifest: vi.fn() },
+      },
+    );
+    try {
+      await ctrl.ready;
+      expect(ctrl.getStats().instanceCount).toBe(2);
+      const buf = sendInstances.mock.calls.at(-1)?.[1];
+      const x = buf[MODEL_INSTANCE_STRIDE + F.x];
+      expect(frame).toBeDefined();
+      const initialCalls = sendInstances.mock.calls.length;
+      frame?.(1);
+      expect(sendInstances).toHaveBeenCalledTimes(initialCalls);
+      view.timeS = 9;
+      frame?.(2);
+      expect(buf[MODEL_INSTANCE_STRIDE + F.x]).toBeLessThan(x);
+      view.pos = { ...hub, u: hub.u + 4000 };
+      expect(ctrl.refresh()).toBe(0);
+      expect(frame).toBeUndefined();
+      view.pos = hub;
+      expect(ctrl.refresh()).toBe(2);
+      expect(frame).toBeDefined();
+      switchRing?.({ spec: { ...spec, seed: spec.seed + 1n }, spawn: hub, timeS: 10 });
+      expect(frame).toBeUndefined();
+      expect(clear).toHaveBeenCalledWith(ringKey(spec));
+      expect(ctrl.getStats().instanceCount).toBe(0);
+    } finally {
+      ctrl.stop();
+      vi.unstubAllGlobals();
+    }
   });
 }

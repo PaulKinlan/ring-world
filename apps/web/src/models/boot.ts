@@ -410,7 +410,13 @@ export function attachModels(
     return null;
   };
 
-  const refresh = (): number => {
+  let airFrame: number | undefined;
+  const cancelAirFrame = () => {
+    if (airFrame !== undefined) cancelAnimationFrame(airFrame);
+    airFrame = undefined;
+  };
+  const refresh = (reuseSites?: readonly ModelSite[]): number => {
+    cancelAirFrame();
     if (stopped || !activeSpec || !manifest || manifest.models.length === 0) {
       lastInstanceCount = 0;
       return 0;
@@ -421,7 +427,9 @@ export function attachModels(
       return 0;
     }
     let sites: readonly ModelSite[];
-    if (fallbackReady) {
+    if (reuseSites) {
+      sites = reuseSites;
+    } else if (fallbackReady) {
       sites = cache.collectNear(activeSpec, cam.pos);
     } else {
       const probe = cache.collectCachedAndMissing(activeSpec, cam.pos);
@@ -430,7 +438,7 @@ export function attachModels(
         dispatchMissingToWorker(activeSpec, activeRingKey, probe.missing);
       }
     }
-    airTerminal?.updateNotice(cam.pos, activeSpec.circumferenceM);
+    if (!reuseSites) airTerminal?.updateProximity(cam.pos, activeSpec.circumferenceM);
     let count = packModelInstancesInto(
       packedScratch,
       sites,
@@ -456,6 +464,23 @@ export function attachModels(
       count = appendCraftModelInstance(packedScratch, count, craftPose, manifest);
     }
 
+    // Sim view messages arrive at 2 Hz. Only while moving near a terminal,
+    // sample the shared clock between messages, without another tile sweep.
+    if (airTerminal?.movingNearby && typeof requestAnimationFrame === 'function') {
+      const animate = () => {
+        airFrame = undefined;
+        const snap = app.readCurrentView?.();
+        if (!snap || !airTerminal?.movingNearby) return;
+        if (snap.timeS === timeS) {
+          // Displays can refresh faster than the simulation ticks.
+          airFrame = requestAnimationFrame(animate);
+          return;
+        }
+        timeS = snap.timeS;
+        refresh(sites);
+      };
+      airFrame = requestAnimationFrame(animate);
+    }
     lastInstanceCount = count;
     if (count === 0 && lastSentCount === 0 && lastSentRingKey === activeRingKey) {
       return 0;
@@ -580,10 +605,11 @@ export function attachModels(
         instanceCount: lastInstanceCount,
       };
     },
-    refresh,
+    refresh: () => refresh(),
     stop() {
       if (stopped) return;
       stopped = true;
+      cancelAirFrame();
       airTerminal?.clear();
       safeCall(offView);
       safeCall(offCraft);
