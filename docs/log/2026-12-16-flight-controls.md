@@ -24,3 +24,12 @@ check that a custom Page Up speed binding raises a conflict. On a shared
 The regression forces the mode panel to 160 px high. The collapsed presence
 controls now wrap in the left column, leaving an open drawer unconstrained.
 The Chromium overlap and centre hit tests failed before and passed after.
+
+## Startup budget
+
+The optional Alt/Option listener and strip styles load asynchronously when the
+mode panel mounts. Flight keys work immediately. A hold before the optional
+module loads needs a release and another press. Panel teardown guards against
+late attachment. The production onboarding chunk measured 47,963 bytes with
+the repo gzip metric (limit 48,000). UI typecheck and all ten mode Chromium
+tests passed. The web Node gate also requires the generator fix in #7153.

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
 import { FLY_MODE_TOAST } from './panel.ts';
@@ -300,6 +300,7 @@ describe('mode', () => {
 
   it('observes an Option hold without taking focus or consuming a chord', async () => {
     const { ui, panel } = mountFake();
+    await vi.dynamicImportSettled();
     const hint = () => panel('mode').querySelector('[data-role="shortcut-hints"]');
     const alt = () =>
       window.dispatchEvent(

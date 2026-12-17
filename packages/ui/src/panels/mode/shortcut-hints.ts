@@ -1,6 +1,27 @@
 import { h } from '../../dom.ts';
 import type { UiApi, UiState } from '../../types.ts';
 
+const HINT_CSS = `.aw-p-mode .aw-key-peek {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  max-width: min(26em, calc(100dvw - 48px));
+  padding-block: .4em;
+  font-size: .88em;
+  pointer-events: none;
+}
+.aw-key-peek span { white-space: nowrap }
+.aw-key-peek kbd {
+  display:inline-block;
+  padding: 1px 5px;
+  border: 1px solid var(--aw-control-line);
+  border-radius: 4px;
+  background: var(--aw-control-bg);
+  font: inherit;
+  font-weight: 650;
+}
+`;
+
 /** Observe Alt without consuming it. Input capture still owns pointer release and relock. */
 export function attachShortcutHints(
   host: HTMLElement,
@@ -36,6 +57,7 @@ export function attachShortcutHints(
     strip = h(
       'div',
       { class: 'aw-key-peek', 'data-role': 'shortcut-hints' },
+      h('style', {}, HINT_CSS),
       ...rows.map(([key, label]) => h('span', {}, h('kbd', {}, key), ` ${label}`)),
     );
     host.prepend(strip);

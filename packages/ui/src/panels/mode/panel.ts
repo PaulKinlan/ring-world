@@ -12,7 +12,6 @@ import {
   formatModeSpeed,
   stepFlySpeedLog10,
 } from './format.ts';
-import { attachShortcutHints } from './shortcut-hints.ts';
 
 const MODES = ['walk', 'fly'] as const;
 const LABELS = { walk: 'Walk', fly: 'Fly' } as const;
@@ -464,12 +463,23 @@ const panel: Panel = {
       if (destroyed || isCleanViewActive() || hasOpenModal()) return;
       clearSelectedSpeed();
     };
-    const detachHints = attachShortcutHints(
-      el,
-      state,
-      api,
-      () => destroyed || isTyping(doc.activeElement) || isCleanViewActive() || hasOpenModal(),
-    );
+    let detachHints: (() => void) | undefined;
+    if (win) {
+      void import('./shortcut-hints.ts')
+        .then(({ attachShortcutHints }) => {
+          if (!destroyed)
+            detachHints = attachShortcutHints(
+              el,
+              state,
+              api,
+              () =>
+                destroyed || isTyping(doc.activeElement) || isCleanViewActive() || hasOpenModal(),
+            );
+        })
+        .catch(() => {
+          /* Keyboard controls work offline without the optional hint strip. */
+        });
+    }
     const onKeyDown = (e: KeyboardEvent): void => {
       if (
         destroyed ||
@@ -537,7 +547,7 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
-        detachHints();
+        detachHints?.();
         modeGroup.destroy();
         speedGroup?.destroy();
         if (hasSpeedControls && win) {

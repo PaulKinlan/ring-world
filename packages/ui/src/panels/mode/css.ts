@@ -33,25 +33,6 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mode,
 :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
   max-height: calc(100dvh - 328px);
 }
-.aw-p-mode .aw-key-peek {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  max-width: min(26em, calc(100dvw - 48px));
-  padding-block: .4em;
-  font-size: .88em;
-  pointer-events: none;
-}
-.aw-key-peek span { white-space: nowrap }
-.aw-key-peek kbd {
-  display:inline-block;
-  padding: 1px 5px;
-  border: 1px solid var(--aw-control-line);
-  border-radius: 4px;
-  background: var(--aw-control-bg);
-  font: inherit;
-  font-weight: 650;
-}
 .aw-p-mode .aw-fly-hint {
   margin: 0.22em 0 0;
   font-size: 0.76em;
