@@ -135,7 +135,6 @@ describe('cold-boot boot-shell LoAF prevention (#6695)', () => {
   it.each(['/w/test', '/r/test'])(
     'prioritizes presence only after shared first paint on %s',
     async (pathname) => {
-      vi.stubGlobal('location', { pathname });
       const events: string[] = [];
       const stops: string[] = [];
       const fake = makeFakeApp();
