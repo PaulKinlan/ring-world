@@ -1469,6 +1469,72 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
     }
   });
 
+  it('waits for fallback GPU completion between frames without restarting after stop (#7156)', async () => {
+    const frames: FrameRequestCallback[] = [];
+    const scope = Object.assign(makeFakeScope(), {
+      requestAnimationFrame(cb: FrameRequestCallback) {
+        return frames.push(cb);
+      },
+      cancelAnimationFrame() {},
+    });
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const done = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const device = {
+      adapterInfo: { isFallbackAdapter: true },
+      queue: { onSubmittedWorkDone: done },
+    };
+    const start = vi.spyOn(Renderer.prototype, 'start').mockResolvedValueOnce({
+      adapter: { info: device.adapterInfo },
+      info: {},
+      features: [],
+      device,
+    } as never);
+    const current = vi.spyOn(Renderer.prototype, 'device', 'get').mockReturnValue(device as never);
+    const draw = vi.spyOn(Renderer.prototype, 'frame').mockImplementation(() => {});
+    const channel = new MessageChannel();
+    const snapshots = new MessageChannel();
+    const handle = startRenderWorker(scope as unknown as WorkerScope);
+    try {
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'init',
+          canvas: {},
+          quality: 'low',
+          flags: [],
+          dpr: 1,
+          snapshots: null,
+          worldgen: [],
+          obs: channel.port2,
+          snapshotPort: snapshots.port2,
+        },
+      });
+      await vi.waitFor(() => expect(frames).toHaveLength(1));
+      frames.shift()?.(16);
+      expect(draw).toHaveBeenCalledOnce();
+      expect(frames).toHaveLength(0);
+      first.resolve();
+      await first.promise;
+      expect(frames).toHaveLength(1);
+      frames.shift()?.(32);
+      expect(done).toHaveBeenCalledTimes(2);
+      handle.stop();
+      second.resolve();
+      await second.promise;
+      expect(frames).toHaveLength(0);
+    } finally {
+      handle.stop();
+      start.mockRestore();
+      current.mockRestore();
+      draw.mockRestore();
+      snapshots.port1.close();
+      snapshots.port2.close();
+      channel.port1.close();
+      channel.port2.close();
+    }
+  });
+
   it('invokes own onView only when view.tick > 0 advances and invokes onStop once (#6558)', async () => {
     const scope = makeFakeScope() as ReturnType<typeof makeFakeScope> & {
       requestAnimationFrame: (cb: (t: number) => void) => number;
