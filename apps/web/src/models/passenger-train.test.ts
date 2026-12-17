@@ -1,7 +1,8 @@
 import { deltaPosS } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { findTransitRoute, ringContext, stationById } from '@arcward/worldgen';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { publishPlatform } from '../transit/platform.ts';
 import {
   createWebTransitTimetableSample,
   sampleWebTransitTimetableInto,
@@ -48,6 +49,24 @@ it('docks one coupled pair at the existing platform, clears on distance and retu
   expect(sample(62, true)).toHaveLength(3);
   expect(train(spec, { ...hub, h: hub.h + 200 }, [], stop)).toHaveLength(0);
   expect(train(spec, hub, [], undefined)).toHaveLength(0);
+});
+
+it('repacks immediately on boarding, not while paused or after leaving the platform', () => {
+  const app = {};
+  const train = createPassengerTrain(app);
+  const repack = vi.fn();
+  sampleWebTransitTimetableInto(spec, start, 'online', 'tube', 17, timetable);
+  train(spec, hub, [], stop, repack);
+  publishPlatform(app, { ...stop, spec });
+  expect(repack).not.toHaveBeenCalled();
+  const departure = { ...stop, spec, ride: { direction: 'spinward' as const, progress: 0.01 } };
+  publishPlatform(app, departure);
+  expect(repack).toHaveBeenCalledOnce();
+  train(spec, hub, [], departure, repack);
+  publishPlatform(app, departure);
+  train(spec, { ...hub, u: hub.u + 200 }, [], departure, repack);
+  publishPlatform(app, { ...stop, spec });
+  expect(repack).toHaveBeenCalledOnce();
 });
 
 it('uses the actual ride direction and progress instead of a second timetable vehicle', () => {

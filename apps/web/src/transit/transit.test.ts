@@ -330,7 +330,7 @@ describe('transit/boot end-to-end controller (#1355)', () => {
     expect(harness.sentSim.at(-2)).toMatchObject({ type: 'setMode', mode: 'walk' });
     expect(harness.sentSim.at(-1)).toMatchObject({
       type: 'teleport',
-      pos: { u: hub.surfacePos.u, h: expect.any(Number) },
+      pos: { ...hub.surfacePos, h: hub.surfacePos.h + 1.7 },
     });
     boot.stop();
     expect(platform()).toBeUndefined();

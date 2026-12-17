@@ -1,5 +1,5 @@
 import type { RingPos, RingSpec } from '@arcward/core';
-import { onPlatformMotion, type PlatformService } from '../transit/platform.ts';
+import { onPlatformMotion, type PlatformService, platformTravel } from '../transit/platform.ts';
 import { type ModelFixture, safeModelSiteDeltaS } from './packer.ts';
 
 /** One reversible pair on the inward side of the departures board. Model
@@ -18,7 +18,7 @@ export function createPassengerTrain(app?: object) {
   ): readonly ModelFixture[] => {
     if (app) onPlatformMotion(app);
     if (!service) return other;
-    const { station, timetable, ride, reducedMotion } = service;
+    const { station } = service;
     const pos = station.surfacePos;
     const distance = Math.hypot(
       safeModelSiteDeltaS(camera, pos, spec.circumferenceM),
@@ -50,19 +50,9 @@ export function createPassengerTrain(app?: object) {
     batch.length = 0;
     batch.push(...other, arch);
     arch.visibility = Math.min(1, (140 - distance) / 20);
-    let travel = 0;
-    if (ride) {
-      // Boarding is on demand. The accepted ride supersedes the idle cycle.
-      if (reducedMotion || ride.progress >= 0.08) return batch;
-      travel = (ride.direction === 'antispin' ? -1 : 1) * (ride.progress / 0.08);
-    } else if (!timetable.doorsOpen) {
-      if (reducedMotion || timetable.boardingPhase === 'in-transit') return batch;
-      travel =
-        timetable.boardingPhase === 'approaching'
-          ? timetable.boardingProgress - 1
-          : timetable.boardingProgress;
-    }
-    if (travel !== 0 && app) onPlatformMotion(app, repack);
+    const travel = platformTravel(service);
+    if (app) onPlatformMotion(app, repack, travel);
+    if (travel === null) return batch;
     for (const car of pair) {
       // Bellows meet at z=0; the doors at ±3.26 m line up with the decks.
       car.pos.s = arch.pos.s + (car.yawRad === 0 ? 5.7 : -5.7) + 28 * travel * Math.abs(travel);
