@@ -15,6 +15,14 @@ import type {
 
 export const POSE_PACKET_BYTES = 44;
 
+/** Chromium puts the status in the message and the failed resource in its location. */
+export function formatConsoleError(text: string, location: string): string {
+  if (!text.startsWith('Failed to load resource:')) return text;
+  const url = URL.parse(location);
+  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return text;
+  return `${text} [${url.pathname}]`;
+}
+
 function safeDecodeSegment(raw: string): string {
   try {
     return decodeURIComponent(raw);
