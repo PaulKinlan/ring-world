@@ -19,11 +19,39 @@ const config = browserTest({
   nodeIsolate: false,
   maxWorkersCap: 1,
 });
+// Each production build allocates a full Rolldown graph, including native memory
+// outside V8's heap. Exit the fork after each build instead of carrying those
+// allocations into hundreds of unrelated tests in the reused Node fork (#6936).
+const builds = ['dev/shared-workers.test.ts', 'dev/worklet-dist.test.ts'];
+const projects = (config.test?.projects ?? []).map((project) => {
+  if (typeof project !== 'object' || !('test' in project) || project.test?.name !== 'node') {
+    return project;
+  }
+  return {
+    ...project,
+    test: { ...project.test, exclude: [...(project.test.exclude ?? []), ...builds] },
+  };
+});
+
 export default {
   ...config,
   plugins: [...(config.plugins ?? []), surfaces(repo), models(repo), flagManifest(repo)],
   test: {
     ...config.test,
+    projects: [
+      ...projects,
+      {
+        extends: true,
+        test: {
+          name: 'node-build',
+          include: builds,
+          pool: 'forks',
+          isolate: true,
+          maxWorkers: 1,
+          sequence: { groupOrder: 2 }, // After Node (0) and, if enabled, Chromium (1).
+        },
+      },
+    ],
     testTimeout: 30_000,
     hookTimeout: 60_000,
   },
