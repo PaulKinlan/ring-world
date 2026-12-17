@@ -45,6 +45,8 @@ export interface CockpitViewModel {
   readonly heightSub: string;
   readonly headingValue: string;
   readonly headingSub: string;
+  readonly pitchDeg: number;
+  readonly bankDeg: number;
   readonly waypointLabel: string;
   readonly waypointDistance: string;
   readonly waypointSub: string;
@@ -161,6 +163,8 @@ export function buildCockpitViewModel(input: CockpitModelInput): CockpitViewMode
     heightSub: `${t.altMslM.toFixed(0)} m MSL · VSI ${formatSigned(t.verticalVelMps, 1)} m/s`,
     headingValue: hdgStr,
     headingSub: `P ${formatSigned(t.pitchDeg, 1)}° · R ${formatSigned(t.bankDeg, 1)}°`,
+    pitchDeg: t.pitchDeg,
+    bankDeg: t.bankDeg,
     waypointLabel: wp.label,
     waypointDistance: wp.distance,
     waypointSub: wp.sub,
