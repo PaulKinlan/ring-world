@@ -162,9 +162,6 @@ fn suppressWaterStateAt(ds: f32, du: f32, dz: f32, suppressBefore: f32) -> vec3<
   }
   let d2 = ds * ds + du * du;
   var suppressWater: f32 = 0.0;
-  // Hold suppressed ocean cleanly at -10 m past WaterPass's radial fade-out (which finishes at
-  // suppressBefore + 0.55 * 0.15 * suppressBefore = 1.0825 * suppressBefore), then lift -10 -> 0 m
-  // across [1.09, 1.15] * suppressBefore so the two surfaces never intersect or Z-fight (#7162).
   let rampStart = suppressBefore * 1.09;
   let fadeEnd = max(suppressBefore * 1.15, rampStart + 1e-4);
   if (d2 <= rampStart * rampStart) {
@@ -1469,9 +1466,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Keep TERRAIN_LIT_ANCHOR intact for terrain-clipmap while allowing shader-compose to fold envSpec into ambBase.
   let color = shadedAlbedo * hemi + diffuse + spec;
   var outColor: tv3 = color + rimFaceEmit;
-  // Unified ocean surface shading matching WaterPass and OverviewSkirtPass via shared live
-  // octahedral reflectionProbe when M1.5 water suppression is active (`terrain.detail.y > 0`, #7162).
-  // Gated by `terrain.detail.y > 0` so M1 flat-water baselines stay bit-for-bit unchanged.
   if (TER_HAS_FAR_OCEAN_REFL && TER_HAS_WATER && TER_HAS_SUPPRESS) {
     let oceanBlend = max(smoothstep(2000.0, 9000.0, distM), terrain.ocean.y);
     if (shoreWater > 0.01 && terrain.detail.y > 0.0 && oceanBlend > 0.001) {

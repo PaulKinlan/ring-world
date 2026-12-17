@@ -376,9 +376,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let landColorH = landAlbedoH * totalLightH;
   var colourH = landColorH;
 
-  // Seamless unified reflective ocean horizon beyond TerrainPass out to 280 km (#7162):
-  // shares the exact live octahedral reflectionProbe + deep scatter + GGX sun glint with
-  // WaterPass and TerrainPass so ocean brightness and tint stay continuous to the horizon.
   if ((!SKIRT_USE_SPEC || SKIRT_HAS_WATER) && waterWeight > 0.001) {
     let dist2 = dot(in.camRelPos, in.camRelPos);
     let V = -in.camRelPos * inverseSqrt(max(dist2, 1.0));

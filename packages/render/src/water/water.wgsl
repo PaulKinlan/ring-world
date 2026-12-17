@@ -886,8 +886,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (W_HAS_FAR_LIT) {
     let farStart = max(water.tuning.x, 0.0);
     let rawFarEnd = max(water.tuning.y, farStart + 1.0);
-    // Complete WaterPass radial alpha fade strictly ahead of TerrainPass's -10 m -> 0 m lift
-    // (1.09..1.15 * suppressBefore) so the two surfaces never intersect or Z-fight (#7162).
     let farEnd = farStart + max((rawFarEnd - farStart) * 0.55, 1.0);
     if (farDistSq >= farEnd * farEnd) {
       return vec4<f32>(0.0);
@@ -1327,8 +1325,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     color += emissive * glowDepth;
   }
 
-  // Smoothly converge deep WaterPass ocean to the shared unified ocean shader ahead of both
-  // radial farFade (14 km) and altitude handoff (1.2..2.6 km) so TerrainPass blends invisibly (#7162).
   let handoffBlend =
     max(
       smoothstep(5000.0, 12500.0, distM),
