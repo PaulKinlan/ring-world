@@ -16,6 +16,7 @@ import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
+import { dockFixtures } from '../starship-docks/berths.ts';
 import { createAirTerminal } from './air-terminal.ts';
 import { harborSites } from './harbor.ts';
 import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
@@ -415,6 +416,11 @@ export function attachModels(
         // Reserve the last slot for the player's hull even in a dense port.
         maxInstances: hull ? maxInstances - 1 : maxInstances,
         fixtures:
+          dockFixtures(
+            app,
+            cam.pos,
+            activeCraft?.mounted === true && activeCraft.tier === 'ship',
+          ) ??
           airTerminal?.fixtures(activeSpec, cam.pos, () => refresh(sites)) ??
           harborSites(activeRingKey, safeOpts.renderWater === true),
       },

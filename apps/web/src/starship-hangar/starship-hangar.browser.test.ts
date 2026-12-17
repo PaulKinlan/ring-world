@@ -83,17 +83,20 @@ describe('starship-hangar browser DOM, :has() yield, WCAG AA, forced-colors & gu
     const releaseAll = vi.fn();
     Object.assign(app, { flags: [STARSHIP_HANGAR_FLAG, 'models', 'craft'], input: { releaseAll } });
     activeCtrl = attachStarshipHangar(app, { initialOpen: true });
-    const inspect = () => document.querySelector<HTMLButtonElement>('[data-berth="craft/orbital-shuttle"]')!.click();
+    const inspect = () =>
+      document.querySelector<HTMLButtonElement>('[data-berth="craft/orbital-shuttle"]')?.click();
     inspect();
     expect(activeCtrl.open).toBe(false);
     expect(sentSim.at(-2)).toMatchObject({ type: 'setCraftTier', tier: 'none' });
     const first = sentSim.at(-1);
     expect(first).toMatchObject({ type: 'teleport' });
     activeCtrl.setOpen(true);
-    document.querySelector<HTMLButtonElement>('[data-action="depart"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-action="depart"]')?.click();
     expect(activeCtrl.open).toBe(false);
-    expect(sentSim.at(-2)).toMatchObject({ type: 'setCraftTier', tier: 'ship' });
-    expect(sentSim.at(-1)).not.toEqual(first);
+    expect(sentSim.at(-3)).toMatchObject({ type: 'setMode', mode: 'walk' });
+    expect(sentSim.at(-2)).toMatchObject({ type: 'teleport' });
+    expect(sentSim.at(-2)).not.toEqual(first);
+    expect(sentSim.at(-1)).toMatchObject({ type: 'setCraftTier', tier: 'ship' });
     activeCtrl.setOpen(true);
     inspect();
     expect(sentSim.at(-1)).toEqual(first);

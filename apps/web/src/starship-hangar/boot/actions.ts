@@ -5,6 +5,7 @@ import type { FlightOverdriveHudDetail, UiCraftState } from '@arcward/ui';
 import type { App } from '../../app.ts';
 import { craftUiApi } from '../../craft/bridge.ts';
 import { shouldHandlePanelEscape } from '../../keyboard-guards.ts';
+import { BERTHS, berthView, clearBerths, visitBerths } from '../../starship-docks/berths.ts';
 import {
   bookmarkLookRad,
   buildHangarBookmarks,
@@ -62,8 +63,27 @@ export function createHangarActions(ctx: HangarControllerContext) {
     if (state.dom) state.dom.statusLine.textContent = msg;
   };
 
+  const canInspect = (): boolean => {
+    const gate = state.bookmarks.find((bm) => bm.id === 'orbital-gate-zenith');
+    return Boolean(
+      gate &&
+        state.activeSpec &&
+        Math.abs(gate.pos.u) + 100 < state.activeSpec.widthM / 2 &&
+        app.flags?.includes('models') &&
+        app.flags.includes('craft') &&
+        typeof app.sim?.send === 'function',
+    );
+  };
+
   const syncBookmarks = (): void => {
-    renderHangarBookmarks(doc, state.dom, state.bookmarks, state.filter, state.searchQuery);
+    renderHangarBookmarks(
+      doc,
+      state.dom,
+      state.bookmarks,
+      state.filter,
+      state.searchQuery,
+      canInspect(),
+    );
   };
 
   const syncState = (): void => {
@@ -101,6 +121,7 @@ export function createHangarActions(ctx: HangarControllerContext) {
     }
     state.open = val;
     if (state.dom) {
+      app.input?.releaseAll();
       if (state.open) {
         if (typeof app.exitPointerLock === 'function') {
           try {
@@ -174,29 +195,48 @@ export function createHangarActions(ctx: HangarControllerContext) {
     syncBookmarks();
   };
 
-  const jumpToBookmark = (id: string): boolean => {
+  const jumpToBookmark = (id: string, visit?: (typeof BERTHS)[number] | 'depart'): boolean => {
     if (state.stopped) return false;
     const bm = state.bookmarks.find((entry) => entry.id === id);
-    if (!bm) return false;
-    state.lastBookmarkId = bm.id;
-    state.selectedTier = bm.recommendedTier;
-    applyCraftBridgeTier(bm.recommendedTier);
-    if (typeof app.sim?.send === 'function') {
-      try {
+    if (!bm || typeof app.sim?.send !== 'function') return false;
+    const berth = visit === 'depart' ? undefined : visit;
+    const spec = state.activeSpec;
+    if (visit && (!spec || !canInspect())) return false;
+    const tier = berth ? 'none' : bm.recommendedTier;
+    try {
+      app.input?.releaseAll();
+      // Mounted physics owns walk mode. Mount *after* teleport so the craft
+      // starts at the arrival eye, not inside the departing cradle.
+      if (visit === 'depart') {
+        app.sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
+      } else {
+        if (!berth) applyCraftBridgeTier(tier);
         app.sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
-        app.sim.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier: bm.recommendedTier });
-        app.sim.send({
-          v: PROTOCOL_VERSION,
-          type: 'teleport',
-          pos: bm.pos,
-          look: bookmarkLookRad(bm),
-        });
-      } catch {
-        // Ignore detached sim channels.
+        app.sim.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier });
       }
+      app.sim.send({
+        v: PROTOCOL_VERSION,
+        type: 'teleport',
+        pos: berth ? berthView(bm.pos, berth) : bm.pos,
+        look: berth ? [0, -Math.atan2(4.5, 18)] : bookmarkLookRad(bm),
+      });
+      if (visit === 'depart') {
+        applyCraftBridgeTier(tier);
+        app.sim.send({ v: PROTOCOL_VERSION, type: 'setCraftTier', tier });
+      }
+    } catch {
+      setStatus('Flight controls unavailable.');
+      return false;
     }
+    if (berth && spec) visitBerths(app, bm.pos, spec.circumferenceM);
+    state.lastBookmarkId = bm.id;
+    state.selectedTier = tier;
     refreshTelemetry();
-    setStatus(`Jumped to ${bm.title} (${formatAltitudeLabel(bm.altitudeM)}).`);
+    setStatus(
+      berth
+        ? `Zenith berth ${berth.name} · Free flight`
+        : `Jumped to ${bm.title} (${formatAltitudeLabel(bm.altitudeM)}).`,
+    );
     emitEvent();
     try {
       obs.event('starship-hangar.jump', { bookmarkId: bm.id, category: bm.category });
@@ -256,7 +296,12 @@ export function createHangarActions(ctx: HangarControllerContext) {
     const action = btn.dataset.action;
     const bmId = btn.dataset.bookmarkId;
     if (!bmId) return;
-    if (action === 'jump') {
+    if (action === 'inspect' && bmId === 'orbital-gate-zenith') {
+      const berth = BERTHS.find((entry) => entry.modelId === btn.dataset.berth);
+      if (berth && jumpToBookmark(bmId, berth)) setOpen(false);
+    } else if (action === 'depart') {
+      if (jumpToBookmark('orbital-gate-antipode', 'depart')) setOpen(false);
+    } else if (action === 'jump') {
       jumpToBookmark(bmId);
     } else if (action === 'copy-r') {
       void copyBookmarkUrl(bmId, 'untouched');
@@ -309,6 +354,8 @@ export function createHangarActions(ctx: HangarControllerContext) {
 
   const handleRingUpdate = (update: { spec: RingSpec; address: App['address'] }): void => {
     if (state.stopped) return;
+    clearBerths(app);
+    state.lastBookmarkId = null;
     state.activeSpec = update.spec;
     state.bookmarks = buildHangarBookmarks(state.activeSpec, update.address, app.flags);
     syncBookmarks();
