@@ -127,7 +127,8 @@ export function attachControlsGuideStub(
   };
 
   const onOpenEvent = (ev: Event) => {
-    if (stopped || handle || upgrading) return;
+    if (stopped || handle) return;
+    // A second request during import is still ours; don't also open fallback Help.
     ev.preventDefault?.();
     upgrade();
   };
@@ -146,7 +147,13 @@ export function attachControlsGuideStub(
         cleanupStubDom();
         const mounted = attachControlsGuide(app, { mountTrigger });
         handle = mounted;
-        mounted.open();
+        // Do not steal focus from a dialog or editor opened during the import.
+        if (
+          !hasOpenModalDialog(document) &&
+          !isCleanViewActive(document) &&
+          !isEditableKeyTarget(document.activeElement)
+        )
+          mounted.open();
       })
       .catch((err: unknown) => {
         upgrading = false;
