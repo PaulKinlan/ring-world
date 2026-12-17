@@ -354,10 +354,10 @@ describe('transit/boot end-to-end controller (#1355)', () => {
       true,
     );
 
-    // Advance compressed ride cleanly to arrival in 1 s substeps.
-    for (let i = 0; i < 30 && boot.getSnapshot().ride !== null; i++) {
-      boot.tick(1.0);
-    }
+    // Reduced motion publishes boarding but skips the camera sweep entirely.
+    expect(harness.sentSim.some((m) => m.type === 'teleport')).toBe(false);
+    boot.tick(0.05);
+    expect(harness.sentSim.filter((m) => m.type === 'teleport')).toHaveLength(1);
     expect(boot.getSnapshot().ride).toBeNull();
     expect(boot.getSnapshot().currentStationId).toBe(dest.id);
     expect(renderPayloads.at(-1)).toBeNull();
