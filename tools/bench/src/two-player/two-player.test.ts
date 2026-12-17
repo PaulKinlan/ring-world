@@ -6,12 +6,19 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   analyzeTwoPlayerTraffic,
   extractSharedRouteInfo,
+  formatConsoleError,
   freshExchange,
   POSE_PACKET_BYTES,
   parseSummaryHumanCount,
 } from './analyze.ts';
 import { evaluateWritePolicy, isLocalHost, isProductionHost, parseTwoPlayerArgs } from './args.ts';
-import { checkRepairs, checkSpectator, spectatorProbe, timedProbe } from './probes.ts';
+import {
+  checkRepairs,
+  checkSpectator,
+  spectatorProbe,
+  timedProbe,
+  waitForPoseExchange,
+} from './probes.ts';
 import type {
   CapturedHttpRequest,
   CapturedWsConnection,
@@ -24,9 +31,26 @@ import {
   parseVisibilityActionText,
   parseVisibilityButtonState,
   type VisibilityButtonSnapshot,
+  waitForReloadStealth,
 } from './visibility.ts';
 
 import { runWriteRoundTrip } from './writes.ts';
+
+describe('two-player resource diagnostics', () => {
+  const error = 'Failed to load resource: the server responded with a status of 429';
+
+  it('identifies the failing endpoint without credentials, origin, query or fragment', () => {
+    const url = 'https://user:pass@preview.test/_/w/key/repairs?token=private#secret';
+    expect(formatConsoleError(error, url)).toBe(`${error} [/_/w/key/repairs]`);
+  });
+
+  it('leaves unrelated errors and unavailable or non-HTTP locations alone', () => {
+    expect(formatConsoleError('app error', 'http://localhost/app.js')).toBe('app error');
+    for (const url of ['', 'not a URL', 'data:text/plain,private', 'file:///private']) {
+      expect(formatConsoleError(error, url)).toBe(error);
+    }
+  });
+});
 
 const passed = { status: 'passed', elapsedMs: 10 } as const;
 const probes = {
@@ -186,6 +210,49 @@ describe('post-boot probes', () => {
       (await spectatorProbe(greenPolicy('write'), 'http://localhost', 5000, request)).status,
     ).toBe('passed');
     expect(attempts).toBe(1);
+  });
+  it('gives a cold sender the full exchange window but never resets it for missing inbound frames', async () => {
+    for (const inbound of [true, false]) {
+      const sockets = greenSockets().map((s) => ({
+        ...s,
+        sentBinaryLengths: s.socketId === 'b-shard' ? [] : [44],
+        receivedBinaryLengths: s.socketId === 'b-shard' ? [] : [44],
+      }));
+      const b = sockets.find((s) => s.socketId === 'b-shard');
+      if (!b) throw new Error('Missing B fixture');
+      let now = 0;
+      const result = await waitForPoseExchange(
+        sockets,
+        freshExchange([]),
+        { timeoutMs: 30000, poseWaitMs: 8000 },
+        async () => {
+          now += 1000;
+          if (now >= 10000) b.sentBinaryLengths.push(44);
+          if (inbound && now === 17000) b.receivedBinaryLengths.push(44);
+          if (now > 18000) throw new Error('unbounded pose wait');
+        },
+        () => now,
+      );
+      expect(result).toBe(inbound);
+      expect(now).toBe(inbound ? 17000 : 18000);
+    }
+  });
+  it('bounds warmup when a reloaded player never sends a new pose', async () => {
+    const sockets = greenSockets();
+    let now = 0;
+    expect(
+      await waitForPoseExchange(
+        sockets,
+        freshExchange(sockets),
+        { timeoutMs: 3000, poseWaitMs: 8000 },
+        async () => {
+          now += 1000;
+          if (now > 3000) throw new Error('unbounded warmup');
+        },
+        () => now,
+      ),
+    ).toBe(false);
+    expect(now).toBe(3000);
   });
   it('requires new poses on both primary sockets after the reconnect checkpoint', () => {
     const before = greenSockets();
@@ -496,6 +563,36 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
     ).toBeNull();
     expect(parseSummaryHumanCount('{"type":"summary","humanCount":2}')).toBe(2);
     expect(parseSummaryHumanCount('not-json')).toBeNull();
+  });
+
+  it('distinguishes reload UI timeouts from an enabled public toggle (#7130)', async () => {
+    const check = (snapshot: VisibilityButtonSnapshot | null) =>
+      waitForReloadStealth(async () => snapshot, { deadlineMs: 0 });
+    await expect(check(null)).rejects.toThrow('UI timeout on reload: toggle missing');
+    await expect(check(parseVisibilityButtonState('Hide me', true))).rejects.toThrow(
+      'UI timeout on reload: toggle disabled',
+    );
+    await expect(check(parseVisibilityButtonState('Connecting', false))).rejects.toThrow(
+      'UI timeout on reload: unknown toggle label',
+    );
+    await expect(check(parseVisibilityButtonState('Hide me', false))).rejects.toThrow(
+      'B lost stealth preference on reload',
+    );
+  });
+
+  it('allows a late stealth label to settle before the reload verdict', async () => {
+    let now = 0;
+    await waitForReloadStealth(
+      async () => parseVisibilityButtonState(now ? 'Go Public' : 'Hide me', false),
+      {
+        deadlineMs: 100,
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms;
+        },
+      },
+    );
+    expect(now).toBe(100);
   });
 
   it('interprets visibility toggle action labels without clicking Hide me or unknown states (#6198)', async () => {

@@ -5,6 +5,29 @@ import vitestConfig from './vitest.config.ts';
 
 const WEB_ROOT = import.meta.dirname;
 
+it('runs production builds in serial, disposable forks outside the shared Node suite (#6936)', () => {
+  const builds = ['dev/shared-workers.test.ts', 'dev/worklet-dist.test.ts'];
+  const projects = vitestConfig.test.projects ?? [];
+  expect(projects).toContainEqual(
+    expect.objectContaining({
+      test: expect.objectContaining({ name: 'node', exclude: expect.arrayContaining(builds) }),
+    }),
+  );
+  expect(projects).toContainEqual(
+    expect.objectContaining({
+      test: expect.objectContaining({
+        name: 'node-build',
+        include: builds,
+        pool: 'forks',
+        isolate: true,
+        maxWorkers: 1,
+      }),
+    }),
+  );
+  const { scripts } = JSON.parse(readFileSync(resolve(WEB_ROOT, 'package.json'), 'utf8'));
+  expect(scripts['test:node']).toContain('--project node-build');
+});
+
 describe('apps/web root config test discovery (#5482)', () => {
   it('includes *.config.test.ts in vitest node project, tsconfig.node.json, and turbo.json inputs', () => {
     const projects = vitestConfig.test?.projects ?? [];

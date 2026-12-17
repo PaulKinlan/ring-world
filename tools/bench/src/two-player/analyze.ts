@@ -15,6 +15,14 @@ import type {
 
 export const POSE_PACKET_BYTES = 44;
 
+/** Chromium puts the status in the message and the failed resource in its location. */
+export function formatConsoleError(text: string, location: string): string {
+  if (!text.startsWith('Failed to load resource:')) return text;
+  const url = URL.parse(location);
+  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return text;
+  return `${text} [${url.pathname}]`;
+}
+
 function safeDecodeSegment(raw: string): string {
   try {
     return decodeURIComponent(raw);
@@ -127,7 +135,7 @@ export function freshExchange(before: readonly CapturedWsConnection[]) {
       { sent: s.sentBinaryLengths.length, received: s.receivedBinaryLengths.length },
     ]),
   );
-  return (after: readonly CapturedWsConnection[]) => {
+  return (after: readonly CapturedWsConnection[], phase: 'sending' | 'exchange' = 'exchange') => {
     const latest = (player: TwoPlayerId) =>
       after.findLast((s) => {
         if (s.player !== player) return false;
@@ -147,7 +155,9 @@ export function freshExchange(before: readonly CapturedWsConnection[]) {
     return (
       sa.shardKey === sb.shardKey &&
       sa.ringKey === sb.ringKey &&
-      [sa, sb].every((s) => s.validPacketSizes && s.sent > 0 && s.received > 0)
+      [sa, sb].every(
+        (s) => s.validPacketSizes && s.sent > 0 && (phase === 'sending' || s.received > 0),
+      )
     );
   };
 }

@@ -92,7 +92,7 @@ export const HELP_CONTROL_SECTIONS: readonly HelpControlSection[] = Object.freez
     items: [
       { keys: ['F'], label: 'Walk / Fly', detail: 'Switch between ground walking and free flight' },
       {
-        keys: ['[', ']', '−', '=', 'Wheel'],
+        keys: ['Wheel', '[', ']', '-', '='],
         label: 'Fly Speed',
         detail:
           'Hold ] or = for faster, [ or - for slower. Four taps change speed tenfold. Hold Shift for a temporary 10× boost.',
@@ -162,7 +162,7 @@ export const HELP_CONTROL_SECTIONS: readonly HelpControlSection[] = Object.freez
     title: 'Share & Live Location',
     items: [
       {
-        keys: ['Share'],
+        keys: ['K', 'Tab', 'Enter'],
         label: 'Screenshot & Share',
         detail: 'Capture a PNG screenshot and share natively or copy link',
       },
@@ -182,14 +182,18 @@ export const HELP_CONTROL_SECTIONS: readonly HelpControlSection[] = Object.freez
     id: 'shortcuts',
     title: 'Shortcuts & View',
     items: [
-      { keys: ['?'], label: 'Help & Controls', detail: 'Toggle this guide anytime' },
+      {
+        keys: ['?'],
+        label: 'Help & Controls',
+        detail: 'Search active controls when enabled; Esc to close',
+      },
       {
         keys: ['M', 'R'],
         label: 'World Picker',
         detail: 'Switch rings, O’Neill habitats & world presets',
       },
       {
-        keys: ['T'],
+        keys: ['Shift+T'],
         label: 'Time of Day',
         detail: 'Scrub sunlight, dawn, dusk & shadow-square eclipses',
       },
