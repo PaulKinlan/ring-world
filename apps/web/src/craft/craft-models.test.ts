@@ -8,6 +8,7 @@ import {
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
+import { attachModels } from '../models/boot.ts';
 import {
   attachModelsRenderBridge,
   type CraftExternalModelPassTaker,
@@ -36,6 +37,55 @@ describe('craft/craft-models lazy craft GLB loader (#4854)', () => {
     for (const fn of stops.splice(0).reverse()) fn();
     vi.restoreAllMocks();
   });
+
+  it.each(['craft-only', 'full'])(
+    '%s retries on a new mount, not every tick, and clears on ring change',
+    async (path) => {
+      const spec = ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec;
+      const handlers = new Map<string, (m: unknown) => void>();
+      const app = {
+        spec,
+        readLiveView: () => ({ pos: { ts0: 0, s: 0, u: 0, h: 4 }, look: [1, 0] }),
+        sim: {
+          on: (type: string, cb: (m: unknown) => void) => {
+            handlers.set(type, cb);
+          },
+        },
+        onRingChange: (cb: (m: unknown) => void) => {
+          handlers.set('ring', cb);
+        },
+      } as unknown as App;
+      const channel = new MessageChannel();
+      const fetchManifest = vi
+        .fn(async (): Promise<ModelManifest | null> => filterCraftManifest(parseRepoManifest()))
+        .mockResolvedValueOnce(null);
+      const opts = { renderPort: channel.port1, fetchManifest };
+      const ctrl =
+        path === 'full'
+          ? attachModels(app, { ...opts, useWorker: false, maxInstances: 1 })
+          : attachCraftModels(app, opts);
+      stops.push(() => {
+        ctrl.stop();
+        channel.port2.close();
+      });
+      const mount = () => handlers.get('craft')?.({ tier: 'ship', mounted: true });
+      if (path === 'craft-only') mount();
+      await ctrl.ready;
+      if (path === 'craft-only') {
+        mount();
+        await Promise.resolve();
+        expect(fetchManifest).toHaveBeenCalledTimes(1);
+        handlers.get('craft')?.({ tier: 'none', mounted: false });
+      }
+      mount();
+      await vi.waitFor(() => expect(ctrl.refresh()).toBe(1));
+      expect(fetchManifest).toHaveBeenCalledTimes(2);
+      handlers.get('ring')?.({ spec: ringSpecFromName('blue-moon').spec });
+      expect(ctrl.refresh()).toBe(0);
+      mount();
+      expect(ctrl.refresh()).toBe(1);
+    },
+  );
 
   it('ships valid Lancer (flycycle) & Swept Delta Cruiser (personal-ship) entries in manifest.json and strips ruins/stations in filterCraftManifest', () => {
     expect(RAW_MANIFEST.length).toBeGreaterThan(100);

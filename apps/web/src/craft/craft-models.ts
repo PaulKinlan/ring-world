@@ -225,6 +225,9 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
         } catch {
           // Isolate telemetry failures.
         }
+      })
+      .finally(() => {
+        if (!manifest) manifestPromise = null;
       });
     return manifestPromise;
   };
@@ -234,10 +237,8 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
     const prevTier = activeCraft?.tier;
     const prevMounted = activeCraft?.mounted ?? false;
     activeCraft = { tier, mounted };
-    if (isModelCraft(tier, mounted) && !manifest) {
-      void ensureManifest();
-    }
     if (prevTier !== tier || prevMounted !== mounted) {
+      if (isModelCraft(tier, mounted) && !manifest) void ensureManifest();
       refresh();
     }
   };
@@ -264,6 +265,7 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
     offRing = app?.onRingChange?.((next) => {
       if (stopped || !next?.spec) return;
       const prevRing = activeRingKey;
+      activeCraft = null;
       activeSpec = next.spec;
       activeRingKey = safeRingKey(next.spec);
       if (isFinitePos(next.spawn)) lastViewPos = next.spawn;
