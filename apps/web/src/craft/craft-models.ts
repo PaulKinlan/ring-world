@@ -11,12 +11,11 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
 import { appendCraftModelInstance, type MountedCraftModelPose } from '../models/packer.ts';
 import { createModelsSender, type ModelsSender } from '../models/render-bridge.ts';
 import { readLatestCraftTelemetry, subscribeCraftTelemetry } from './bridge.ts';
-import { trackCraftView } from './mounted-view.ts';
+import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
 
 export const DEFAULT_CRAFT_MODELS_BASE_URL = '/assets/models/';
 const MAX_MANIFEST_BYTES = 512 * 1024;
@@ -72,33 +71,6 @@ function sanitizeBaseUrl(raw: unknown): string {
     }
   }
   return trimmed;
-}
-
-function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
-  return (
-    pos != null &&
-    typeof pos === 'object' &&
-    !Array.isArray(pos) &&
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
-  );
-}
-
-function safeYaw(look: readonly number[] | null | undefined, fallback = 0): number {
-  const yaw = Array.isArray(look) ? look[0] : undefined;
-  return typeof yaw === 'number' && Number.isFinite(yaw) ? yaw : fallback;
-}
-
-function safeRingKey(spec: RingSpec | null | undefined): string {
-  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
-  try {
-    const rk = ringKey(spec);
-    return typeof rk === 'string' ? rk : '';
-  } catch {
-    return '';
-  }
 }
 
 async function defaultFetchManifest(baseUrl: string): Promise<ModelManifest | null> {

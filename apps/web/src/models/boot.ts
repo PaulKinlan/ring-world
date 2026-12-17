@@ -12,10 +12,9 @@ import {
   tileKeyString,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
-import { trackCraftView } from '../craft/mounted-view.ts';
+import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from '../craft/mounted-view.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import { createAirTerminal } from './air-terminal.ts';
@@ -104,33 +103,6 @@ function sanitizeBaseUrl(raw: unknown): string {
 function sanitizePositiveFinite(value: number | undefined, fallback: number, min: number): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;
   return Math.max(min, value);
-}
-
-function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
-  return (
-    pos != null &&
-    typeof pos === 'object' &&
-    !Array.isArray(pos) &&
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
-  );
-}
-
-function safeYaw(look: readonly number[] | null | undefined, fallback = 0): number {
-  const yaw = Array.isArray(look) ? look[0] : undefined;
-  return typeof yaw === 'number' && Number.isFinite(yaw) ? yaw : fallback;
-}
-
-function safeRingKey(spec: RingSpec | null | undefined): string {
-  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
-  try {
-    const rk = ringKey(spec);
-    return typeof rk === 'string' ? rk : '';
-  } catch {
-    return '';
-  }
 }
 
 function safeObsError(err: unknown, fields: Record<string, unknown>): void {

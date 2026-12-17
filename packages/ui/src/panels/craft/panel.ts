@@ -4,7 +4,7 @@ import type { CraftTier } from '@arcward/core';
 import { collapsibleHeader, h, setAttr, setText } from '../../dom.ts';
 import { wireRadioGroup } from '../../radiogroup.ts';
 import type { Panel, UiState } from '../../types.ts';
-import { CHORD_DRIVE_EVENT, type ChordDriveHudDetail } from '../chord-arc/types.ts';
+import type { CHORD_DRIVE_EVENT, ChordDriveHudDetail } from '../chord-arc/types.ts';
 import {
   CRAFT_TIER_OPTIONS,
   craftTierHint,
@@ -302,6 +302,8 @@ const panel: Panel = {
     });
 
     // Chord Drive consumes G in flight. Don't let a tap bypass that guard.
+    // Keep chord-arc in its lazy chunk (as in lazy.ts).
+    const chordEvent: typeof CHORD_DRIVE_EVENT = 'arcward:chord-drive';
     let locked = false;
     const onChord = (event: Event) => {
       const detail = (event as CustomEvent<ChordDriveHudDetail>).detail;
@@ -312,7 +314,7 @@ const panel: Panel = {
       locked = active;
       for (const button of tierBtnList) button.disabled = active;
     };
-    el.ownerDocument.addEventListener(CHORD_DRIVE_EVENT, onChord);
+    el.ownerDocument.addEventListener(chordEvent, onChord);
 
     let lastScaleX = '';
     return {
@@ -379,7 +381,7 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
-        el.ownerDocument.removeEventListener(CHORD_DRIVE_EVENT, onChord);
+        el.ownerDocument.removeEventListener(chordEvent, onChord);
         tierGroup.destroy();
         tierButtons.clear();
         el.replaceChildren?.();

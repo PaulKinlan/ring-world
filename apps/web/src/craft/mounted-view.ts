@@ -1,4 +1,36 @@
-import { CHORD_DRIVE_EVENT, type ChordDriveHudDetail } from '@arcward/ui';
+import type { RingPos, RingSpec } from '@arcward/core';
+import { ringKey } from '@arcward/ringspec';
+import type { CHORD_DRIVE_EVENT, ChordDriveHudDetail } from '@arcward/ui';
+
+// Type-check the event name without loading the chord HUD on the model path.
+const chordEvent: typeof CHORD_DRIVE_EVENT = 'arcward:chord-drive';
+
+export function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos != null &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+export function safeYaw(look: readonly number[] | null | undefined, fallback = 0): number {
+  const yaw = Array.isArray(look) ? look[0] : undefined;
+  return typeof yaw === 'number' && Number.isFinite(yaw) ? yaw : fallback;
+}
+
+export function safeRingKey(spec: RingSpec | null | undefined): string {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
+  try {
+    const rk = ringKey(spec);
+    return typeof rk === 'string' ? rk : '';
+  } catch {
+    return '';
+  }
+}
 
 /** F pauses the sim without clearing its equipped tier. Chord Drive also uses
  * fly mode, but owns a visible ship during the three flight phases. */
@@ -12,7 +44,7 @@ export function trackCraftView() {
     chord =
       detail?.active === true && (phase === 'climb' || phase === 'coast' || phase === 'reentry');
   };
-  doc?.addEventListener(CHORD_DRIVE_EVENT, onChord);
+  doc?.addEventListener(chordEvent, onChord);
   return {
     update(mode: 'walk' | 'fly') {
       freeFlight = mode === 'fly';
@@ -24,7 +56,7 @@ export function trackCraftView() {
       freeFlight = chord = false;
     },
     stop() {
-      doc?.removeEventListener(CHORD_DRIVE_EVENT, onChord);
+      doc?.removeEventListener(chordEvent, onChord);
     },
   };
 }
