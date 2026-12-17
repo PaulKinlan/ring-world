@@ -11,7 +11,7 @@ import {
   parseSummaryHumanCount,
 } from './analyze.ts';
 import { evaluateWritePolicy, isLocalHost, isProductionHost, parseTwoPlayerArgs } from './args.ts';
-import { checkRepairs, checkSpectator, spectatorProbe, timedProbe } from './probes.ts';
+import { checkRepairs, checkSpectator, spectatorProbe, timedProbe, waitForPoseExchange } from './probes.ts';
 import type {
   CapturedHttpRequest,
   CapturedWsConnection,
@@ -186,6 +186,35 @@ describe('post-boot probes', () => {
       (await spectatorProbe(greenPolicy('write'), 'http://localhost', 5000, request)).status,
     ).toBe('passed');
     expect(attempts).toBe(1);
+  });
+  it('gives a cold sender the full exchange window but never resets it for missing inbound frames', async () => {
+    for (const inbound of [true, false]) {
+      const sockets = greenSockets().map((s) => ({
+        ...s,
+        sentBinaryLengths: s.socketId === 'b-shard' ? [] : [44],
+        receivedBinaryLengths: s.socketId === 'b-shard' ? [] : [44],
+      }));
+      const b = sockets.find((s) => s.socketId === 'b-shard');
+      if (!b) throw new Error('Missing B fixture');
+      let now = 0;
+      const result = await waitForPoseExchange(sockets, freshExchange([]), { timeoutMs: 30000, poseWaitMs: 8000 }, async () => {
+        now += 1000;
+        if (now >= 10000) b.sentBinaryLengths.push(44);
+        if (inbound && now === 17000) b.receivedBinaryLengths.push(44);
+        if (now > 18000) throw new Error('unbounded pose wait');
+      }, () => now);
+      expect(result).toBe(inbound);
+      expect(now).toBe(inbound ? 17000 : 18000);
+    }
+  });
+  it('bounds warmup when a reloaded player never sends a new pose', async () => {
+    const sockets = greenSockets();
+    let now = 0;
+    expect(await waitForPoseExchange(sockets, freshExchange(sockets), { timeoutMs: 3000, poseWaitMs: 8000 }, async () => {
+      now += 1000;
+      if (now > 3000) throw new Error('unbounded warmup');
+    }, () => now)).toBe(false);
+    expect(now).toBe(3000);
   });
   it('requires new poses on both primary sockets after the reconnect checkpoint', () => {
     const before = greenSockets();
