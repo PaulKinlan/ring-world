@@ -17,6 +17,7 @@ import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import { createAirTerminal } from './air-terminal.ts';
+import { berthSource } from './berth-source.ts';
 import { harborSites } from './harbor.ts';
 import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
 import {
@@ -381,8 +382,6 @@ export function attachModels(
     return null;
   };
 
-  // Keep opt-in hangar code out of the default world-features closure.
-  let berths: typeof import('../starship-docks/berths.ts') | undefined;
   const refresh = (reuseSites?: readonly ModelSite[]): number => {
     if (stopped || !activeSpec || !manifest || manifest.models.length === 0) {
       lastInstanceCount = 0;
@@ -418,11 +417,7 @@ export function attachModels(
         // Reserve the last slot for the player's hull even in a dense port.
         maxInstances: hull ? maxInstances - 1 : maxInstances,
         fixtures:
-          berths?.dockFixtures(
-            app,
-            cam.pos,
-            activeCraft?.mounted === true && activeCraft.tier === 'ship',
-          ) ??
+          berths?.fixtures(cam.pos, activeCraft) ??
           airTerminal?.fixtures(activeSpec, cam.pos, () => refresh(sites)) ??
           harborSites(activeRingKey, safeOpts.renderWater === true),
       },
@@ -447,15 +442,7 @@ export function attachModels(
     return count;
   };
 
-  if (app?.flags?.includes('starship-hangar')) {
-    void import('../starship-docks/berths.ts')
-      .then((module) => {
-        if (stopped) return;
-        berths = module;
-        refresh();
-      })
-      .catch((error) => safeObsError(error, { kind: 'models.berths' }));
-  }
+  const berths = berthSource(app, refresh);
 
   let manifestRequest: Promise<void> | null = null;
   const updateCraft = (tier: CraftTier, mounted: boolean): void => {
@@ -493,8 +480,7 @@ export function attachModels(
     offRingChange = app?.onRingChange?.((next) => {
       if (stopped || !next?.spec) return;
       const prevRingKey = activeRingKey;
-      // The model listener can refresh before the hangar hears the route change.
-      berths?.clearBerths(app);
+      berths?.clear();
       activeCraft = null;
       craftView.reset();
       activeSpec = next.spec;
