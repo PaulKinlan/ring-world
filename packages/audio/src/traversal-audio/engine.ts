@@ -392,7 +392,7 @@ export class TraversalAudioEngine {
         const speedNorm = clamp01(Math.log1p(Math.max(0, p.speedMps - 3) * 0.085) / 3.4);
         const diveBoost = clamp01(-p.verticalSpeedMps / 45);
         const climbEase = clamp01(p.verticalSpeedMps / 35);
-        const modeScale = p.mode === 'glider' ? 1.0 : p.mode === 'fly' ? 0.92 : 0.72;
+        const modeScale = p.mode === 'glider' ? 1.0 : p.mode === 'fly' ? 0.64 : 0.72;
         const diveScale = p.reducedMotion ? 1 : 1 + 0.34 * diveBoost - 0.14 * climbEase;
         targetAeroEnv = clamp01(speedNorm * modeScale * diveScale) * 0.35 * p.aeroGain;
 
