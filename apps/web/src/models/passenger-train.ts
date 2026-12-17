@@ -54,7 +54,7 @@ export function createPassengerTrain(app?: object) {
     if (app) onPlatformMotion(app, repack, travel);
     if (travel === null) return batch;
     for (const car of pair) {
-      // Bellows meet at z=0; the doors at ±3.26 m line up with the decks.
+      // Bellows meet at z=0; the aft doors at ±1.94 m line up with the decks.
       car.pos.s = arch.pos.s + (car.yawRad === 0 ? 5.7 : -5.7) + 28 * travel * Math.abs(travel);
       car.visibility = arch.visibility * Math.min(1, (1 - Math.abs(travel)) * 4);
       batch.push(car);

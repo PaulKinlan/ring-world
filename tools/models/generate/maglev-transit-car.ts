@@ -1,6 +1,6 @@
 // Procedural M4 Maglev Transit Car generator (`ModelKind = 'craft'`).
 //
-// M4 Under-Floor Tube & Rim-Wall Pressurized Panoramic Maglev Coach: a ~4.3 m wide x 3.6 m tall x
+// M4 Under-Floor Tube & Rim-Wall Pressurized Panoramic Maglev Coach: a ~3.8 m wide x 3.6 m tall x
 // 12.4 m long high-speed inter-regional observation transit coach:
 //   - Under-slung articulated front & rear electromagnetic levitation bogie skirts grounded on
 //     ceramic-composite emergency brake skids (`min.y === 0`), fitted with twin rows of bronze
@@ -14,6 +14,7 @@
 //
 // Core model frame: +y up, +z nose, base at y=0. CCW closed solids, province palette.
 import type { SourceMesh } from '@arcward/core';
+import { coachDoors } from './fleet-fittings.ts';
 
 /**
  * Per-model material names indexed by material id (`decision 2026-12-09-per-model-material-names`).
@@ -52,7 +53,7 @@ export type MaglevTransitCarMaterialId =
 
 /** Nominal bounding dimensions of the Maglev Transit Car (metres). */
 export const MAGLEV_TRANSIT_CAR_SIZE = {
-  widthM: 4.3,
+  widthM: 3.8,
   heightM: 3.6,
   depthM: 12.4,
 } as const;
@@ -516,24 +517,21 @@ export function buildMaglevTransitCarModel(): MaglevTransitCarModel {
     // Upper & lower recessed window trim frame rails
     addBox(acc, side * 1.82, 2.6, -0.7, 0.16, 0.12, 7.55, M.trim);
     addBox(acc, side * 1.82, 1.56, -0.7, 0.16, 0.12, 7.55, M.trim);
-    // Paired pressure doors at z=-2.44. The step meets the portal curb at
-    // y=1.28 with the skids on the .62 m rail; the lintel carries a line lamp.
-    addBox(acc, side * 1.8, 0.61, -2.44, 0.7, 0.1, 1.74, M.metal);
-    addBox(acc, side * 1.81, 1.71, -2.44, 0.24, 2.11, 1.7, M.secondary);
-    addBox(acc, side * 1.92, 2.8, -2.44, 0.2, 0.12, 1.65, M.accent);
+    // Fit the aft coachDoors frame to the boarding deck. With skids at
+    // y=.62, the step is level with the 1.28 m curb. Keep the fleet envelope.
+    addBox(acc, side * 1.72, 0.61, -3.76, 0.38, 0.1, 0.86, M.metal);
+    addBox(acc, side * 1.8, 2.8, -3.76, 0.21, 0.09, 0.84, M.accent);
     for (const leaf of [-1, 1]) {
-      const z = -2.44 + leaf * 0.4;
-      addBox(acc, side * 1.94, 1.7, z, 0.08, 2.03, 0.75, M.primary);
-      addBox(acc, side * 1.99, 2.13, z, 0.04, 0.84, 0.54, M.glass);
-      addBox(acc, side * 2.02, 1.58, z - leaf * 0.28, 0.06, 0.54, 0.05, M.metal);
+      const z = -3.76 + leaf * 0.193;
+      addBox(acc, side * 1.84, 1.33, z, 0.11, 1.32, 0.33, M.primary);
+      addBox(acc, side * 1.898, 1.7, z - leaf * 0.1, 0.024, 0.32, 0.04, M.metal);
     }
-    // Seat backs and overhead reading lights visible against the panoramic band.
-    for (const z of [-3.76, -1.12, -0.24, 0.64, 1.52, 2.4]) {
+    // Seat backs and overhead reading lights between the two door bays.
+    for (const z of [-2.88, -2, -1.12, -0.24, 0.64, 1.52]) {
       addBox(acc, side * 1.855, 1.78, z, 0.024, 0.3, 0.46, M.secondary);
       addBox(acc, side * 1.86, 2.48, z, 0.04, 0.05, 0.55, M.accent);
     }
     for (let m = 0; m < 9; m++) {
-      if (m === 2) continue;
       const mz = -4.2 + m * 0.88;
       addStrut(acc, [side * 1.87, 1.52, mz], [side * 1.87, 2.64, mz], 0.042, 0.042, 8, M.trim);
     }
@@ -583,7 +581,7 @@ export function buildMaglevTransitCarModel(): MaglevTransitCarModel {
   // Central dorsal telemetry & tube-guideway contact shoe reaching exact y = 3.60 m
   addBox(acc, 0, 3.42, -0.55, 2.18, 0.14, 0.42, M.metal);
   addBox(acc, 0, 3.54, -0.55, 0.88, 0.12, 0.56, M.accent);
-
+  coachDoors(acc);
   return {
     mesh: {
       positions: new Float32Array(acc.positions),

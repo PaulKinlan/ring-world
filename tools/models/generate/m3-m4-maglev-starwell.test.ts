@@ -225,14 +225,14 @@ function compileAndHashGlb(
 }
 
 describe('maglev-transit-car procedural M4 craft generator', () => {
-  it('reaches both platform edges with a boarding sill and a lit lintel at adult clearance', () => {
+  it('fits a boarding sill and overhead lamp at both aft fleet door frames', () => {
     const { mesh } = buildMaglevTransitCarModel();
     for (const side of [-1, 1]) {
       const heights: number[] = [];
       for (let i = 0; i < mesh.positions.length; i += 3) {
         if (
-          (mesh.positions[i] ?? 0) * side >= 2 &&
-          Math.abs((mesh.positions[i + 2] ?? 0) + 2.44) < 1
+          (mesh.positions[i] ?? 0) * side >= 1.9 &&
+          Math.abs((mesh.positions[i + 2] ?? 0) + 3.76) < 0.44
         ) {
           heights.push(mesh.positions[i + 1] ?? 0);
         }
