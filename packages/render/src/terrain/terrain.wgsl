@@ -41,6 +41,9 @@ struct TerrainParams {
   // rgb: linear seabed fallback albedo displayed on water-tagged texels when flat water is suppressed,
   // a: seabed fallback roughness (keeps materialTex tagged as waterMaterial for pIsWater morph checks)
   seabedMaterial: vec4<f32>,
+  // x: hasLiveOceanProbe (0 or 1), y: altUnifiedWeight (0..1 across 900..2000 m AGL),
+  // z: altFloorLift (0..1 across 2600..3200 m AGL, strictly after WaterPass = 0), w: hasAir (0 or 1)
+  ocean: vec4<f32>,
 };
 
 struct TileInstance {
@@ -84,6 +87,8 @@ struct DigCutoutBuffer {
 @group(0) @binding(5) var materialTex: texture_2d_array<f32>;
 @group(0) @binding(6) var linearSampler: sampler;
 @group(0) @binding(7) var<uniform> digCutouts: DigCutoutBuffer;
+@group(0) @binding(8) var oceanProbeTex: texture_2d<f32>;
+@group(0) @binding(9) var oceanProbeSampler: sampler;
 
 struct VIn {
   // x: gridX (0..64), y: gridY (0..64), z: skirtFlag (0 or 1), w: unused
@@ -157,20 +162,21 @@ fn suppressWaterStateAt(ds: f32, du: f32, dz: f32, suppressBefore: f32) -> vec3<
   }
   let d2 = ds * ds + du * du;
   var suppressWater: f32 = 0.0;
-  if (d2 <= suppressBefore * suppressBefore) {
+  // Hold suppressed ocean cleanly at -10 m past WaterPass's radial fade-out (which finishes at
+  // suppressBefore + 0.55 * 0.15 * suppressBefore = 1.0825 * suppressBefore), then lift -10 -> 0 m
+  // across [1.09, 1.15] * suppressBefore so the two surfaces never intersect or Z-fight (#7162).
+  let rampStart = suppressBefore * 1.09;
+  let fadeEnd = max(suppressBefore * 1.15, rampStart + 1e-4);
+  if (d2 <= rampStart * rampStart) {
     suppressWater = 1.0;
-  } else {
-    let fadeEnd = max(suppressBefore * 1.15, suppressBefore + 1e-4);
-    if (d2 < fadeEnd * fadeEnd) {
-      suppressWater = 1.0 - smoothstep(suppressBefore, fadeEnd, sqrt(d2));
-    }
+  } else if (d2 < fadeEnd * fadeEnd) {
+    suppressWater = 1.0 - smoothstep(rampStart, fadeEnd, sqrt(d2));
   }
   let dist3d2 = d2 + dz * dz;
   let dist3d = select(0.0, sqrt(dist3d2), dist3d2 > 180.0 * 180.0);
-  let farFloorBlend = select(
-    0.0,
-    smoothstep(1600.0, 3600.0, dist3d),
-    dist3d > 1600.0,
+  let farFloorBlend = max(
+    select(0.0, smoothstep(1600.0, 3600.0, dist3d), dist3d > 1600.0),
+    terrain.ocean.y,
   );
   let bayClearanceM = select(
     0.0,
@@ -208,7 +214,7 @@ fn suppressWaterAtCorner(
 fn resolveWaterSample(r: f32, waterLevel: f32, sw: vec3<f32>) -> vec3<f32> {
   let isWater = select(0.0, 1.0, r < waterLevel);
   let clamped = max(r, waterLevel);
-  let suppressWater = sw.x;
+  let suppressWater = sw.x * (1.0 - terrain.ocean.z);
   if (suppressWater <= 0.0) {
     return vec3<f32>(clamped, isWater, r);
   }
@@ -1115,11 +1121,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var shoreWater: f32 = 0.0;
   if (TER_HAS_WATER) {
     let waterMask = clamp(in.waterState.y, 0.0, 1.0);
-    let farOceanBlend = smoothstep(1600.0, 3600.0, distM);
+    let farOceanBlend = max(smoothstep(1600.0, 3600.0, distM), terrain.ocean.y);
     suppressFrac = clamp(in.cylAndMorph.w, 0.0, 1.0) * (1.0 - farOceanBlend);
     let closeShoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
     let contourWater = select(1.0 - smoothstep(-rawSignedFw, 0.0, rawSignedH), 1.0, waterMask >= 0.999) * (1.0 - suppressFrac);
-    farContourBlend = smoothstep(1800.0, 3500.0, distM);
+    farContourBlend = max(smoothstep(1800.0, 3500.0, distM), terrain.ocean.y);
     shoreWater = mix(closeShoreWater, contourWater, farContourBlend);
   }
 
@@ -1463,36 +1469,34 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Keep TERRAIN_LIT_ANCHOR intact for terrain-clipmap while allowing shader-compose to fold envSpec into ambBase.
   let color = shadedAlbedo * hemi + diffuse + spec;
   var outColor: tv3 = color + rimFaceEmit;
-  // Match WaterPass grazing Schlick Fresnel sky reflection on distant TerrainPass ocean
-  // when M1.5 water suppression is active (`terrain.detail.y > 0`) so the 14..16.1 km WaterPass
-  // fade-out and 16..40 km mid-field ocean transition seamlessly into the horizon (#1319).
+  // Unified ocean surface shading matching WaterPass and OverviewSkirtPass via shared live
+  // octahedral reflectionProbe when M1.5 water suppression is active (`terrain.detail.y > 0`, #7162).
   // Gated by `terrain.detail.y > 0` so M1 flat-water baselines stay bit-for-bit unchanged.
   if (TER_HAS_FAR_OCEAN_REFL && TER_HAS_WATER && TER_HAS_SUPPRESS) {
-    if (shoreWater > 0.01 && terrain.detail.y > 0.0 && distM > 2000.0) {
-      let Vwh = tv3(-in.camRelPos * invDist);
-      let nwh = tv3(tf(-sinTheta), tf(0.0), tf(cosTheta));
-      let ndotvW = clamp(dot(nwh, Vwh), tf(0.001), tf(1.0));
-      let omv = tf(1.0) - ndotvW;
-      let omv2 = omv * omv;
-      let fresnelW = tf(0.02) + tf(0.98) * (omv2 * omv2 * omv);
-      let Rwh = reflect(-Vwh, nwh);
-      let rUp = clamp(dot(Rwh, nwh), tf(0.0), tf(1.0));
-      let omr = max(tf(1.0) - rUp, tf(0.0));
-      let horizonLift = select(tf(0.0), exp2(log2(max(omr, tf(1e-3))) * tf(2.2)), omr > tf(1e-3));
-      let skyLight = clamp(Lh.z * tf(2.5) + tf(0.18), tf(0.0), tf(1.0)) * sunVisH;
-      let sunFwdBase = clamp(dot(Rwh, Lh), tf(0.0), tf(1.0));
-      let sunFwd2 = sunFwdBase * sunFwdBase;
-      let sunFwd = (sunFwd2 * sunFwd2 * sunFwd2) * sunVisH;
-      let skyZenith = tv3(0.10, 0.17, 0.30);
-      let skyHorizon = tv3(0.36, 0.48, 0.66);
-      let skyBase = mix(skyZenith, skyHorizon, horizonLift);
-      let skyReflDay = sunCol * (skyBase * (tf(0.14) + tf(0.86) * skyLight) + tv3(sunFwd * tf(0.24)));
-      let skyReflNight = tv3(0.008, 0.012, 0.022);
-      let skyRefl = mix(skyReflNight, skyReflDay, smoothstep(tf(0.0), tf(0.15), sunVisH));
-      let reflFade = tf(smoothstep(2000.0, 10000.0, distM));
-      let reflWeight = tf(shoreWater) * reflFade * clamp(fresnelW * tf(0.86), tf(0.0), tf(0.88));
-      let specContribution = min(spec, color);
-      outColor = mix(color - specContribution, skyRefl, reflWeight) + specContribution;
+    let oceanBlend = max(smoothstep(2000.0, 9000.0, distM), terrain.ocean.y);
+    if (shoreWater > 0.01 && terrain.detail.y > 0.0 && oceanBlend > 0.001) {
+      let Vw = -in.camRelPos * invDist;
+      let nw = vec3<f32>(-sinTheta, 0.0, cosTheta);
+      let Nwave = oceanMacroWaveNormal(in.detailCoord, frame.time.x, distM, cosTheta, sinTheta);
+      let deepScatter = max(terrain.waterMaterial.rgb * vec3<f32>(0.68, 0.62, 0.68), vec3<f32>(0.0));
+      let distNormOcean = clamp((distM - 1500.0) / 38000.0, 0.0, 1.0);
+      let hasLiveProbe = terrain.ocean.x > 0.5;
+      let unifiedOcean = evaluateUnifiedOceanSurface(
+        Vw,
+        nw,
+        Nwave,
+        vec3<f32>(Lh),
+        vec3<f32>(sunCol),
+        sunVis,
+        distNormOcean,
+        deepScatter,
+        vec3<f32>(0.24, 0.36, 0.56),
+        terrain.ocean.w,
+        hasLiveProbe,
+        oceanProbeTex,
+        oceanProbeSampler,
+      );
+      outColor = mix(outColor, tv3(unifiedOcean), tf(shoreWater * oceanBlend));
     }
   }
   let rawRgb = vec3<f32>(outColor);

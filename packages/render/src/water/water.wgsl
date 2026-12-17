@@ -546,11 +546,12 @@ fn evaluateMacroSwell(
   flyFactor: f32,
   isHero: bool,
 ) -> wvec3 {
-  let mipScale = mix(1.0, 0.52, flyFactor);
+  let distMipRelax = smoothstep(1800.0, 6000.0, distM);
+  let mipScale = mix(1.0, mix(0.52, 1.0, distMipRelax), flyFactor);
   let baseMip = log2(max(distM * 0.0022 * mipScale, 1e-4));
-  let mipA = clamp(baseMip, 0.0, mix(4.5, 3.0, flyFactor));
+  let mipA = clamp(baseMip, 0.0, mix(4.5, mix(3.0, 5.5, distMipRelax), flyFactor));
   // Exact log2(0.0008 / 0.0022) = -1.4594316 avoids a second log2() on every mid/far ocean pixel (#736).
-  let mipB = clamp(baseMip - 1.4594316, 0.0, mix(4.0, 2.8, flyFactor));
+  let mipB = clamp(baseMip - 1.4594316, 0.0, mix(4.0, mix(2.8, 5.0, distMipRelax), flyFactor));
   let driftA = effFlow * (timeS * 1.15);
   let uvA = (worldCoord - driftA) * (4.0 * WATER_INV_DETAIL_PERIOD);
   let rotCoord = vec2<f32>(worldCoord.x - worldCoord.y, worldCoord.x + worldCoord.y);
@@ -652,8 +653,11 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32, kindIdFs: u32, flyFactor: f32, is
     let kindScaleH = wf16(waveKindScaleW(kindIdFs));
     let depthMaskH =
       wf16(0.25) + wf16(0.75) * smoothstep(wf16(0.0), wf16(4.0), wf16(min(max(in.flowDepthCov.z, 0.0), 8.0)));
-    let flyH = wf16(flyFactor);
-    let farCalmH = wf16(1.0) - mix(wf16(0.35), wf16(0.12), flyH) * wf16(smoothstep(2200.0, 4800.0, distM));
+    let camAboveSwell = max(-in.camRelAndAct.z, 0.0);
+    let highAltCalm = 1.0 - smoothstep(1000.0, 2400.0, camAboveSwell);
+    let distSwellCalm = 1.0 - smoothstep(2600.0, 11000.0, distM);
+    let flyH = wf16(flyFactor * distSwellCalm * highAltCalm);
+    let farCalmH = wf16(0.25 + 0.75 * distSwellCalm * highAltCalm);
     let altSwellGainH = wf16(1.0) + wf16(0.65) * flyH;
     let macroAmp =
       wf16(in.camRelAndAct.w) *
@@ -881,7 +885,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var farFade = 1.0;
   if (W_HAS_FAR_LIT) {
     let farStart = max(water.tuning.x, 0.0);
-    let farEnd = max(water.tuning.y, farStart + 1.0);
+    let rawFarEnd = max(water.tuning.y, farStart + 1.0);
+    // Complete WaterPass radial alpha fade strictly ahead of TerrainPass's -10 m -> 0 m lift
+    // (1.09..1.15 * suppressBefore) so the two surfaces never intersect or Z-fight (#7162).
+    let farEnd = farStart + max((rawFarEnd - farStart) * 0.55, 1.0);
     if (farDistSq >= farEnd * farEnd) {
       return vec4<f32>(0.0);
     }
@@ -891,6 +898,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
       }
     }
+  }
+  let camAboveWater = max(-camRelPos.z, 0.0);
+  let altFade = select(
+    1.0,
+    1.0 - smoothstep(OCEAN_ALT_FADE_START_M, OCEAN_ALT_FADE_END_M, camAboveWater),
+    W_CAN_FLY,
+  );
+  if (altFade <= 0.005) {
+    return vec4<f32>(0.0);
   }
   if (!W_HW_DEPTH) {
     let depthDims = vec2<i32>(textureDimensions(sceneDepthTex, 0));
@@ -912,9 +928,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let hasSceneCopy = W_HAS_SCENE_COPY && (water.tuning.w > 0.5);
   let kindIdFs = u32(max(round(in.worldCoordInfo.w), 0.0));
   // Height of camera directly above this water surface: strictly 0 for eye-level (<= 40 m) so
-  // ground/shoreline views remain 100% bit-exact while flying (300–1,500 m AGL) unlocks full
+  // ground/shoreline views remain 100% bit-exact while flying (300–1,200 m AGL) unlocks full
   // multi-scale swells, shallow-turquoise -> deep-cobalt bathymetry, glint sparkle, and whitecaps.
-  let camAboveWater = max(-camRelPos.z, 0.0);
   let flyFactor = select(0.0, smoothstep(40.0, 320.0, camAboveWater), W_CAN_FLY);
   let detail = evaluateSurfaceDetail(in, distM, kindIdFs, flyFactor, isHero);
   var N = detail.xyz;
@@ -971,11 +986,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var bodyCol =
     scatter * (sunCol * (sunVis * wf16(1.35 * max(sunElev, 0.15))) + skyAmbient * wf16(2.0));
   var deepBasin = 0.0;
-  if (flyFactor > 0.001) {
+  let bathyRelax =
+    (1.0 - smoothstep(2800.0, 9500.0, distM)) *
+    (1.0 - smoothstep(950.0, 2000.0, camAboveWater));
+  if (flyFactor > 0.001 && bathyRelax > 0.001) {
     // High-altitude bathymetric absorption gradient: luminous shallow-turquoise shelves
     // transitioning smoothly into rich deep-cobalt basins & open ocean (zero extra fetches).
     let d16 = wf16(min(depthM, 64.0));
-    let flyH = wf16(flyFactor);
+    let flyH = wf16(flyFactor * bathyRelax);
     let shallowShelfH =
       smoothstep(wf16(0.25), wf16(2.2), d16) * (wf16(1.0) - smoothstep(wf16(4.5), wf16(16.0), d16));
     deepBasin = f32(smoothstep(wf16(5.5), wf16(34.0), d16));
@@ -1159,7 +1177,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Near the 0..0.26 m bank contact edge, the rising shore occludes the grazing horizon sky probe
   // so shallow edges blend smoothly into the bank instead of flashing a 1-px sky-probe hairline.
   let shoreHorizonOcc = smoothstep(wf16(0.02), wf16(0.26), wf16(min(depthM, 1.0)));
-  let fresnelAlt = mix(wf16(1.0), wf16(0.78), wf16(flyFactor * deepBasin) * smoothstep(wf16(0.18), wf16(0.65), ndotv));
+  let fresnelAlt = mix(
+    wf16(1.0),
+    wf16(0.78),
+    wf16(flyFactor * bathyRelax * deepBasin) * smoothstep(wf16(0.18), wf16(0.65), ndotv),
+  );
   let fresnel =
     (wf16(0.02) + wf16(0.98) * o2 * o2 * oneMinusV) *
     (wf16(1.0) - foam * wf16(0.85)) *
@@ -1305,6 +1327,35 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     color += emissive * glowDepth;
   }
 
+  // Smoothly converge deep WaterPass ocean to the shared unified ocean shader ahead of both
+  // radial farFade (14 km) and altitude handoff (1.2..2.6 km) so TerrainPass blends invisibly (#7162).
+  let handoffBlend =
+    max(
+      smoothstep(5000.0, 12500.0, distM),
+      select(0.0, smoothstep(1000.0, 2100.0, camAboveWater), W_CAN_FLY),
+    ) * smoothstep(1.5, 10.0, depthM);
+  if (handoffBlend > 0.001 && (!W_HAS_ICE || iceCover < 0.999)) {
+    let nwOcean = safeNormalizeWater(vec3<f32>(in.worldNormal), vec3<f32>(0.0, 0.0, 1.0));
+    let distNormOcean = clamp((distM - 1500.0) / 38000.0, 0.0, 1.0);
+    let unifiedOcean = evaluateUnifiedOceanSurface(
+      vec3<f32>(V),
+      nwOcean,
+      nwOcean,
+      vec3<f32>(L),
+      sunColF,
+      sunVisF,
+      distNormOcean,
+      vec3<f32>(scatter),
+      vec3<f32>(0.24, 0.36, 0.56),
+      1.0,
+      water.oneillWindow.w > 0.5,
+      reflectionProbe,
+      reflectionSampler,
+    );
+    let effHandoff = handoffBlend * (1.0 - iceCover);
+    color = mix(color, wvec3(unifiedOcean), wf16(effHandoff));
+  }
+
   let baseEdgeWidth = select(0.28, 0.14, isHero && hasSceneCopy);
   let edgeWidth = max(baseEdgeWidth, distM * 0.0018);
   var shoreAlpha = wf16(1.0);
@@ -1321,5 +1372,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     mix(baseOpaqueBlend, shoreAlpha, wf16(iceCover)),
     W_HAS_ICE && iceCover > 0.001,
   );
-  return vec4<f32>(waterHdrClamp(vec3<f32>(color)), f32(clamp(opaqueBlend * wf16(farFade), wf16(0.0), wf16(1.0))));
+  return vec4<f32>(
+    waterHdrClamp(vec3<f32>(color)),
+    f32(clamp(opaqueBlend * wf16(farFade * altFade), wf16(0.0), wf16(1.0))),
+  );
 }
