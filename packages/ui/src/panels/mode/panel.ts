@@ -381,7 +381,7 @@ const panel: Panel = {
         h(
           'p',
           { class: 'aw-fly-hint', 'data-role': 'fly-speed-hint' },
-          'Hold ] faster or [ slower · Shift boosts 10× · Page Up / Down steps 10× · Home resets to 10 m/s.',
+          'Hold ] faster, [ slower · Shift 10× · Page Up / Down ×10 · Home 10 m/s',
         ),
       );
       flyTools = h('div', { class: 'aw-fly-tools', 'data-role': 'fly-tools' }, ...rows);
