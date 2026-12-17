@@ -1211,4 +1211,41 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
     expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-p-audio-captions:not([hidden])');
     expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-toast.aw-show');
   });
+
+  it('limits vertical acceleration and keeps horizon pitch calm over bumpy terrain (#7182)', () => {
+    const spec = makeOpenRingSpec();
+    const session = createFlightAutopilotSession();
+    engageAutopilotPreset(session, 'scenic', spec, {
+      pos: { ts0: 10, s: 0, u: 0, h: 300 },
+      look: [0, -0.05],
+    });
+
+    const bumpy = (ts0: number, s: number) =>
+      60 + 25 * Math.sin(((ts0 * 64 + s) * Math.PI * 2) / 220);
+    const dt = 0.05;
+    let prevVz = session.verticalSpeedMps;
+    let maxVertAccel = 0;
+    let minPitch = Number.POSITIVE_INFINITY;
+    let maxPitch = Number.NEGATIVE_INFINITY;
+    let minH = Number.POSITIVE_INFINITY;
+    let maxH = Number.NEGATIVE_INFINITY;
+
+    for (let i = 0; i < 320; i++) {
+      const pose = stepAutopilotSession(session, spec, dt, bumpy, false);
+      expect(pose).not.toBeNull();
+      const accel = Math.abs(session.verticalSpeedMps - prevVz) / dt;
+      if (accel > maxVertAccel) maxVertAccel = accel;
+      prevVz = session.verticalSpeedMps;
+      if (i >= 120 && pose) {
+        if (pose.look[1] < minPitch) minPitch = pose.look[1];
+        if (pose.look[1] > maxPitch) maxPitch = pose.look[1];
+        if (pose.pos.h < minH) minH = pose.pos.h;
+        if (pose.pos.h > maxH) maxH = pose.pos.h;
+      }
+    }
+
+    expect(maxVertAccel).toBeLessThanOrEqual(12.01);
+    expect(maxPitch - minPitch).toBeLessThan(0.05);
+    expect(maxH - minH).toBeLessThan(8);
+  });
 });
