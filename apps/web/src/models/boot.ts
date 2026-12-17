@@ -15,6 +15,7 @@ import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
+import { trackCraftView } from '../craft/mounted-view.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import { createAirTerminal } from './air-terminal.ts';
@@ -244,6 +245,7 @@ export function attachModels(
   let lastSentCount = -1;
   let lastSentRingKey = '';
   let activeCraft: { tier: CraftTier; mounted: boolean } | null = null;
+  const craftView = trackCraftView();
 
   let siteWorker: Worker | null = null;
   let siteWorkerRingKey = '';
@@ -428,6 +430,7 @@ export function attachModels(
         dispatchMissingToWorker(activeSpec, activeRingKey, probe.missing);
       }
     }
+    const hull = craftView.visible && activeCraft?.mounted ? activeCraft : null;
     let count = packModelInstancesInto(
       packedScratch,
       sites,
@@ -438,16 +441,16 @@ export function attachModels(
         fadeStartM,
         maxDistM,
         // Reserve the last slot for the player's hull even in a dense port.
-        maxInstances: activeCraft?.mounted ? maxInstances - 1 : maxInstances,
+        maxInstances: hull ? maxInstances - 1 : maxInstances,
         fixtures:
           airTerminal?.fixtures(activeSpec, cam.pos, () => refresh(sites)) ??
           harborSites(activeRingKey, safeOpts.renderWater === true),
       },
     );
 
-    if (activeCraft?.mounted) {
+    if (hull) {
       const craftPose: MountedCraftModelPose = {
-        tier: activeCraft.tier,
+        tier: hull.tier,
         mounted: true,
         yawRad: cam.yawRad,
       };
@@ -479,6 +482,7 @@ export function attachModels(
 
   const offView = app?.sim?.on('view', (m) => {
     if (stopped || !m || !isFinitePos(m.pos)) return;
+    craftView.update(m.mode);
     lastViewPos = m.pos;
     if (Array.isArray(m.look) && Number.isFinite(m.look[0])) lastYawRad = m.look[0];
     refresh();
@@ -500,6 +504,7 @@ export function attachModels(
       if (stopped || !next?.spec) return;
       const prevRingKey = activeRingKey;
       activeCraft = null;
+      craftView.reset();
       activeSpec = next.spec;
       activeRingKey = safeRingKey(next.spec);
       airTerminal?.clear();
@@ -597,6 +602,7 @@ export function attachModels(
       safeCall(offView);
       safeCall(offCraft);
       safeCall(offCraftBridge);
+      craftView.stop();
       safeCall(offRingChange);
       safeCall(stopSiteWorker);
       safeCall(() => cache.clear());

@@ -16,6 +16,7 @@ import type { App } from '../app.ts';
 import { appendCraftModelInstance, type MountedCraftModelPose } from '../models/packer.ts';
 import { createModelsSender, type ModelsSender } from '../models/render-bridge.ts';
 import { readLatestCraftTelemetry, subscribeCraftTelemetry } from './bridge.ts';
+import { trackCraftView } from './mounted-view.ts';
 
 export const DEFAULT_CRAFT_MODELS_BASE_URL = '/assets/models/';
 const MAX_MANIFEST_BYTES = 512 * 1024;
@@ -145,6 +146,7 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
   let activeRingKey = safeRingKey(activeSpec);
   let lastViewPos: RingPos | null = null;
   let lastYawRad = 0;
+  const craftView = trackCraftView();
   const initialCraft = readLatestCraftTelemetry(app);
   let activeCraft: { tier: CraftTier; mounted: boolean } | null = initialCraft
     ? { tier: initialCraft.tier, mounted: initialCraft.mounted }
@@ -179,7 +181,7 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
   const refresh = (): number => {
     if (stopped || !sender || !manifest || !activeRingKey) return 0;
     let count = 0;
-    if (activeCraft?.mounted) {
+    if (activeCraft?.mounted && craftView.visible) {
       const pose: MountedCraftModelPose = {
         tier: activeCraft.tier,
         mounted: true,
@@ -245,6 +247,7 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
 
   const offView = app?.sim?.on?.('view', (m) => {
     if (stopped || !m || !isFinitePos(m.pos)) return;
+    craftView.update(m.mode);
     lastViewPos = m.pos;
     if (Array.isArray(m.look) && Number.isFinite(m.look[0])) lastYawRad = m.look[0];
     if (activeCraft?.mounted) refresh();
@@ -266,6 +269,7 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
       if (stopped || !next?.spec) return;
       const prevRing = activeRingKey;
       activeCraft = null;
+      craftView.reset();
       activeSpec = next.spec;
       activeRingKey = safeRingKey(next.spec);
       if (isFinitePos(next.spawn)) lastViewPos = next.spawn;
@@ -296,6 +300,7 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
       safeCall(offView);
       safeCall(offCraft);
       safeCall(offBridge);
+      craftView.stop();
       safeCall(offRing);
       lastSentCount = -1;
       lastSentRingKey = '';

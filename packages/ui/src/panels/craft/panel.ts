@@ -363,12 +363,18 @@ const panel: Panel = {
         if (!piloting && craft.tier !== 'none') header.setExpanded(true);
         piloting = craft.tier !== 'none';
         instruments.hidden = !piloting;
-        setText(hintEl, craftTierHint(craft.tier));
-        flyWarn.hidden = state.mode !== 'fly';
         setText(
-          header.summary,
-          state.mode === 'fly' ? 'Free flight · F' : `${craftTierLabel(craft.tier)} · G`,
+          hintEl,
+          locked ? 'Chord flight · vehicle controls paused' : craftTierHint(craft.tier),
         );
+        flyWarn.hidden = locked || state.mode !== 'fly';
+        const summary = locked
+          ? 'Ship · Chord'
+          : state.mode === 'fly'
+            ? 'Free flight · F'
+            : `${craftTierLabel(craft.tier)} · G`;
+        setText(header.summary, summary);
+        setAttr(header.button, 'title', `Choose vehicle: ${summary}`);
       },
       destroy() {
         if (destroyed) return;

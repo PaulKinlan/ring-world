@@ -80,6 +80,12 @@ describe('craft/craft-models lazy craft GLB loader (#4854)', () => {
       mount();
       await vi.waitFor(() => expect(ctrl.refresh()).toBe(1));
       expect(fetchManifest).toHaveBeenCalledTimes(2);
+      const pos = { ts0: 0, s: 0, u: 0, h: 4 };
+      handlers.get('view')?.({ mode: 'fly', pos });
+      mount(); // Paused sim telemetry still reports the equipped tier.
+      expect(ctrl.refresh()).toBe(0);
+      handlers.get('view')?.({ mode: 'walk', pos });
+      expect(ctrl.refresh()).toBe(1);
       handlers.get('ring')?.({ spec: ringSpecFromName('blue-moon').spec });
       expect(ctrl.refresh()).toBe(0);
       mount();
