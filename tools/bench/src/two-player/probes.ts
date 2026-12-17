@@ -1,5 +1,33 @@
 import type { APIRequestContext } from 'playwright';
-import type { ProbeResult, WritePolicyDecision } from './types.ts';
+import type { freshExchange } from './analyze.ts';
+import type {
+  CapturedWsConnection,
+  ProbeResult,
+  TwoPlayerCliOptions,
+  WritePolicyDecision,
+} from './types.ts';
+
+// A public toggle and shard summary can precede the first game tick. Keep moving
+// during warmup: a stationary player need not emit a pose. Arm the exchange timer once.
+export async function waitForPoseExchange(
+  sockets: readonly CapturedWsConnection[],
+  observed: ReturnType<typeof freshExchange>,
+  opts: Pick<TwoPlayerCliOptions, 'timeoutMs' | 'poseWaitMs'>,
+  pulse: () => Promise<void>,
+  now = Date.now,
+): Promise<boolean> {
+  const readyDeadline = now() + opts.timeoutMs;
+  while (!observed(sockets, 'sending')) {
+    if (now() >= readyDeadline) return false;
+    await pulse();
+  }
+  const deadline = now() + opts.poseWaitMs;
+  while (!observed(sockets)) {
+    if (now() >= deadline) return false;
+    await pulse();
+  }
+  return true;
+}
 
 export async function timedProbe(run: () => Promise<void>): Promise<ProbeResult> {
   const start = Date.now();
