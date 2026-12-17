@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
 import { FLY_MODE_TOAST } from './panel.ts';
@@ -296,36 +296,5 @@ describe('mode', () => {
     expect(api.callsOf('setFlySpeedLog10')).toEqual([[2], [3], [4], [5], [4], [1]]);
     ui.destroy();
     expect(key('PageUp')).toBe(true);
-  });
-
-  it('observes an Option hold without taking focus or consuming a chord', async () => {
-    const { ui, panel } = mountFake();
-    await vi.dynamicImportSettled();
-    const hint = () => panel('mode').querySelector('[data-role="shortcut-hints"]');
-    const alt = () =>
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', { code: 'AltLeft', altKey: true, cancelable: true }),
-      );
-    const wait = () => new Promise((resolve) => setTimeout(resolve, 300));
-    const active = document.activeElement;
-    expect(alt()).toBe(true);
-    await wait();
-    expect(hint()?.textContent).toContain('Fly');
-    expect(document.activeElement).toBe(active);
-    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'AltLeft' }));
-    expect(hint()).toBeNull();
-    alt();
-    window.dispatchEvent(
-      new KeyboardEvent('keydown', { code: 'KeyF', altKey: true, shiftKey: true }),
-    );
-    await wait();
-    expect(hint()).toBeNull();
-    ui.update({ mode: 'fly' });
-    ui.flush();
-    alt();
-    await wait();
-    expect(hint()?.textContent).toContain('PgUp');
-    window.dispatchEvent(new Event('blur'));
-    expect(hint()).toBeNull();
   });
 });

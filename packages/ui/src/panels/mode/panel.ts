@@ -463,23 +463,6 @@ const panel: Panel = {
       if (destroyed || isCleanViewActive() || hasOpenModal()) return;
       clearSelectedSpeed();
     };
-    let detachHints: (() => void) | undefined;
-    if (win) {
-      void import('./shortcut-hints.ts')
-        .then(({ attachShortcutHints }) => {
-          if (!destroyed)
-            detachHints = attachShortcutHints(
-              el,
-              state,
-              api,
-              () =>
-                destroyed || isTyping(doc.activeElement) || isCleanViewActive() || hasOpenModal(),
-            );
-        })
-        .catch(() => {
-          /* Keyboard controls work offline without the optional hint strip. */
-        });
-    }
     const onKeyDown = (e: KeyboardEvent): void => {
       if (
         destroyed ||
@@ -547,7 +530,6 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
-        detachHints?.();
         modeGroup.destroy();
         speedGroup?.destroy();
         if (hasSpeedControls && win) {
