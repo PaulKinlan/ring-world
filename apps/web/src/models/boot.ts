@@ -14,11 +14,11 @@ import {
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
-import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from '../craft/mounted-view.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import { createAirTerminal } from './air-terminal.ts';
 import { harborSites } from './harbor.ts';
+import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
 import {
   appendCraftModelInstance,
   MODELS_DRAW_DISTANCE_M,

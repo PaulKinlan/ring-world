@@ -12,10 +12,10 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from '../models/mounted-view.ts';
 import { appendCraftModelInstance, type MountedCraftModelPose } from '../models/packer.ts';
 import { createModelsSender, type ModelsSender } from '../models/render-bridge.ts';
 import { readLatestCraftTelemetry, subscribeCraftTelemetry } from './bridge.ts';
-import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
 
 export const DEFAULT_CRAFT_MODELS_BASE_URL = '/assets/models/';
 const MAX_MANIFEST_BYTES = 512 * 1024;
