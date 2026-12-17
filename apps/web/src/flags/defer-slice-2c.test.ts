@@ -330,6 +330,15 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
     expect(spy.mock.calls[0]?.[1]).toEqual({ mountTrigger: false });
     stop2?.();
 
+    // Reloading directly on /w/ mounts once, without adding the explicit flag trigger.
+    spy.mockClear();
+    const stopShared = livePresenceFlag.apply?.(app);
+    await vi.dynamicImportSettled();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[1]).toEqual({ mountTrigger: false });
+    stopShared?.();
+    expect(spy.mock.results[0]?.value.stop).toHaveBeenCalledOnce();
+
     // Bare `/` arcward:open-live-presence wakes live-presence in-page without reload.
     spy.mockClear();
     env.setPathname('/');
