@@ -1,7 +1,7 @@
 import type { MainToSim, RenderPass, RingPos, RingSpec, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { getTransitLayout, ringContext, stationsNear } from '@arcward/worldgen';
+import { getTransitLayout, ringContext, stationById, stationsNear } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
@@ -27,6 +27,7 @@ import {
   WCAG_MAX_SHADOW_FLICKER_HZ,
   worstSegmentState,
 } from './contract.ts';
+import { currentPlatform } from './platform.ts';
 import {
   attachTransitRideRenderBridge,
   createTransitRideSender,
@@ -284,6 +285,55 @@ describe('transit/boot end-to-end controller (#1355)', () => {
 
     boot.stop();
     expect(boot.getSnapshot().active).toBe(false);
+  });
+
+  it('tracks the visited platform, boards a rim express and returns to the tube hub on foot', () => {
+    const spec = ringSpecFromName(
+      'umber-reach',
+      { ringClass: 'orbital', generator: 'alpine-fjord-v1' },
+      { classAtmosphere: true },
+    ).spec;
+    const ctx = ringContext(spec);
+    const hub = stationById(ctx, 'st:290:0');
+    const rim = stationById(ctx, 'st:292:2');
+    if (!hub || !rim) throw new Error('Missing express stations');
+    const harness = createMockApp(spec, hub.surfacePos);
+    const doc = createFakeDoc();
+    const boot = attachTransitBoot(harness.app, { doc, win: createFakeWin(), intervalMs: 0 });
+    const platform = () => currentPlatform(harness.app, spec);
+    expect(platform()?.timetable.lineClass).toBe('tube');
+    harness.setPos(rim.surfacePos);
+    boot.tick(0.1);
+    expect(platform()?.timetable.lineClass).toBe('rim-wall');
+    const send = (detail: TransitRideActionDetail) =>
+      doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_ACTION_EVENT, { detail }));
+    for (const [from, to, direction] of [
+      [hub, rim, 'spinward'],
+      [rim, hub, 'antispin'],
+    ] as const) {
+      harness.setPos(from.surfacePos);
+      boot.tick(0.1);
+      expect(platform()?.station.id).toBe(from.id);
+      const ids = { fromId: from.id, toId: to.id };
+      send({ action: 'select-station', stationId: to.id });
+      if (boot.getSnapshot().routePreview?.brokenHops) send({ action: 'repair-segment', ...ids });
+      const preview = boot.getSnapshot().routePreview;
+      expect(preview?.rimTerminal).toBe(true);
+      expect(preview?.direction).toBe(direction);
+      send({ action: 'board-route', ...ids, direction });
+      expect(platform()?.ride?.direction).toBe(direction);
+      expect(boot.getSnapshot().ride?.totalDurationS).toBe(preview?.compressedRideS);
+      for (let i = 0; i < 30 && platform()?.ride; i++) boot.tick(1);
+      expect(platform()?.station.id).toBe(to.id);
+      expect(platform()?.ride).toBeNull();
+    }
+    expect(harness.sentSim.at(-2)).toMatchObject({ type: 'setMode', mode: 'walk' });
+    expect(harness.sentSim.at(-1)).toMatchObject({
+      type: 'teleport',
+      pos: { u: hub.surfacePos.u, h: expect.any(Number) },
+    });
+    boot.stop();
+    expect(platform()).toBeUndefined();
   });
 
   it('repairs degraded/broken routes, runs compressed ride telemetry & teleport, respects reduced motion, and clears on ring switch', () => {

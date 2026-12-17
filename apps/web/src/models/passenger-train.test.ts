@@ -2,10 +2,17 @@ import { deltaPosS } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { findTransitRoute, ringContext, stationById } from '@arcward/worldgen';
 import { expect, it } from 'vitest';
-import { createWebTransitTimetableSample, sampleWebTransitTimetableInto } from '../transit/relay-bridge.ts';
+import {
+  createWebTransitTimetableSample,
+  sampleWebTransitTimetableInto,
+} from '../transit/relay-bridge.ts';
 import { createPassengerTrain } from './passenger-train.ts';
 
-const spec = ringSpecFromName('umber-reach', { ringClass: 'orbital', generator: 'alpine-fjord-v1' }, { classAtmosphere: true }).spec;
+const spec = ringSpecFromName(
+  'umber-reach',
+  { ringClass: 'orbital', generator: 'alpine-fjord-v1' },
+  { classAtmosphere: true },
+).spec;
 const ctx = ringContext(spec);
 const start = stationById(ctx, 'st:290:0');
 if (!start) throw new Error('Missing FOM');
@@ -23,7 +30,11 @@ it('docks one coupled pair at the existing platform, clears on distance and retu
   expect(sample(9, true)).toHaveLength(1);
   const approaching = sample(9)[1]?.pos.s;
   const batch = sample(17);
-  expect(batch.map(site => site.modelId)).toEqual(['station/maglev-portal-arch', 'craft/maglev-transit-car', 'craft/maglev-transit-car']);
+  expect(batch.map((site) => site.modelId)).toEqual([
+    'station/maglev-portal-arch',
+    'craft/maglev-transit-car',
+    'craft/maglev-transit-car',
+  ]);
   const [arch, front, rear] = batch;
   if (!arch || !front || !rear) throw new Error('Empty platform');
   expect(front.pos.s).toBeGreaterThan(approaching ?? Infinity);

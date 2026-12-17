@@ -16,6 +16,7 @@ import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
+import { currentPlatform, onPlatformMotion } from '../transit/platform.ts';
 import { createAirTerminal } from './air-terminal.ts';
 import { harborSites } from './harbor.ts';
 import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
@@ -27,6 +28,7 @@ import {
   type MountedCraftModelPose,
   packModelInstancesInto,
 } from './packer.ts';
+import { createPassengerTrain } from './passenger-train.ts';
 import { createModelsSender, type ModelsSender } from './render-bridge.ts';
 import type { ModelSiteWorkerRequest, ModelSiteWorkerResponse } from './site-worker.ts';
 import siteWorkerUrl from './site-worker.ts?worker&url';
@@ -209,6 +211,7 @@ export function attachModels(
   let stopped = false;
   let activeSpec: RingSpec | undefined = app?.spec;
   let activeRingKey = safeRingKey(activeSpec);
+  const passengerTrain = createPassengerTrain(app);
   let airTerminal = createAirTerminal(activeRingKey, app);
   let manifest: ModelManifest | null = null;
   let lastViewPos: RingPos | null = null;
@@ -402,6 +405,7 @@ export function attachModels(
         dispatchMissingToWorker(activeSpec, activeRingKey, probe.missing);
       }
     }
+    const repack = () => refresh(sites);
     const hull = craftView.visible && activeCraft?.mounted ? activeCraft : null;
     let count = packModelInstancesInto(
       packedScratch,
@@ -414,9 +418,14 @@ export function attachModels(
         maxDistM,
         // Reserve the last slot for the player's hull even in a dense port.
         maxInstances: hull ? maxInstances - 1 : maxInstances,
-        fixtures:
-          airTerminal?.fixtures(activeSpec, cam.pos, () => refresh(sites)) ??
-          harborSites(activeRingKey, safeOpts.renderWater === true),
+        fixtures: passengerTrain(
+          activeSpec,
+          cam.pos,
+          airTerminal?.fixtures(activeSpec, cam.pos, repack) ??
+            harborSites(activeRingKey, safeOpts.renderWater === true),
+          currentPlatform(app, activeSpec),
+          repack,
+        ),
       },
     );
 
@@ -570,6 +579,7 @@ export function attachModels(
     stop() {
       if (stopped) return;
       stopped = true;
+      onPlatformMotion(app);
       airTerminal?.clear();
       safeCall(offView);
       safeCall(offCraft);

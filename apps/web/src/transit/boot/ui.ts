@@ -267,7 +267,13 @@ export function syncTransitDialogStrip(
   );
   ui.stripEl.setAttribute('data-generator', state.corridorScratch.generator);
   ui.stripTitleEl.textContent = state.corridorScratch.corridorTitle;
-  ui.stripProfileEl.textContent = state.corridorScratch.tubeProfile;
+  const service = state.timetableScratch;
+  const platform =
+    state.hasTimetable && !state.ride
+      ? ` · ${service.lineClass === 'rim-wall' ? 'Rim express' : 'Tube'}: ${service.doorsOpen ? 'docked' : service.boardingPhase.replace('-', ' ')}`
+      : '';
+  const skip = state.lastSnapshot.reducedMotion ? ' · Ride motion skipped' : '';
+  ui.stripProfileEl.textContent = `${state.corridorScratch.tubeProfile}${platform}${skip}`;
   ui.stripAnchorEl.textContent = state.corridorScratch.anchorSummary;
   const stageLabel =
     state.corridorScratch.relayStage === 'online'
