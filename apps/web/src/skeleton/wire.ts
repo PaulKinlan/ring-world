@@ -509,6 +509,7 @@ export function startSkeleton(
       );
       const appliedResult = await applyBootFlagPhases({
         flags: loadedFlags,
+        pathname: loc?.pathname,
         app,
         defaultNames: new Set(defaults),
         gateWorldOnFirstFrame,

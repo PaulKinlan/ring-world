@@ -223,6 +223,29 @@ describe('alpine-fjord-cable-terminal procedural M3/M5 station generator', () =>
     expect(metrics.usedMaterials.size).toBe(ALPINE_FJORD_CABLE_TERMINAL_MATERIALS.length);
   });
 
+  it('keeps both sheave lines across the 4.5–46.5 m trolley run at every LOD', () => {
+    const { mesh } = buildAlpineFjordCableTerminalModel();
+    expect(analyseMesh(mesh).maxZ).toBeLessThan(51);
+    for (const { positions, indices } of buildLods(mesh, 'station')) {
+      for (const x of [-6.45, 6.45]) {
+        // Count side faces spanning the run, not unused vertices in the shared buffer.
+        let faces = 0;
+        for (let i = 0; i < indices.length; i += 3) {
+          const corners = Array.from(indices.subarray(i, i + 3), (v) => v * 3);
+          if (
+            !corners.every(
+              (v) => Math.hypot((positions[v] ?? 0) - x, (positions[v + 1] ?? 0) - 8.45) < 0.1,
+            )
+          )
+            continue;
+          const zs = corners.map((v) => positions[v + 2] ?? 0);
+          if (Math.min(...zs) <= -0.89 && Math.max(...zs) >= 48) faces++;
+        }
+        expect(faces).toBeGreaterThanOrEqual(6);
+      }
+    }
+  });
+
   it('compiles through loadGeneratorMesh -> buildLods -> GLB deterministically within budget', async () => {
     const genPath = resolve(GEN_DIR, 'alpine-fjord-cable-terminal.ts');
     const loadedA = await loadGeneratorMesh(genPath, 'buildAlpineFjordCableTerminalModel');

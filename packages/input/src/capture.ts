@@ -20,7 +20,7 @@ import {
   type VirtualAction,
 } from './bindings.ts';
 import { type GamepadOptions, PAD, PAD_CODES, shapeStick } from './gamepad.ts';
-import { isMetaEvent, keyPolicy } from './keyboard.ts';
+import { isEditable, isMetaEvent, keyPolicy } from './keyboard.ts';
 import { createWheelLimiter } from './wheel.ts';
 
 export interface DragLookOptions {
@@ -84,8 +84,8 @@ export interface InputOptions {
 }
 
 export interface InputHandle {
-  /** Replace the bindings. Releases everything held, since held keys may now mean something else. */
-  setBindings(b: Bindings): void;
+  /** Replace bindings and release held keys. Priority codes get first refusal before UI shortcuts. */
+  setBindings(b: Bindings, priorityKeys?: ReadonlySet<string>): void;
   /**
    * Release every held key, mouse/touch drag, touch stick, virtual button, and gamepad
    * bit without dispatching a synthetic window `blur`. Preserves monotonic look, wheel,
@@ -170,37 +170,7 @@ const deadZoneOr = (v: number | undefined, fallback: number): number =>
   v !== undefined && Number.isFinite(v) && v >= 0 && v < 1 ? v : fallback;
 const BITS = ACTIONS.map((a) => ACTION_BUTTON_BITS[a]);
 
-interface EditableTargetLike {
-  isContentEditable?: unknown;
-  tagName?: unknown;
-  getAttribute?(name: string): unknown;
-}
-
-const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
-const EDITABLE_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
 const MAX_GAMEPADS = 32;
-
-function isEditable(t: EventTarget | null | undefined): boolean {
-  if (!t || typeof t !== 'object') return false;
-  const el = t as EditableTargetLike;
-  if (el.isContentEditable === true) return true;
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-  if (EDITABLE_TAGS.has(tag)) return true;
-  if (typeof el.getAttribute === 'function') {
-    try {
-      const ce = el.getAttribute('contenteditable');
-      if (typeof ce === 'string') {
-        const norm = ce.trim().toLowerCase();
-        if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
-      }
-      const role = el.getAttribute('role');
-      if (typeof role === 'string' && EDITABLE_ROLES.has(role.trim().toLowerCase())) return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
 
 function eventTarget(e: Event): EventTarget | null {
   if (typeof e.composedPath === 'function') {
@@ -272,6 +242,7 @@ export function startInput(
   const isTargetLocked = (): boolean => Boolean(doc && doc.pointerLockElement === target);
 
   let map = compileBindings(safeOpts.bindings);
+  let priorityKeys: ReadonlySet<string> | undefined;
   /** Codes currently down. A code counts once however many times keydown repeats. */
   const held = new Set<string>();
   /** How many held codes drive each action. */
@@ -916,10 +887,17 @@ export function startInput(
         state.wheelAccum = addFinite(state.wheelAccum, speedDelta);
         publish(e.timeStamp);
       }
-      if (shouldPrevent) e.preventDefault();
+      if (!shouldPrevent) return;
+    } else if (!press(e.code, e.timeStamp, true, e.shiftKey) || policy !== 'bind') {
       return;
     }
-    if (press(e.code, e.timeStamp, true, e.shiftKey) && policy === 'bind') e.preventDefault();
+    e.preventDefault();
+    if (priorityKeys?.has(e.code)) e.stopImmediatePropagation();
+  };
+  // Run only reserved gameplay keys early. The normal guards above must still let
+  // typing, dialogs, composition and native chords reach their original targets.
+  const onPriorityKeyDown = (e: KeyboardEvent): void => {
+    if (priorityKeys?.has(e.code)) onKeyDown(e);
   };
   const onKeyUp = (e: KeyboardEvent): void => {
     if (stopped) return;
@@ -1170,6 +1148,7 @@ export function startInput(
   // so look latency is lowest. Chrome-only today; pointermove elsewhere. Never both.
   const moveEvent = win && 'onpointerrawupdate' in win ? 'pointerrawupdate' : 'pointermove';
 
+  win?.addEventListener('keydown', onPriorityKeyDown, true);
   win?.addEventListener('keydown', onKeyDown);
   win?.addEventListener('keyup', onKeyUp);
   if (dragLookEnabled) {
@@ -1261,9 +1240,10 @@ export function startInput(
         stickListeners.delete(listener);
       };
     },
-    setBindings(b: Bindings): void {
+    setBindings(b: Bindings, priority?: ReadonlySet<string>): void {
       if (stopped) return;
       map = compileBindings(b);
+      priorityKeys = priority;
       releaseAll(performance.now());
     },
     releaseAll(timeMs = performance.now()): void {
@@ -1278,6 +1258,7 @@ export function startInput(
         ev: string,
         fn: EventListenerOrEventListenerObject,
       ): void => safeCall(() => src?.removeEventListener(ev, fn));
+      safeCall(() => win?.removeEventListener('keydown', onPriorityKeyDown, true));
       off(win, 'keydown', onKeyDown as EventListener);
       off(win, 'keyup', onKeyUp as EventListener);
       if (dragLookEnabled) {
