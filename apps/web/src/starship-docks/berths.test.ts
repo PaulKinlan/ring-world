@@ -56,5 +56,10 @@ describe('Zenith inspection deck', () => {
       models: manifest.models.filter((m) => m.id !== 'craft/orbital-shuttle'),
     };
     expect(packModelInstancesInto(out, [], eye, 65536, missing, { fixtures })).toBe(5);
+    const far = { ...berthView(gate, BERTHS[1]), h: gate.h + 650 };
+    const fading = dockFixtures(owner, far, false);
+    if (!fading) throw new Error('Missing distant berths');
+    expect(packModelInstancesInto(out, [], far, 65536, manifest, { fixtures: fading })).toBe(6);
+    expect(out[F.fade]).toBeCloseTo(0.5);
   });
 });
