@@ -74,8 +74,9 @@ describe('controls-guide pure bindings & A11y adaptation', () => {
     expect(kbStd[0]?.rows.find((r) => r.action.includes('Sprint'))?.keys).toBe('Hold Shift');
     expect(kbStd[0]?.rows.find((r) => r.action.includes('Look'))?.keys).toContain('Drag Trackpad');
     expect(kbStd[0]?.rows.find((r) => r.action.includes('Auto-Walk'))?.keys).toBe('V');
-    expect(kbStd[0]?.rows.find((r) => r.action.includes('Walk ↔ Fly'))?.keys).toContain(
-      'Double-Tap Space',
+    expect(kbStd[0]?.rows.find((r) => r.action === 'Walk ↔ Fly')?.keys).toBe('F');
+    expect(kbStd[0]?.rows.find((r) => r.action.includes('Double-Tap Space'))?.owner).toBe(
+      'interaction-v2',
     );
 
     // Verify all Wave 500+ Alt+Shift+0..9 and Alt+Shift+N hotkeys are documented cleanly.
@@ -101,22 +102,22 @@ describe('controls-guide pure bindings & A11y adaptation', () => {
       holdToToggleInput: true,
     });
     expect(kbLeftToggle[0]?.rows.find((r) => r.action.includes('Look'))?.keys).toContain(
-      'Q / E Turn',
+      'Drag Trackpad',
     );
     expect(kbLeftToggle[0]?.rows.find((r) => r.action.includes('Sprint'))?.keys).toBe(
       'Toggle Shift',
     );
-    expect(kbLeftToggle[1]?.rows.find((r) => r.action.includes('Survey'))?.keys).toBe('Toggle G');
+    expect(kbLeftToggle[1]?.rows.find((r) => r.action.includes('Survey'))?.keys).toBe('Toggle E');
 
     const kbRight = buildControlGroups('keyboard', {
       oneHandedPreset: 'right-hand',
       holdToToggleInput: false,
     });
-    expect(kbRight[0]?.rows.find((r) => r.action.includes('Walk / Strafe'))?.keys).toContain(
-      'I J K L',
+    expect(kbRight[0]?.rows.find((r) => r.action.includes('Walk / Strafe'))?.keys).toContain('W');
+    expect(kbRight[0]?.rows.find((r) => r.action.includes('Look'))?.keys).toContain(
+      'Drag Trackpad',
     );
-    expect(kbRight[0]?.rows.find((r) => r.action.includes('Look'))?.keys).toContain('U / O Turn');
-    expect(kbRight[1]?.rows.find((r) => r.action.includes('Survey'))?.keys).toBe('Hold P / Click');
+    expect(kbRight[1]?.rows.find((r) => r.action.includes('Survey'))?.keys).toBe('Hold E');
 
     const touch = buildControlGroups('touch', DEFAULT_CONTROLS_A11Y);
     expect(touch[0]?.rows.some((r) => r.keys.includes('Left Thumb Stick'))).toBe(true);
