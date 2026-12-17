@@ -1,9 +1,9 @@
 # Vehicle banking & chase-target flight, chase-view cockpit HUD, and autopilot weighted-average smoothing
 
-- **Date:** 2026-12-17
-- **Decided by:** Paul
-- **Status:** accepted
-- **Related issues:** #7182, #7183, #7184
+- Status: accepted
+- Date: 2026-12-17
+- Decided by: Paul
+- Related issues: #7182, #7183, #7184
 
 ## Context
 
