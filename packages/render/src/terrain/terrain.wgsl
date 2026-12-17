@@ -148,14 +148,7 @@ fn sincSafe(x: f32) -> f32 {
   return sin(x) / x;
 }
 
-// Flat-water suppression state `(suppressWater, farFloorBlend, bayClearanceM)` at a clamped
-// camera-relative tangent position `(ds, du)` and vertical offset `dz = waterLevel - camH`.
-// Beyond 1600 m (ramping to 3600 m 3D distance), suppressed seabed height clamps at -10 m below
-// sea level so WaterPass never depth-clips while HorizonSkirtPass (-46..-146 m) can never poke
-// through during the 14..16.1 km WaterPass fade-out or under high-altitude Level 7 ocean tiles
-// (#1319). Beyond 180 m, `bayClearanceM` gives shallow submerged bay vertices a smooth grazing
-// depth margin (0.65..2.5 m) so coarse flying-altitude terrain quads never Z-fight or stripe
-// through WaterPass's h = 0 plane, while inside 180 m near refraction and diving stay untouched.
+// Flat-water suppression state `(suppressWater, farFloorBlend, bayClearanceM)` (#1319, #7162).
 fn suppressWaterStateAt(ds: f32, du: f32, dz: f32, suppressBefore: f32) -> vec3<f32> {
   if (suppressBefore <= 0.0) {
     return vec3<f32>(0.0, 0.0, 0.0);
@@ -200,14 +193,7 @@ fn suppressWaterAtCorner(
   return suppressWaterStateAt(cds, cdu, waterLevel - frame.cameraRing.z, suppressBefore);
 }
 
-// Maps a raw height sample to (surfaceHeightM, waterMask, rawHeightM). When `suppressWater == 0.0` (default),
-// matches M1 flat-ocean clamping bit-for-bit on geometry while preserving rawHeightM for smooth
-// sub-quad coastline contouring; when `suppressWater == 1.0` inside 180 m (`bayClearanceM == 0.0`),
-// preserves submerged carved seabeds and drops M1 water mask so WaterPass (#323) wave troughs never
-// clip terrain; across 180..5000 m, `bayClearanceM` guarantees shallow submerged vertices stay
-// cleanly beneath WaterPass's surface without grazing Z-fighting stripes; beyond 1600..3600 m
-// (`farFloorBlend -> 1.0`), keeps a -10 m seabed floor and water mask so WaterPass crossfades
-// cleanly onto TerrainPass ocean without exposing HorizonSkirtPass (#1319).
+// Maps raw height to `(surfaceHeightM, waterMask, rawHeightM)` with disjoint WaterPass suppression (#1319, #7162).
 fn resolveWaterSample(r: f32, waterLevel: f32, sw: vec3<f32>) -> vec3<f32> {
   let isWater = select(0.0, 1.0, r < waterLevel);
   let clamped = max(r, waterLevel);

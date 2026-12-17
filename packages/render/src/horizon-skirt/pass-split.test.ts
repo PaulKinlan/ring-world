@@ -15,9 +15,9 @@ const SPLIT_FILES = [
 ] as const;
 
 const WGSL_SHA256 = {
-  OVERVIEW_SKIRT_SHADER_WGSL: 'b436fc7b81ad726c73eced5d0cd6e87075854b3e42320fc185dd69e6abe816e9',
+  OVERVIEW_SKIRT_SHADER_WGSL: 'efb52dba67e8f5bc8f6ec414266e03c4ca23bcc59f51c8f0da192a5d75323841',
   OVERVIEW_SKIRT_SHADER_F16_WGSL:
-    'd8f06b258cf78d96a787a480b7944a0ac0561c3a781332c45c25dde3f450a0d6',
+    '813dd4ab5f66701add46c26d2a499a12dbba9eafd979a1e61aa299fe6d1749ee',
 } as const;
 
 function sha256(text: string): string {
