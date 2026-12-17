@@ -3364,22 +3364,22 @@
     {
       "id": "station/alpine-fjord-cable-terminal",
       "kind": "station",
-      "file": "station/alpine-fjord-cable-terminal/alpine-fjord-cable-terminal.2bc8ca13.glb",
-      "bytes": 59480,
-      "vertexCount": 4054,
+      "file": "station/alpine-fjord-cable-terminal/alpine-fjord-cable-terminal.c3a7bc2d.glb",
+      "bytes": 65604,
+      "vertexCount": 4698,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 16548,
+          "indexCount": 17688,
           "maxDistanceM": 150
         },
         {
-          "firstIndex": 16548,
+          "firstIndex": 17688,
           "indexCount": 15000,
           "maxDistanceM": 500
         },
         {
-          "firstIndex": 31548,
+          "firstIndex": 32688,
           "indexCount": 3000,
           "maxDistanceM": 1600
         }
@@ -3393,9 +3393,9 @@
         "max": [
           7.739999771118164,
           14.800000190734863,
-          9.550000190734863
+          50.739105224609375
         ],
-        "radius": 14.827354431152344
+        "radius": 51.394752502441406
       },
       "materials": [
         "primary",

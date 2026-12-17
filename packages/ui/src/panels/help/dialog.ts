@@ -196,7 +196,11 @@ export function hydrateHelpDialog(opts: {
         'div',
         {},
         titleHeading,
-        h('p', { class: 'aw-help-sub' }, 'Explore, fly, build, and share anywhere along the ring.'),
+        h(
+          'p',
+          { class: 'aw-help-sub' },
+          'Default controls. Close Help and press ? to search current bindings when enabled.',
+        ),
       ),
       closeBtn,
     ),
