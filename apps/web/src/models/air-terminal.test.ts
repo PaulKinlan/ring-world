@@ -8,9 +8,9 @@ import {
 } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import {
+  ensureGeneratorForSpec,
   findTransitRoute,
   heightAt,
-  registerAllWorldGenerators,
   ringContext,
   stationById,
 } from '@arcward/worldgen';
@@ -29,8 +29,6 @@ import { packModelInstancesInto } from './packer.ts';
 const manifest = JSON.parse(
   readFileSync(new URL('../../../../assets/models/manifest.json', import.meta.url), 'utf8'),
 ) as ModelManifest;
-// Match the model worker even when this file runs alone.
-registerAllWorldGenerators();
 for (const { generator, terminal, vehicle, name, column, from, to, approach } of [
   {
     generator: 'alpine-fjord-v1',
@@ -60,6 +58,8 @@ for (const { generator, terminal, vehicle, name, column, from, to, approach } of
     { ringClass: 'orbital', generator },
     { classAtmosphere: true },
   ).spec;
+  // Match the worker's per-spec lazy registration, not a preloaded catalog.
+  await ensureGeneratorForSpec(spec);
   const ctx = ringContext(spec);
   const start = stationById(ctx, `st:${column}:0`);
   const end = stationById(ctx, `st:${column + 2}:0`);

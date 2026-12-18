@@ -2,6 +2,7 @@ import { type Condition, isRingFault, type RingSpec } from '@arcward/core';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
+import { ensureGeneratorForSpec } from '../generators/lazy.ts';
 import { generateRingHistory } from '../lore/history.ts';
 import {
   classifyFaultScale,
@@ -130,7 +131,7 @@ describe('worldgen-ring-faults (#4934)', () => {
     expect(details.some((d) => d.historyEventId === 'ev-plate-stall')).toBe(true);
   });
 
-  it('places every repair site where it can be reached, walking each route in generator terms', () => {
+  it('places every repair site where it can be reached, walking each route in generator terms', async () => {
     const cases: readonly { label: string; spec: RingSpec }[] = [
       {
         label: 'default first ring (amber-hollow small, failing)',
@@ -172,6 +173,7 @@ describe('worldgen-ring-faults (#4934)', () => {
     ];
 
     for (const c of cases) {
+      await ensureGeneratorForSpec(c.spec);
       const ctx = ringContext(c.spec);
       const faults = ringFaults(ctx);
       expect(faults.length, `${c.label} should have faults`).toBeGreaterThan(0);
