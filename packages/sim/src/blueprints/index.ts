@@ -17,7 +17,7 @@ import {
 import { PROTECTED_ZONE_RADIUS_M } from '../cairns/types.ts';
 import type { World } from '../core/types.ts';
 import { RIM_MARGIN_M } from '../craft/tuning.ts';
-import { getPlayerGround } from '../player/system.ts';
+import { getPlayerGround, isFullRingSpec } from '../player/system.ts';
 import { isProtectedTerraformArea, ringDistanceM } from '../sidekick-terraform/guards.ts';
 import { isValidSidekickIdentifier } from '../sidekick-terraform/undo.ts';
 import { sharedRingContext } from '../water/state.ts';
@@ -45,6 +45,7 @@ export function checkSite(
   const { ring, flags } = world;
   if (!ring || !flags.has('sidekick') || !flags.has('sidekick-build') || !buildingEnabled(world))
     return reject('inactive');
+  if (!isFullRingSpec(ring)) return reject('out-of-bounds');
   const result = validateBlueprint(value);
   if (!result.ok) return result;
   const { blueprint, minS, minU } = result;
@@ -61,11 +62,16 @@ export function checkSite(
     return reject('claimed');
   if (!isPosFinite(anchor) || !isPosFinite(world.view.pos)) return reject('invalid-pos');
   const live = getBuildingLog(world);
-  if (live.parts.length + blueprint.parts.length > Math.min(live.maxParts, BUILDING_MAX_PARTS))
+  if (
+    !Number.isFinite(live.maxParts) ||
+    live.parts.length + blueprint.parts.length > Math.min(live.maxParts, BUILDING_MAX_PARTS)
+  )
     return reject('capacity-full');
 
   const C = ring.circumferenceM;
   const origin = snapBuildingGridPos(anchor, C);
+  if (ringDistanceM(world.view.pos, origin, C) > MAX_BUILDING_PLACE_REACH_M)
+    return reject('out-of-reach');
   const [width, depth] = blueprint.footprintM;
   const ground = getPlayerGround(world, ring);
   const ctx = sharedRingContext(ring);
@@ -80,6 +86,8 @@ export function checkSite(
   } catch {
     return reject('protected-zone');
   }
+  if (!Array.isArray(nearby) || (options.spawnAnchor && !isPosFinite(options.spawnAnchor)))
+    return reject('protected-zone');
   const guards = {
     spawnAnchor: options.spawnAnchor ?? { ts0: 0, s: 0, u: 0, h: 0 },
     featureSource: { featuresNear: () => nearby },
@@ -91,7 +99,11 @@ export function checkSite(
       if (ringDistanceM(world.view.pos, cell, C) > MAX_BUILDING_PLACE_REACH_M)
         return reject('out-of-reach');
       if (isProtectedTerraformArea(ctx, cell, radius, guards)) return reject('protected-zone');
-      if (canBuild && !canBuild(cell, owner)) return reject('claimed');
+      try {
+        if (canBuild && canBuild(cell, owner) !== true) return reject('claimed');
+      } catch {
+        return reject('claimed');
+      }
       if (approxTerrainSlopeRad(ground, cell, C) > BUILDING_MAX_SLOPE_RAD)
         return reject('steep-slope');
     }

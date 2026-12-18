@@ -2,7 +2,11 @@ import { TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { expect, it } from 'vitest';
-import { getBuildingLog, placeWorldBuildingPart } from '../building/system.ts';
+import {
+  getBuildingLog,
+  placeWorldBuildingPart,
+  rollbackWorldBuildingByAuthor,
+} from '../building/system.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import { createFlatGround } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
@@ -140,6 +144,51 @@ it('rejects reach, slope, capacity and late overlap before applying even the fir
   expect(checkSite(world, plan, anchor, 'pilot', options)).toMatchObject({ reason: 'occupied' });
   expect(log.parts).toHaveLength(1);
   expect(log.ops).toHaveLength(1);
+});
+
+it('keeps a negative offset, uses the real building log and rolls back only the checked job', () => {
+  const world = site();
+  const bp = { ...plan, parts: [{ ...part, s: -1, mat: 0 }, part] };
+  const checked = checkSite(world, bp, anchor, 'pilot', options);
+  if (!checked.ok) throw new Error(checked.reason);
+  expect(checked.ops[0]?.pos.s).toBe(anchor.s - 2);
+  expect(getBuildingLog(world).ops).toHaveLength(0);
+  for (const op of checked.ops) expect(placeWorldBuildingPart(world, op).placed).toBe(true);
+  expect(rollbackWorldBuildingByAuthor(world, 'agent:sidekick:pilot:6').removedOps).toBe(0);
+  expect(rollbackWorldBuildingByAuthor(world, 'agent:sidekick:pilot:7').removedOps).toBe(2);
+});
+
+it('fails closed on invalid positions and missing permission or protection data', () => {
+  const world = site();
+  expect(checkSite(world, plan, { ...anchor, s: NaN }, 'pilot', options)).toMatchObject({
+    reason: 'invalid-pos',
+  });
+  expect(
+    checkSite(world, plan, anchor, 'pilot', {
+      ...options,
+      canBuild: () => {
+        throw new Error('offline');
+      },
+    }),
+  ).toMatchObject({ reason: 'claimed' });
+  expect(
+    checkSite(world, plan, anchor, 'pilot', {
+      featureSource: {
+        featuresNear: () => {
+          throw new Error('unavailable');
+        },
+      },
+    }),
+  ).toMatchObject({ reason: 'protected-zone' });
+  expect(
+    validateBlueprint({
+      ...plan,
+      parts: [
+        { ...part, h: -11 },
+        { ...part, h: 11 },
+      ],
+    }),
+  ).toMatchObject({ reason: 'height' });
 });
 
 it('validates 512 parts within the 2 ms budget (10x test ceiling)', async () => {
