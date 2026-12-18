@@ -2,8 +2,8 @@
 /** Design 77 §3. Match the sim building grid and catalogue without importing layer 1. */
 export const BLUEPRINT_GRID_M = 2;
 export const BLUEPRINT_STEP_H_M = 1.5;
-export const BLUEPRINT_MAX_PARTS = 512;
-export const BLUEPRINT_MAX_FOOTPRINT_M = 64;
+const BLUEPRINT_MAX_PARTS = 512;
+const BLUEPRINT_MAX_FOOTPRINT_M = 64;
 export const BLUEPRINT_MAX_HEIGHT_M = 32;
 
 const partKinds = [
@@ -16,7 +16,7 @@ const partKinds = [
 export type BuildingPartKind = (typeof partKinds)[number];
 
 /** Design 77 §3: signed cell offsets from an anchor, not world metres. */
-export interface BlueprintPart {
+interface BlueprintPart {
   kind: BuildingPartKind;
   s: number;
   u: number;
