@@ -114,30 +114,39 @@ export function attachAudioSoundscape(
   let footstepCadence: FootstepCadenceState | undefined;
   const probeClient = createAudioWorldProbeClient();
 
-  const readDirectorActive = (): boolean => {
-    if (Array.isArray(app?.flags) && app.flags.includes('audio-director')) return true;
+  type DirectorStatus = { active?: boolean; traversal?: { active?: boolean } };
+  const readDirector = (): DirectorStatus | undefined => {
     try {
-      if (
+      return (
+        globalThis as typeof globalThis & {
+          __arcwardAudioDirector?: { getStatus?: () => DirectorStatus };
+        }
+      )[AUDIO_DIRECTOR_GLOBAL_KEY]?.getStatus?.();
+    } catch {
+      return undefined;
+    }
+  };
+  const readDirectorActive = (status: DirectorStatus | undefined): boolean => {
+    if (
+      status?.active === true ||
+      (Array.isArray(app?.flags) && app.flags.includes('audio-director'))
+    )
+      return true;
+    try {
+      return (
         typeof document !== 'undefined' &&
         document.documentElement?.getAttribute?.(AUDIO_DIRECTOR_ACTIVE_ATTR) === 'on'
-      ) {
-        return true;
-      }
-    } catch {
-      // Ignore restricted document attribute access.
-    }
-    try {
-      const globalCtrl = (
-        globalThis as unknown as {
-          __arcwardAudioDirector?: { getStatus?: () => { readonly active?: boolean } };
-        }
-      )[AUDIO_DIRECTOR_GLOBAL_KEY];
-      return globalCtrl?.getStatus?.()?.active === true;
+      );
     } catch {
       return false;
     }
   };
-  let directorActive = readDirectorActive();
+  const initialDirector = readDirector();
+  let directorActive = readDirectorActive(initialDirector);
+  // The flag alone does not mean the traversal worklet loaded. Keep material
+  // footsteps available on startup and if the director falls back or stops.
+  let traversalActive = directorActive && initialDirector?.traversal?.active === true;
+  const stepVolume = () => (traversalActive ? 0 : FOOTSTEP_BASE_VOLUME);
   const effectiveSoundscapeVolume = () =>
     SOUNDSCAPE_BASE_VOLUME * (directorActive ? SOUNDSCAPE_WITH_DIRECTOR_DUCK : 1);
 
@@ -150,7 +159,7 @@ export function attachAudioSoundscape(
       // Ignore handle volume update errors.
     }
     try {
-      footstepHandle?.setVolume(FOOTSTEP_BASE_VOLUME * prefs.effectsGain * muteFactor);
+      footstepHandle?.setVolume(stepVolume() * prefs.effectsGain * muteFactor);
     } catch {
       // Ignore footstep volume update errors.
     }
@@ -158,13 +167,14 @@ export function attachAudioSoundscape(
 
   const onDirectorStatus = (ev: Event) => {
     if (disposed) return;
-    const detail = (ev as CustomEvent<{ active?: unknown }> | undefined)?.detail;
-    const next =
-      detail && typeof detail === 'object' && Object.hasOwn(detail, 'active')
-        ? detail.active === true
-        : readDirectorActive();
-    if (next === directorActive) return;
+    const status = (ev as CustomEvent<DirectorStatus>).detail ?? readDirector();
+    const next = status?.active ?? readDirectorActive(status);
+    const traversal = next && status?.traversal?.active === true;
+    if (next === directorActive && traversal === traversalActive) return;
+    if (traversal !== traversalActive && audioMod)
+      footstepCadence = audioMod.createFootstepCadence();
     directorActive = next;
+    traversalActive = traversal;
     applyOutputGains();
   };
   try {
@@ -358,7 +368,7 @@ export function attachAudioSoundscape(
       }
     }
 
-    if (footstepHandle && footstepCadence) {
+    if (!traversalActive && footstepHandle && footstepCadence) {
       if (teleported || craftResolved.resetFootstepCadence) {
         footstepCadence = audioMod.createFootstepCadence();
       }
@@ -461,7 +471,7 @@ export function attachAudioSoundscape(
           });
           handle = active;
           const activeSteps = audioMod.startFootstepAudio(audioCtx, {
-            volume: FOOTSTEP_BASE_VOLUME * a11y.effectsGain * muteFactor,
+            volume: stepVolume() * a11y.effectsGain * muteFactor,
             seed: spec.seed ?? 0x9e37_79b9,
             initialParams: {
               airDensity: density,
