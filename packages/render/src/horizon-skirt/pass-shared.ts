@@ -7,6 +7,7 @@ import {
 } from '@arcward/core';
 import { lightWgsl } from '@arcward/light';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { OCEAN_SURFACE_WGSL } from '../water/ocean-surface.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { SKIRT_INNER_MIN_M } from './geometry.ts';
 import skirtBodyWgsl from './skirt.wgsl?raw';
@@ -35,7 +36,7 @@ export interface OverviewSkirtOptions {
 
 /** Composes the horizon skirt shader with optional hardware `shader-f16` sky/reflection math. */
 export function buildOverviewSkirtShaderWgsl(enableF16: boolean): string {
-  const base = `${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${OCTAHEDRAL_WGSL}\n${skirtBodyWgsl}`;
+  const base = `${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${OCTAHEDRAL_WGSL}\n${OCEAN_SURFACE_WGSL}\n${skirtBodyWgsl}`;
   if (!enableF16) return base;
   return `enable f16;\n${base
     .replace('alias skf16 = f32;', 'alias skf16 = f16;')

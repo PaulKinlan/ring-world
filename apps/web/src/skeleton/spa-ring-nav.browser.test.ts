@@ -9,16 +9,6 @@ import {
   type SpaWindowLike,
 } from './spa-ring-nav.ts';
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function waitUntil(pred: () => boolean, maxWaitMs = 1500): Promise<boolean> {
-  const deadline = Date.now() + maxWaitMs;
-  while (!pred() && Date.now() < deadline) {
-    await sleep(16);
-  }
-  return pred();
-}
-
 function createBrowserHarness(initialPath = '/r/amber-hollow') {
   const origin = window.location.origin;
   let href = `${origin}${initialPath}`;
@@ -68,6 +58,7 @@ function createBrowserHarness(initialPath = '/r/amber-hollow') {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   document.documentElement.classList.remove('aw-clean', 'aw-reduced-motion');
   document.body.classList.remove('aw-clean', 'aw-reduced-motion');
   document.documentElement.removeAttribute('data-aw-vt');
@@ -77,22 +68,26 @@ afterEach(() => {
 describe('spa-ring-nav real Chromium View Transitions (#6625)', () => {
   it('runs native document.startViewTransition on solo /r/* swaps and cleans up data-aw-vt', async () => {
     const h = createBrowserHarness('/r/amber-hollow');
+    const startSpy = vi.spyOn(document, 'startViewTransition');
     const outcome = navigateRingUrl('/r/velvet-ridge?terrainVersion=2', {
       app: h.app,
       win: h.win,
     });
     expect(outcome).toBe('spa');
 
-    const applied = await waitUntil(() => h.updates.length === 1);
-    expect(applied).toBe(true);
+    expect(startSpy).toHaveBeenCalledOnce();
+    const result = startSpy.mock.results[0];
+    if (result?.type !== 'return') throw new Error('Expected a native ViewTransition');
+    const transition = result.value;
+    expect(document.documentElement.getAttribute('data-aw-vt')).toBe('ring-swap');
+    // Dispatch precedes Chromium's snapshot and update; neither has a 1.5 s deadline.
+    await Promise.all([transition.updateCallbackDone, transition.finished]);
+    expect(h.updates).toHaveLength(1);
     expect(h.updates[0]?.address.ring).toBe('velvet-ridge');
     expect(h.updates[0]?.spec.terrainVersion).toBe(2);
 
-    if (typeof document.startViewTransition === 'function') {
-      expect(document.getElementById(SPA_RING_VIEW_TRANSITION_STYLE_ID)).not.toBeNull();
-    }
-    const cleaned = await waitUntil(() => !document.documentElement.hasAttribute('data-aw-vt'));
-    expect(cleaned).toBe(true);
+    expect(document.getElementById(SPA_RING_VIEW_TRANSITION_STYLE_ID)).not.toBeNull();
+    expect(document.documentElement.hasAttribute('data-aw-vt')).toBe(false);
   });
 
   it('bypasses native startViewTransition synchronously under Clean View and Reduced Motion', () => {
@@ -115,7 +110,5 @@ describe('spa-ring-nav real Chromium View Transitions (#6625)', () => {
     expect(h2.updates).toHaveLength(1);
     expect(h2.updates[0]?.address.ring).toBe('solace-crest');
     if (startSpy) expect(startSpy).not.toHaveBeenCalled();
-
-    startSpy?.mockRestore();
   });
 });

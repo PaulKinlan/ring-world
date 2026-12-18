@@ -77,6 +77,21 @@ describe('createShotSettleTracker (#858)', () => {
     ).toBe(false);
   });
 
+  it('distinguishes missing render telemetry from missing terrain samples without granting grace (#7107)', () => {
+    const tracker = createShotSettleTracker({ fullSettle: false });
+    const now = 625_290; // #7107: even the 120 s deadline callback ran late.
+    const queued: ObsRecord = { k: 'count', n: tilesMetric('queued'), th: 'render', t: 1, v: 1 };
+    tracker.ingest([{ ...queued, th: 'main' }], now - 50);
+    expect(tracker.evaluateTimeout(0, now - 20).message).toContain('lastRenderAgeMs=none');
+
+    // Even a recent render batch is not a terrain flush without the resident gauge.
+    expect(tracker.ingest([queued], now - 10)).toBe(false);
+    const decision = tracker.evaluateTimeout(0, now);
+    expect(decision.timedOut).toBe(true);
+    expect(decision.message).toContain('625290 ms (flushes=0');
+    expect(decision.message).toContain('lastRenderAgeMs=10');
+  });
+
   it('times out when the renderer stops flushing at all (a hang)', () => {
     const tracker = createShotSettleTracker({ fullSettle: false });
     expect(tracker.ingest(flushRecords(40, 12, 40), 10_000)).toBe(false);

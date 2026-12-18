@@ -661,9 +661,9 @@ export function attachSharedEdits(
     renderActivityFeed();
   };
 
-  const readLivePos = () => {
+  const readPos = () => {
     try {
-      return app?.readLiveView?.()?.pos;
+      return app?.readLiveView?.()?.pos ?? app?.readCurrentView?.()?.pos;
     } catch {
       return undefined;
     }
@@ -683,7 +683,7 @@ export function attachSharedEdits(
     fetchFn: safeOpts.fetchFn,
     now: safeOpts.now,
     pollIntervalMs: safeOpts.pollIntervalMs,
-    readPos: readLivePos,
+    readPos,
     doc,
     win,
     onStatusChange: (st) => {
@@ -697,7 +697,7 @@ export function attachSharedEdits(
     },
   });
 
-  const initialPos = readLivePos();
+  const initialPos = readPos();
   if (initialPos) client.setPosition(initialPos);
 
   const setOpen = (next: boolean): void => {

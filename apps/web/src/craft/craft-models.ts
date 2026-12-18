@@ -11,8 +11,8 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
+import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from '../models/mounted-view.ts';
 import { appendCraftModelInstance, type MountedCraftModelPose } from '../models/packer.ts';
 import { createModelsSender, type ModelsSender } from '../models/render-bridge.ts';
 import { readLatestCraftTelemetry, subscribeCraftTelemetry } from './bridge.ts';
@@ -73,33 +73,6 @@ function sanitizeBaseUrl(raw: unknown): string {
   return trimmed;
 }
 
-function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
-  return (
-    pos != null &&
-    typeof pos === 'object' &&
-    !Array.isArray(pos) &&
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
-  );
-}
-
-function safeYaw(look: readonly number[] | null | undefined, fallback = 0): number {
-  const yaw = Array.isArray(look) ? look[0] : undefined;
-  return typeof yaw === 'number' && Number.isFinite(yaw) ? yaw : fallback;
-}
-
-function safeRingKey(spec: RingSpec | null | undefined): string {
-  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
-  try {
-    const rk = ringKey(spec);
-    return typeof rk === 'string' ? rk : '';
-  } catch {
-    return '';
-  }
-}
-
 async function defaultFetchManifest(baseUrl: string): Promise<ModelManifest | null> {
   if (typeof fetch !== 'function') return null;
   const url = `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}manifest.json`;
@@ -145,6 +118,7 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
   let activeRingKey = safeRingKey(activeSpec);
   let lastViewPos: RingPos | null = null;
   let lastYawRad = 0;
+  const craftView = trackCraftView();
   const initialCraft = readLatestCraftTelemetry(app);
   let activeCraft: { tier: CraftTier; mounted: boolean } | null = initialCraft
     ? { tier: initialCraft.tier, mounted: initialCraft.mounted }
@@ -179,7 +153,7 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
   const refresh = (): number => {
     if (stopped || !sender || !manifest || !activeRingKey) return 0;
     let count = 0;
-    if (activeCraft?.mounted) {
+    if (activeCraft?.mounted && craftView.visible) {
       const pose: MountedCraftModelPose = {
         tier: activeCraft.tier,
         mounted: true,
@@ -225,6 +199,9 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
         } catch {
           // Isolate telemetry failures.
         }
+      })
+      .finally(() => {
+        if (!manifest) manifestPromise = null;
       });
     return manifestPromise;
   };
@@ -234,16 +211,15 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
     const prevTier = activeCraft?.tier;
     const prevMounted = activeCraft?.mounted ?? false;
     activeCraft = { tier, mounted };
-    if (isModelCraft(tier, mounted) && !manifest) {
-      void ensureManifest();
-    }
     if (prevTier !== tier || prevMounted !== mounted) {
+      if (isModelCraft(tier, mounted) && !manifest) void ensureManifest();
       refresh();
     }
   };
 
   const offView = app?.sim?.on?.('view', (m) => {
     if (stopped || !m || !isFinitePos(m.pos)) return;
+    craftView.update(m.mode);
     lastViewPos = m.pos;
     if (Array.isArray(m.look) && Number.isFinite(m.look[0])) lastYawRad = m.look[0];
     if (activeCraft?.mounted) refresh();
@@ -264,6 +240,8 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
     offRing = app?.onRingChange?.((next) => {
       if (stopped || !next?.spec) return;
       const prevRing = activeRingKey;
+      activeCraft = null;
+      craftView.reset();
       activeSpec = next.spec;
       activeRingKey = safeRingKey(next.spec);
       if (isFinitePos(next.spawn)) lastViewPos = next.spawn;
@@ -294,6 +272,7 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
       safeCall(offView);
       safeCall(offCraft);
       safeCall(offBridge);
+      craftView.stop();
       safeCall(offRing);
       lastSentCount = -1;
       lastSentRingKey = '';

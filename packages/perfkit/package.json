@@ -14,7 +14,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
-    "test": "vitest run",
-    "test:node": "vitest run"
+    "test": "node ../../tools/check/src/run-vitest.ts run",
+    "test:node": "node ../../tools/check/src/run-vitest.ts run"
   }
 }

@@ -27,7 +27,7 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-telemetry-notice,
   display: none;
 }
 .aw-panel.aw-p-telemetry-notice:has(.aw-privacy-card:not([hidden])) {
-  padding: 0.65em 0.85em;
+  padding: 0.58em 0.8em;
   border-radius: var(--aw-radius);
   max-height: 65dvh;
   overflow-y: auto;
@@ -241,12 +241,20 @@ const panel: Panel = {
     acquireStyle(doc);
 
     const cardId = uid('privacy');
-    const status = h('p', { class: 'aw-privacy-status', tabindex: '-1' });
+    const status = h('p', { id: `${cardId}-status`, class: 'aw-privacy-status', tabindex: '-1' });
     const copy = h('p', { class: 'aw-privacy-copy' });
-    const note = h('p', { class: 'aw-privacy-note' });
+    const note = h('p', { id: `${cardId}-note`, class: 'aw-privacy-note' });
     const toggleBtn = gpc
       ? null
-      : h('button', { type: 'button', 'data-action': 'toggle' }, 'Turn off');
+      : h(
+          'button',
+          {
+            type: 'button',
+            'data-action': 'toggle',
+            'aria-describedby': `${cardId}-status ${cardId}-note`,
+          },
+          'Turn off',
+        );
     const dismissBtn = h('button', { type: 'button', 'data-action': 'dismiss' }, 'Got it');
     const actions = h(
       'div',
@@ -255,7 +263,7 @@ const panel: Panel = {
     );
     const card = h(
       'div',
-      { id: cardId, class: 'aw-privacy-card' },
+      { id: cardId, class: 'aw-privacy-card', role: 'group', 'aria-label': 'Privacy' },
       status,
       copy,
       ...(gpc ? [] : [note]),

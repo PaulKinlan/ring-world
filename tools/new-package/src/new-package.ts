@@ -140,7 +140,7 @@ export function newPackage(o: NewPackageOptions): string {
     scripts: {
       typecheck: 'tsc --noEmit -p tsconfig.json',
       lint: 'biome check .',
-      test: 'vitest run --passWithNoTests',
+      test: 'node ../../tools/check/src/run-vitest.ts run --passWithNoTests',
     },
   };
   writeFileSync(join(dir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`);

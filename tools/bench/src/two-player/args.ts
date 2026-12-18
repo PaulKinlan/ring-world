@@ -19,8 +19,8 @@ Options:
   --read-only               Force strictly read-only smoke run even on local dev
   --flags <csv>             Append feature flags (e.g. shared-world-sync,shared-edits)
   --keep-writes             Keep temporary smoke cairn in local/preview D1 after verification
-  --timeout-ms <ms>         Boot & shard/summary timeout (default 30000)
-  --pose-wait-ms <ms>       Wait window after Go Public for bidirectional pose frames (default 8000)
+  --timeout-ms <ms>         Per-stage timeout for boot, join, visibility and pose warmup (default 30000)
+  --pose-wait-ms <ms>       Bidirectional pose window once both players send (default 8000)
   --poll-timeout-ms <ms>    Wait window for cross-player write read-back (default 20000)
   --headed                  Launch headed Chromium (default headless)
   --headless                Launch headless Chromium
@@ -42,7 +42,7 @@ function clampInt(
   return n;
 }
 
-function mergeQueryFlags(parsed: URL, extraCsv: string | undefined): void {
+export function mergeQueryFlags(parsed: URL, extraCsv: string | undefined): void {
   if (!extraCsv) return;
   const additions = extraCsv
     .split(',')
@@ -249,6 +249,8 @@ export function parseTwoPlayerArgs(argv: readonly string[]): TwoPlayerCliOptions
     );
   }
   mergeQueryFlags(parsed, flagsCsv);
+  // Both players must supply the canonical proof for the repairs read probe.
+  mergeQueryFlags(parsed, 'ring-repairs');
 
   const timeoutMs = clampInt(timeoutRaw, 30_000, 3_000, 180_000);
   if (timeoutMs === null) return failArgs('Invalid --timeout-ms (must be integer 3000..180000)');

@@ -48,6 +48,8 @@ Production hosts (`arcward.app`, `*.arcward.app`, `arcward.kinlan-test.workers.d
 
 ## What the JSON checks verify
 
+The CLI adds `ring-repairs` so each browser supplies its own `x-arcward-ring-spec` proof. `reconnect`, `repairsSnapshot` and `spectatorDenied` report `status`, `elapsedMs` and a reason on failure or skip. Only the spectator probe skips in read-only mode. The build and dig round trips test HTTP, not the in-game controls (manual trial, #7090).
+
 | Check | Requirement | Failure meaning |
 | --- | --- | --- |
 | `sameShard` | Both players connect primary (non-`ro=1`) `/_/w/:ringKey/shard/:rs/:ru/ws` with identical `ringKey`, `rs`, and `ru`. | Split shards or mismatched region coordinates. |
@@ -56,6 +58,9 @@ Production hosts (`arcward.app`, `*.arcward.app`, `arcward.kinlan-test.workers.d
 | `sameRingKey` | Every `/_/w/:ringKey/...` HTTP and WebSocket request across both players uses a single canonical `ringKey`. | Route key split (for example ring name vs canonical key across subsystems). |
 | `noExplorerLocal` | Zero HTTP URLs, request bodies, WebSocket URLs, or sent WebSocket frames carry `explorer-local`. | Placeholder viewer or author identifier leaked on `/w/` traffic. |
 | `readOnlySafety` | In `read-only` mode, zero non-heartbeat mutating `/_/w/` requests occur. | Unexpected client write on read-only / production check. |
+| `reconnect` | B hides, reloads, stays hidden, goes public again and gets a fresh shard and two-human summary. Both exchange new poses on the same primary shard. | Lost visibility preference, stale sockets or missing poses. |
+| `repairsSnapshot` | Both contexts read the target ring’s fault totals. B’s `/repairs/events?once=1` first SSE frame is a matching `snapshot`. | Invalid proof, unavailable stream or inconsistent totals (including concurrent work). |
+| `spectatorDenied` | Write mode only: a cookie-free POST on the approved origin uses the Sill Weir v2 `ls-8` fixture, even if the players’ ring has no faults. Requires `403 read_only` and no `Set-Cookie`. | Authorization regression, cookie issued or fixture rejected before authorization. |
 | `writes` | When `writeMode === "write"`, cairn + dig round-trips from Player A appear cleanly on Player B. | D1 write/read-back failure or rejected op payload. |
 
 ## Exit codes and flags
