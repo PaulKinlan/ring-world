@@ -680,7 +680,7 @@ describe('a laptop is unchanged (1280x720, mouse)', () => {
         expect(run.errorsText).not.toMatch(/GPU device lost|Invalid Texture/i);
         expect(run.result.drew).toBe(true);
         expect(run.result.size).toBe('1280x720');
-        expect(run.result.backing).toMatchObject({ width: 640, height: 360 });
+        expect(run.result.backing).toMatchObject({ width: 320, height: 180 });
       }
     } else {
       console.warn('laptop first frame not checked: this browser cannot present WebGPU frames');

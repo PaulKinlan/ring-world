@@ -302,6 +302,7 @@ describe('instant-class-switch integration (#179)', () => {
       }, SWAP_WAIT);
       expect(finalView.mode).toBe('fly');
       expect(finalView.look[1]).toBeCloseTo((40 * Math.PI) / 180, 2);
+      expect(sk.app.backingSize).toMatchObject({ width: 320, height: 180 });
       expect(obsErrors).toEqual([]);
       expect(pageErrors).toEqual([]);
       expect(message.hidden).toBe(true);
