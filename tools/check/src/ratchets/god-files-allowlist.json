@@ -278,7 +278,6 @@
   "packages/ui/workbench/all-panels.ts": 964,
   "packages/ui/workbench/m3-m6.ts": 1169,
   "packages/worldgen/src/caves/sdf.ts": 759,
-  "packages/worldgen/src/context/ring-context.ts": 866,
   "packages/worldgen/src/ecology/migration.ts": 647,
   "packages/worldgen/src/fauna/place.ts": 680,
   "packages/worldgen/src/features/sector.ts": 834,
