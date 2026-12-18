@@ -92,7 +92,7 @@ interface Page {
 }
 
 /** The page as main.ts starts it, at /r/<ring> with `search` (no flags unless given). */
-function boot(search = ''): Page {
+function boot(search = '', dpr = 0.5): Page {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;display:block';
   canvas.tabIndex = 0;
@@ -112,7 +112,7 @@ function boot(search = ''): Page {
     // Keep the real CSS viewport, emulated devicePixelRatio and render worker. Only
     // reduce the initial drawing buffer: phone controls and laptop parity don't need
     // full-resolution WebGPU work competing with Vitest's heartbeat (#6374, #6457).
-    dpr: 0.5,
+    dpr,
   });
   const views: View[] = [];
   sk.app.sim?.on('view', (m) => views.push(m));
@@ -569,7 +569,8 @@ const LAZY_FLAG_TO_PANEL: readonly (readonly [flagName: string, panelId: string]
 ];
 
 async function laptopPage(search: string) {
-  const p = boot(search);
+  // Both parity boots keep the 1280×720 layout but draw only 320×180 (#7251).
+  const p = boot(search, 0.25);
   expect(await p.sk.app.started).toBe(true);
   expect(await p.sk.applied).toBe(true);
   await until(

@@ -237,6 +237,8 @@ describe('instant-class-switch integration (#179)', () => {
           reload: null,
           genWorkers: 1,
           quality: 'low',
+          // Exercise real swaps without full-size render targets on SwiftShader (#7251).
+          dpr: 0.5,
           urlSyncMs: 0,
         },
         allFlags(),
@@ -254,7 +256,8 @@ describe('instant-class-switch integration (#179)', () => {
       expect(await sk.app.started).toBe(true);
       await sk.app.ringReady;
       expect(await sk.applied).toBe(true);
-      await sk.app.firstFrame;
+      expect(await sk.app.firstFrame).toBeGreaterThan(0);
+      expect(canvas.getBoundingClientRect()).toMatchObject({ width: 640, height: 360 });
 
       const select = await waitForSelector<HTMLSelectElement>('[data-panel="ring-picker"] select');
       expect(select.value).toBe('great');
