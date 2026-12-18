@@ -137,6 +137,7 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
       actorKind: string | null;
     }[] = [];
     const shardNs = makeFakeNamespace((doName, req) => {
+      expect(req.headers.get('x-arcward-shard')).toBe(doName);
       calls.push({
         doName,
         url: req.url,
@@ -174,6 +175,7 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
       'https://arcward.app/_/w/Amber-Hollow/shard/-1/2/ws?authorId=guest:ada',
       {
         headers: {
+          'x-arcward-shard': 'v1:another-ring:1:0',
           Upgrade: 'websocket',
           Origin: 'https://arcward.app',
         },
