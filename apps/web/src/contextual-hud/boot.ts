@@ -41,14 +41,15 @@ export const CONTEXTUAL_HUD_CSS = `
 html[data-chud-active="true"] [data-panel="thermals"],
 html[data-chud-active="true"] [data-panel="caves-hud"],
 html[data-chud-active="true"] [data-panel="weather-hud"],
-html[data-chud-active="true"] [data-panel="craft"],
+/* The picker is an action, not telemetry. Only fade its instruments. */
+html[data-chud-active="true"] [data-panel="craft"] .aw-craft-instruments,
 html[data-chud-active="true"] .aw-flight-deck {
   transition: opacity 220ms ease, transform 220ms ease, visibility 0s linear 0s;
 }
 html[data-chud-active="true"][data-chud-thermals="hide"] [data-panel="thermals"]:not([hidden]),
 html[data-chud-active="true"][data-chud-caves="hide"] [data-panel="caves-hud"]:not([hidden]),
 html[data-chud-active="true"][data-chud-weather="hide"] [data-panel="weather-hud"]:not([hidden]),
-html[data-chud-active="true"][data-chud-craft="hide"] [data-panel="craft"]:not([hidden]) {
+html[data-chud-active="true"][data-chud-craft="hide"] .aw-craft-instruments:not([hidden]) {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -119,14 +120,14 @@ body:has(.aw-ui.aw-clean) .aw-chud-peek-pill {
   html[data-chud-active="true"] [data-panel="thermals"],
   html[data-chud-active="true"] [data-panel="caves-hud"],
   html[data-chud-active="true"] [data-panel="weather-hud"],
-  html[data-chud-active="true"] [data-panel="craft"],
+  html[data-chud-active="true"] [data-panel="craft"] .aw-craft-instruments,
   html[data-chud-active="true"] .aw-flight-deck {
     transition: none;
   }
   html[data-chud-active="true"][data-chud-thermals="hide"] [data-panel="thermals"]:not([hidden]),
   html[data-chud-active="true"][data-chud-caves="hide"] [data-panel="caves-hud"]:not([hidden]),
   html[data-chud-active="true"][data-chud-weather="hide"] [data-panel="weather-hud"]:not([hidden]),
-  html[data-chud-active="true"][data-chud-craft="hide"] [data-panel="craft"]:not([hidden]) {
+  html[data-chud-active="true"][data-chud-craft="hide"] .aw-craft-instruments:not([hidden]) {
     transform: none;
     transition: none;
   }

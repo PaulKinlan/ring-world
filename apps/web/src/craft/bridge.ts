@@ -113,6 +113,10 @@ export function publishCraftTelemetry(app: App, telemetry: UiCraftState): void {
       // Isolate detached/throwing render ports so UI and audio listeners still update.
     }
   }
+  notifyCraftListeners(app, telemetry);
+}
+
+function notifyCraftListeners(app: App, telemetry: UiCraftState): void {
   const set = listeners.get(app);
   if (!set) return;
   for (const fn of [...set]) {
@@ -139,28 +143,30 @@ export function clearCraftTelemetry(app: App): void {
 /** Sends a dismounted reset message to the render worker when tearing down an active craft controller. */
 export function resetCraftRenderState(app: App): void {
   if (!isObjectRef(app)) return;
+  const reducedMotion = latestTelemetry.get(app)?.reducedMotion ?? false;
   latestTelemetry.delete(app);
+  const reset: UiCraftState = {
+    tier: 'none',
+    mounted: false,
+    speedMps: 0,
+    velS: 0,
+    velU: 0,
+    velH: 0,
+    altAglM: 0,
+    energy: 0,
+    boostActive: false,
+    overWater: false,
+    grounded: true,
+    airDensity: 1,
+    effectiveG: 1,
+    rollRad: 0,
+    reducedMotion,
+  };
+  // Existing subscribers (including the G cycle) must forget the old ring too.
+  notifyCraftListeners(app, reset);
   if (typeof app.render?.send !== 'function') return;
   try {
-    app.render.send({
-      v: PROTOCOL_VERSION,
-      type: 'setCraftState',
-      tier: 'none',
-      mounted: false,
-      speedMps: 0,
-      velS: 0,
-      velU: 0,
-      velH: 0,
-      altAglM: 0,
-      energy: 0,
-      boostActive: false,
-      overWater: false,
-      grounded: true,
-      airDensity: 1,
-      effectiveG: 1,
-      rollRad: 0,
-      reducedMotion: false,
-    });
+    app.render.send(toSetCraftStateMessage(reset));
   } catch {
     // Isolate detached/terminated render ports during teardown or ring switch.
   }

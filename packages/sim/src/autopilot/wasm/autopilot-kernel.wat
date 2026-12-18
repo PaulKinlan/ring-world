@@ -17,11 +17,11 @@
 ;;      24: wp0H            25: wp0ArrivalR     26: wp0OrbitR       27: wp0TargetAgl
 ;;      28: wp0TargetSpeed  29: wp1Ts0          30: wp1S            31: wp1U
 ;;      32: wp1H            33: wp1TargetAgl    34: wp1TargetSpeed
-;;     Mutable State In/Out (35..48):
+;;     Mutable State In/Out (35..48) + Extra Input (49):
 ;;      35: activeMode      36: cmdYawRate      37: cmdBank         38: cmdPitch
 ;;      39: cmdClimb        40: cmdThrottle     41: targetAlt       42: contourTargetAlt
 ;;      43: lookaheadMaxG   44: distToTarget    45: waypointIndex   46: completedLaps
-;;      47: stateFlags      48: steps
+;;      47: stateFlags      48: steps           49: weightedSurfaceH
 
 (module
   (memory (export "mem") 1 1)
@@ -294,10 +294,12 @@
     )
   )
 
-  (func $floor_alt (param $surfH0 f64) (param $surfAhead f64) (param $targetAgl f64) (result f64)
+  (func $safe_floor_alt (param $surfH0 f64) (param $surfAhead f64) (param $targetAgl f64) (result f64)
+    (local $pad f64)
+    (local.set $pad (f64.max (f64.const 25.0) (f64.mul (local.get $targetAgl) (f64.const 0.55))))
     (f64.max
-      (f64.add (local.get $surfH0) (local.get $targetAgl))
-      (f64.add (local.get $surfAhead) (f64.max (f64.const 25.0) (f64.mul (local.get $targetAgl) (f64.const 0.68))))
+      (f64.add (local.get $surfH0) (local.get $pad))
+      (f64.add (local.get $surfAhead) (local.get $pad))
     )
   )
 
@@ -313,8 +315,9 @@
     (local $safeDt f64) (local $C f64) (local $R f64) (local $W f64) (local $halfW f64)
     (local $posTs0 f64) (local $posS f64) (local $posU f64) (local $posH f64) (local $posAbsS f64)
     (local $yaw f64) (local $speed f64) (local $targetAgl f64) (local $targetSpeed f64)
-    (local $h0 f64) (local $h30 f64) (local $h90 f64) (local $h220 f64)
+    (local $h0 f64) (local $h30 f64) (local $h90 f64) (local $h220 f64) (local $weightedSurfaceH f64)
     (local $aheadMax f64) (local $lookaheadMax f64) (local $surfaceH0 f64) (local $surfaceAheadMax f64)
+    (local $safeFloorAlt f64)
     (local $flagsIn i32) (local $bandPairs f64) (local $reqMode i32) (local $wpCount i32)
     (local $isCylinder i32) (local $reduced i32)
     (local $activeMode i32) (local $stateFlags i32) (local $waypointIndex i32) (local $completedLaps f64) (local $steps f64)
@@ -373,6 +376,7 @@
     (local.set $completedLaps (f64.load offset=368 (local.get $base)))
     (local.set $stateFlags (i32.trunc_sat_f64_s (f64.load offset=376 (local.get $base))))
     (local.set $steps (f64.load offset=384 (local.get $base)))
+    (local.set $weightedSurfaceH (f64.load offset=392 (local.get $base)))
 
     (local.set $posAbsS
       (call $floor_mod
@@ -415,8 +419,9 @@
     (local.set $surfaceH0 (f64x2.extract_lane 0 (local.get $surf2)))
     (local.set $surfaceAheadMax (f64x2.extract_lane 1 (local.get $surf2)))
 
-    ;; 3. Nominal desired altitude & distance
-    (local.set $desiredAlt (call $floor_alt (local.get $surfaceH0) (local.get $surfaceAheadMax) (local.get $targetAgl)))
+    ;; 3. Nominal weighted-average desired altitude & safety floor
+    (local.set $safeFloorAlt (call $safe_floor_alt (local.get $surfaceH0) (local.get $surfaceAheadMax) (local.get $targetAgl)))
+    (local.set $desiredAlt (f64.max (f64.add (local.get $weightedSurfaceH) (local.get $targetAgl)) (local.get $safeFloorAlt)))
     (local.set $distToTarget (global.get $Z))
 
     ;; 3a. Circuit mode
@@ -479,7 +484,8 @@
           )
         )
 
-        (local.set $wpFloorAlt (call $floor_alt (local.get $surfaceH0) (local.get $surfaceAheadMax) (local.get $targetAgl)))
+        (local.set $safeFloorAlt (call $safe_floor_alt (local.get $surfaceH0) (local.get $surfaceAheadMax) (local.get $targetAgl)))
+        (local.set $wpFloorAlt (f64.max (f64.add (local.get $weightedSurfaceH) (local.get $targetAgl)) (local.get $safeFloorAlt)))
         (local.set $wpExplicitH
           (if (result f64) (local.get $useWp1)
             (then (select (f64.load offset=256 (local.get $base)) (local.get $wpFloorAlt) (i32.and (local.get $flagsIn) (i32.const 2048))))
@@ -531,11 +537,10 @@
           )
         )
         (local.set $t1
-          (select (f64.load offset=192 (local.get $base)) (f64.add (local.get $surfaceH0) (local.get $targetAgl)) (i32.and (local.get $flagsIn) (i32.const 4096)))
+          (select (f64.load offset=192 (local.get $base)) (f64.add (local.get $weightedSurfaceH) (local.get $targetAgl)) (i32.and (local.get $flagsIn) (i32.const 4096)))
         )
-        (local.set $desiredAlt
-          (f64.max (local.get $t1) (f64.add (local.get $surfaceAheadMax) (f64.max (f64.const 25.0) (f64.mul (local.get $targetAgl) (f64.const 0.5)))))
-        )
+        (local.set $safeFloorAlt (f64.add (local.get $surfaceAheadMax) (f64.max (f64.const 25.0) (f64.mul (local.get $targetAgl) (f64.const 0.5)))))
+        (local.set $desiredAlt (f64.max (local.get $t1) (local.get $safeFloorAlt)))
         (if (i32.eq (local.get $activeMode) (i32.const 1))
           (then
             (if (f64.gt (local.get $dist) (global.get $ONE))
@@ -570,15 +575,33 @@
     (if (local.get $contourEnabled)
       (then
         (local.set $stateFlags (i32.or (local.get $stateFlags) (i32.const 1)))
-        (if (i32.or (f64.eq (local.get $steps) (global.get $Z)) (f64.ge (local.get $desiredAlt) (local.get $contourTargetAlt)))
+        (if (f64.eq (local.get $steps) (global.get $Z))
           (then (local.set $contourTargetAlt (local.get $desiredAlt)))
           (else
-            (local.set $contourTargetAlt
-              (f64.add
-                (local.get $contourTargetAlt)
-                (f64.mul
-                  (f64.sub (local.get $desiredAlt) (local.get $contourTargetAlt))
-                  (call $clamp01 (f64.mul (local.get $safeDt) (select (f64.const 1.2) (f64.const 2.2) (local.get $reduced))))
+            (if (f64.ge (local.get $desiredAlt) (local.get $contourTargetAlt))
+              (then
+                (local.set $contourTargetAlt
+                  (f64.max
+                    (f64.add
+                      (local.get $contourTargetAlt)
+                      (f64.mul
+                        (f64.sub (local.get $desiredAlt) (local.get $contourTargetAlt))
+                        (call $clamp01 (f64.mul (local.get $safeDt) (select (f64.const 0.9) (f64.const 1.5) (local.get $reduced))))
+                      )
+                    )
+                    (local.get $safeFloorAlt)
+                  )
+                )
+              )
+              (else
+                (local.set $contourTargetAlt
+                  (f64.add
+                    (local.get $contourTargetAlt)
+                    (f64.mul
+                      (f64.sub (local.get $desiredAlt) (local.get $contourTargetAlt))
+                      (call $clamp01 (f64.mul (local.get $safeDt) (select (f64.const 0.45) (f64.const 0.85) (local.get $reduced))))
+                    )
+                  )
                 )
               )
             )
@@ -667,23 +690,23 @@
       )
     )
 
-    ;; Altitude & cliff-avoidance climb control
+    ;; Altitude & genuine-cliff climb control
     (if (i32.and
-          (f64.gt (local.get $aheadMax) (f64.add (local.get $h0) (f64.const 10.0)))
-          (f64.gt (local.get $aheadMax) (f64.sub (local.get $posH) (f64.max (f64.const 20.0) (f64.min (f64.const 80.0) (local.get $targetAgl)))))
+          (f64.gt (f64.sub (local.get $aheadMax) (local.get $surfaceH0)) (f64.const 28.0))
+          (f64.gt (local.get $aheadMax) (f64.sub (local.get $posH) (f64.max (f64.const 22.0) (f64.min (f64.const 48.0) (f64.mul (local.get $targetAgl) (f64.const 0.45))))))
         )
       (then
         (local.set $stateFlags (i32.or (local.get $stateFlags) (i32.const 32)))
         (local.set $effMaxClimb (f64.max (local.get $maxClimb) (f64.min (f64.mul (local.get $speed) (f64.const 1.6)) (select (f64.const 28.0) (f64.const 85.0) (local.get $reduced)))))
         (local.set $climbGain (f64.const 1.25))
-        (local.set $slopeFf (f64.max (global.get $Z) (f64.div (f64.mul (f64.sub (local.get $aheadMax) (local.get $h0)) (local.get $speed)) (f64.const 140.0))))
-        (local.set $climbAlpha (call $clamp01 (f64.mul (local.get $safeDt) (f64.const 14.0))))
+        (local.set $slopeFf (f64.max (global.get $Z) (f64.div (f64.mul (f64.sub (local.get $aheadMax) (local.get $surfaceH0)) (local.get $speed)) (f64.const 140.0))))
+        (local.set $climbAlpha (call $clamp01 (f64.mul (local.get $safeDt) (f64.const 8.0))))
       )
       (else
         (local.set $effMaxClimb (local.get $maxClimb))
-        (local.set $climbGain (f64.const 0.38))
+        (local.set $climbGain (f64.const 0.34))
         (local.set $slopeFf (global.get $Z))
-        (local.set $climbAlpha (local.get $slewAlpha))
+        (local.set $climbAlpha (call $clamp01 (f64.mul (local.get $safeDt) (select (f64.const 1.8) (f64.const 2.8) (local.get $reduced)))))
       )
     )
     (local.set $cmdClimb
@@ -693,7 +716,7 @@
           (f64.sub
             (call $clamp
               (f64.add (f64.mul (f64.sub (local.get $desiredAlt) (local.get $posH)) (local.get $climbGain)) (local.get $slopeFf))
-              (f64.mul (f64.neg (local.get $maxClimb)) (f64.const 0.7))
+              (f64.mul (f64.neg (local.get $maxClimb)) (f64.const 0.65))
               (local.get $effMaxClimb)
             )
             (local.get $cmdClimb)

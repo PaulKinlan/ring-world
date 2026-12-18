@@ -1,9 +1,10 @@
 // WASM slot packing & unpacking for `autopilot-kernel.wasm` (#736, #2219).
 import { type RingPos, TILE_BASE_M } from '@arcward/core';
 import {
+  type AutopilotCorridorSample,
   resolveAutopilotBandPairs,
   resolveCruisePreset,
-  sampleHeightAtAbs,
+  sampleAutopilotCorridorInto,
   wrapAutopilotAbsS,
   wrapPosIntoScratch,
 } from './geometry.ts';
@@ -20,6 +21,13 @@ import {
 const posScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const wp0Scratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const wp1Scratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const corridorScratch: AutopilotCorridorSample = {
+  h0: 0,
+  h30: 0,
+  h90: 0,
+  h220: 0,
+  weightedSurfaceH: 0,
+};
 
 const MODE_LIST: readonly FlightAutopilotMode[] = ['cruise', 'intercept', 'orbit', 'circuit'];
 
@@ -71,19 +79,21 @@ export function packAutopilotSlot(
   const posH = Number.isFinite(input.pos.h) ? input.pos.h : targetAgl;
   const sampler = input.sampleHeightM ?? null;
 
-  let h0 = 0;
-  let h30 = 0;
-  let h90 = 0;
-  let h220 = 0;
-  if (sampler !== null) {
-    const posAbsS = wrapAutopilotAbsS(normPos, C);
-    const fwdS = Math.cos(yaw);
-    const fwdU = Math.sin(yaw);
-    h0 = sampleHeightAtAbs(sampler, posAbsS, posU, C, halfW);
-    h30 = sampleHeightAtAbs(sampler, posAbsS + fwdS * 30, posU + fwdU * 30, C, halfW);
-    h90 = sampleHeightAtAbs(sampler, posAbsS + fwdS * 90, posU + fwdU * 90, C, halfW);
-    h220 = sampleHeightAtAbs(sampler, posAbsS + fwdS * 220, posU + fwdU * 220, C, halfW);
-  }
+  const corridor = sampleAutopilotCorridorInto(
+    sampler,
+    sampler !== null ? wrapAutopilotAbsS(normPos, C) : 0,
+    posU,
+    Math.cos(yaw),
+    Math.sin(yaw),
+    C,
+    halfW,
+    corridorScratch,
+  );
+  const h0 = corridor.h0;
+  const h30 = corridor.h30;
+  const h90 = corridor.h90;
+  const h220 = corridor.h220;
+  const weightedSurfaceH = corridor.weightedSurfaceH;
 
   let flagsIn = 0;
   if (isCylinder) flagsIn |= 1;
@@ -248,6 +258,7 @@ export function packAutopilotSlot(
   f64[base + 46] = state.completedLaps;
   f64[base + 47] = stateFlags;
   f64[base + 48] = state.steps;
+  f64[base + 49] = weightedSurfaceH;
 }
 
 export function unpackAutopilotSlot(

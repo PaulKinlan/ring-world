@@ -177,7 +177,10 @@ const helpPanel: Panel = {
       if (shouldHandleHelpHotkey(ev, doc, dialog)) {
         ev.preventDefault();
         if (dialog.open) closeModal(true);
-        else openModal();
+        // The web guide (including its lazy stub) acknowledges synchronously.
+        // Standalone overlays and pages without it keep the local Help fallback.
+        else if (doc.dispatchEvent(new Event('arcward:open-controls-guide', { cancelable: true })))
+          openModal();
       }
     };
     const onOpenEvent = (ev: Event): void => {

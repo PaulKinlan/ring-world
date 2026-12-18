@@ -9,8 +9,10 @@ import {
   type RingRepairStorage,
   type RingRepairsController,
   type RingRepairsSnapshotView,
-  storageKeyFor,
 } from './model.ts';
+import { loadWaterHouseState, saveWaterHouseState } from './water-house-storage.ts';
+
+export { loadWaterHouseState, saveWaterHouseState } from './water-house-storage.ts';
 
 export const WATER_HOUSE_FAULT_ID: RingFaultId = 'ls-8';
 export const WATER_HOUSE_SITE_TITLE = 'Water House';
@@ -33,10 +35,6 @@ const WATER_HOUSE_HALF_WALL_S = 3.1;
 const WATER_HOUSE_HALF_WALL_U = 3.5;
 
 const DEFAULT_SITE_RADIUS_M = 40;
-
-function waterHouseStorageKey(ringKey: string): string {
-  return `${storageKeyFor(ringKey)}:water-house`;
-}
 
 type WaterHousePhase =
   | 'hidden'
@@ -67,11 +65,6 @@ interface WaterHouseSiteMatch {
   readonly doorPos: RingPos;
   readonly siteRadiusM: number;
   readonly circumferenceM: number;
-}
-
-interface WaterHousePersistedState {
-  readonly scanned: boolean;
-  readonly audioCued: boolean;
 }
 
 interface WaterHouseProximity {
@@ -205,43 +198,6 @@ export function matchWaterHouseSite(
   };
 }
 
-export function loadWaterHouseState(
-  storage: RingRepairStorage | null,
-  ringKey: string,
-): WaterHousePersistedState {
-  const empty: WaterHousePersistedState = { scanned: false, audioCued: false };
-  if (!storage || !ringKey) return empty;
-  try {
-    const raw = storage.getItem(waterHouseStorageKey(ringKey));
-    if (!raw) return empty;
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
-    const rec = parsed as Record<string, unknown>;
-    return {
-      scanned: Object.hasOwn(rec, 'scanned') && rec.scanned === true,
-      audioCued: Object.hasOwn(rec, 'audioCued') && rec.audioCued === true,
-    };
-  } catch {
-    return empty;
-  }
-}
-
-export function saveWaterHouseState(
-  storage: RingRepairStorage | null,
-  ringKey: string,
-  state: WaterHousePersistedState,
-): void {
-  if (!storage || !ringKey) return;
-  try {
-    storage.setItem(
-      waterHouseStorageKey(ringKey),
-      JSON.stringify({ scanned: state.scanned, audioCued: state.audioCued }),
-    );
-  } catch {
-    // Denied/private/full storage must never block water-house gameplay.
-  }
-}
-
 function describeRelativeDirection(
   deltaToTargetS: number,
   deltaToTargetU: number,
@@ -350,7 +306,7 @@ export function createWaterHouseEncounter(
   let leftAfterCompletion = false;
   let completionNotified = initialCompleted;
   let pendingStatus: string | null = null;
-  let prevPhase: WaterHousePhase | null = null;
+  let lastAnnouncement: string | null = null;
 
   const persist = () => saveWaterHouseState(storage, site.ringKey, persisted);
 
@@ -441,7 +397,7 @@ export function createWaterHouseEncounter(
             : readOnly
               ? 'Read-only shared visit — watching repairs live (membership required to work circuit).'
               : cooldownLeftS > 0
-                ? `Circuit resetting (${Math.ceil(cooldownLeftS)}s) before ${nextStepLabel}.`
+                ? `Circuit resetting before ${nextStepLabel}.`
                 : `At Water House doorway threshold. Next: ${nextStepLabel} (${stepsDone}/${stepsTotal}).`;
         break;
       case 'repaired':
@@ -459,9 +415,12 @@ export function createWaterHouseEncounter(
         break;
     }
 
-    if (prevPhase !== phase && visible) {
-      pendingStatus = statusMessage;
-      prevPhase = phase;
+    // Doorway instructions change within the phase. Elsewhere, distance and
+    // bearing change continuously and should not retrigger the live region.
+    const announcement = phase === 'threshold' ? statusMessage : phase;
+    if (lastAnnouncement !== announcement) {
+      lastAnnouncement = announcement;
+      pendingStatus = visible ? statusMessage : null;
     }
 
     const canWork =

@@ -1,14 +1,24 @@
 // Pure offline unit tests for `@arcward/tool-bench two-player` (#5904, Gap G7).
 // Zero Chromium / zero network calls: tests CLI parsing, fail-closed production safety,
 // and all shared-world traffic check verdicts.
-import { describe, expect, it } from 'vitest';
+import type { Page } from 'playwright';
+import { describe, expect, it, vi } from 'vitest';
 import {
   analyzeTwoPlayerTraffic,
   extractSharedRouteInfo,
+  formatConsoleError,
+  freshExchange,
   POSE_PACKET_BYTES,
   parseSummaryHumanCount,
 } from './analyze.ts';
 import { evaluateWritePolicy, isLocalHost, isProductionHost, parseTwoPlayerArgs } from './args.ts';
+import {
+  checkRepairs,
+  checkSpectator,
+  spectatorProbe,
+  timedProbe,
+  waitForPoseExchange,
+} from './probes.ts';
 import type {
   CapturedHttpRequest,
   CapturedWsConnection,
@@ -21,10 +31,65 @@ import {
   parseVisibilityActionText,
   parseVisibilityButtonState,
   type VisibilityButtonSnapshot,
+  waitForReloadStealth,
 } from './visibility.ts';
+
+import { runWriteRoundTrip } from './writes.ts';
+
+describe('two-player resource diagnostics', () => {
+  const error = 'Failed to load resource: the server responded with a status of 429';
+
+  it('identifies the failing endpoint without credentials, origin, query or fragment', () => {
+    const url = 'https://user:pass@preview.test/_/w/key/repairs?token=private#secret';
+    expect(formatConsoleError(error, url)).toBe(`${error} [/_/w/key/repairs]`);
+  });
+
+  it('leaves unrelated errors and unavailable or non-HTTP locations alone', () => {
+    expect(formatConsoleError('app error', 'http://localhost/app.js')).toBe('app error');
+    for (const url of ['', 'not a URL', 'data:text/plain,private', 'file:///private']) {
+      expect(formatConsoleError(error, url)).toBe(error);
+    }
+  });
+});
+
+const passed = { status: 'passed', elapsedMs: 10 } as const;
+const probes = {
+  reconnect: passed,
+  repairsSnapshot: passed,
+  spectatorDenied: { status: 'skipped', elapsedMs: 0 },
+} as const;
 
 const CANONICAL_KEY = '1-dev:06f9abcd:aeac1234';
 const ENCODED_KEY = encodeURIComponent(CANONICAL_KEY);
+
+it('sends the open ring proof on the dig POST (#7092)', async () => {
+  const page = {
+    evaluate: (fn: (args: unknown) => unknown, args: unknown) => fn(args),
+  } as Page;
+  const post = vi.fn(async (_url: string, _init: RequestInit) => new Response('', { status: 400 }));
+  vi.stubGlobal('fetch', post);
+  try {
+    await runWriteRoundTrip({
+      pageA: page,
+      pageB: page,
+      ringKey: CANONICAL_KEY,
+      specHeader: 'open-ring-proof',
+      rs: 254,
+      ru: 0,
+      pollTimeoutMs: 0,
+      keepWrites: false,
+    });
+    expect(post).toHaveBeenCalledWith(
+      `/_/w/${ENCODED_KEY}/edits`,
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-arcward-ring-spec': 'open-ring-proof' },
+      }),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 function baseUi(overrides: Partial<PlayerUiSnapshot> = {}): PlayerUiSnapshot {
   return {
@@ -121,7 +186,164 @@ function greenSockets(ringKeyEncoded = ENCODED_KEY): CapturedWsConnection[] {
   ];
 }
 
+describe('post-boot probes', () => {
+  it('never attempts a spectator POST in read-only mode, even on local targets', async () => {
+    let attempts = 0;
+    const request: typeof fetch = async (url, init) => {
+      attempts++;
+      expect(String(url)).toMatch(/^http:\/\/localhost\/_\/w\/.+\/repairs\/ls-8\/work$/);
+      expect(init?.method).toBe('POST');
+      expect(init?.redirect).toBe('error');
+      expect(new Headers(init?.headers).has('cookie')).toBe(false);
+      return Response.json({ code: 'read_only' }, { status: 403 });
+    };
+    for (const origin of ['https://arcward.app', 'http://localhost']) {
+      const policy = evaluateWritePolicy({
+        url: origin,
+        health: null,
+        requestedWriteMode: 'read-only',
+      });
+      expect((await spectatorProbe(policy, origin, 5000, request)).status).toBe('skipped');
+    }
+    expect(attempts).toBe(0);
+    expect(
+      (await spectatorProbe(greenPolicy('write'), 'http://localhost', 5000, request)).status,
+    ).toBe('passed');
+    expect(attempts).toBe(1);
+  });
+  it('gives a cold sender the full exchange window but never resets it for missing inbound frames', async () => {
+    for (const inbound of [true, false]) {
+      const sockets = greenSockets().map((s) => ({
+        ...s,
+        sentBinaryLengths: s.socketId === 'b-shard' ? [] : [44],
+        receivedBinaryLengths: s.socketId === 'b-shard' ? [] : [44],
+      }));
+      const b = sockets.find((s) => s.socketId === 'b-shard');
+      if (!b) throw new Error('Missing B fixture');
+      let now = 0;
+      const result = await waitForPoseExchange(
+        sockets,
+        freshExchange([]),
+        { timeoutMs: 30000, poseWaitMs: 8000 },
+        async () => {
+          now += 1000;
+          if (now >= 10000) b.sentBinaryLengths.push(44);
+          if (inbound && now === 17000) b.receivedBinaryLengths.push(44);
+          if (now > 18000) throw new Error('unbounded pose wait');
+        },
+        () => now,
+      );
+      expect(result).toBe(inbound);
+      expect(now).toBe(inbound ? 17000 : 18000);
+    }
+  });
+  it('bounds warmup when a reloaded player never sends a new pose', async () => {
+    const sockets = greenSockets();
+    let now = 0;
+    expect(
+      await waitForPoseExchange(
+        sockets,
+        freshExchange(sockets),
+        { timeoutMs: 3000, poseWaitMs: 8000 },
+        async () => {
+          now += 1000;
+          if (now > 3000) throw new Error('unbounded warmup');
+        },
+        () => now,
+      ),
+    ).toBe(false);
+    expect(now).toBe(3000);
+  });
+  it('requires new poses on both primary sockets after the reconnect checkpoint', () => {
+    const before = greenSockets();
+    const fresh = freshExchange(before);
+    expect(fresh(before)).toBe(false);
+    const after = before.map((s) => ({
+      ...s,
+      sentBinaryLengths: [...s.sentBinaryLengths, 44],
+      receivedBinaryLengths: [...s.receivedBinaryLengths, 44],
+    }));
+    expect(fresh(after)).toBe(true);
+    expect(
+      fresh(
+        after.map((s) =>
+          s.player === 'a' ? s : (before.find((b) => b.socketId === s.socketId) ?? s),
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      fresh(after.map((s) => (s.player === 'a' ? s : { ...s, url: s.url.replace('254', '255') }))),
+    ).toBe(false);
+  });
+  it('compares both documents and the first SSE snapshot, rejecting wrong rings and stale totals', () => {
+    const faults = [{ id: 'ls-8', workDone: 4, workNeeded: 15 }];
+    const doc = { ring: { ringKey: CANONICAL_KEY }, faults };
+    const event = `id: 1\nevent: snapshot\ndata: ${JSON.stringify({ ringKey: CANONICAL_KEY, faults })}\n\n`;
+    expect(() => checkRepairs(CANONICAL_KEY, doc, doc, event)).not.toThrow();
+    expect(() => checkRepairs(CANONICAL_KEY, doc, { ...doc, faults: [] }, event)).toThrow();
+    expect(() =>
+      checkRepairs(CANONICAL_KEY, doc, doc, event.replace('snapshot', 'repairProgress') + event),
+    ).toThrow();
+    expect(() =>
+      checkRepairs(CANONICAL_KEY, doc, doc, event.replace(CANONICAL_KEY, 'other')),
+    ).toThrow();
+    expect(() =>
+      checkRepairs(CANONICAL_KEY, doc, doc, event.replace('Done":4', 'Done":8')),
+    ).toThrow();
+  });
+  it('requires a cookie-free read_only rejection and records probe failures', async () => {
+    expect(() => checkSpectator(403, { code: 'read_only' }, false)).not.toThrow();
+    expect(() => checkSpectator(403, { code: 'read_only' }, true)).toThrow();
+    expect(() => checkSpectator(403, { code: 'other' }, false)).toThrow();
+    const result = await timedProbe(async () => checkSpectator(201, { code: 'read_only' }, false));
+    expect(result.status).toBe('failed');
+    expect(result.elapsedMs).toBeGreaterThanOrEqual(0);
+    const input = {
+      targetUrl: 'https://arcward.app/w/a',
+      policy: greenPolicy(),
+      health: null,
+      requests: greenRequests(),
+      sockets: greenSockets(),
+      playerUi: { a: baseUi(), b: baseUi() },
+      writeResult: { status: 'skipped' as const, reason: 'read-only' },
+      elapsedMs: 12,
+    };
+    expect(analyzeTwoPlayerTraffic({ ...input, probes: { ...probes, reconnect: result } }).ok).toBe(
+      false,
+    );
+    expect(
+      analyzeTwoPlayerTraffic({ ...input, probes: { ...probes, repairsSnapshot: result } }).ok,
+    ).toBe(false);
+  });
+});
+
 describe('two-player smoke CLI parsing & write safety policy (#5904)', () => {
+  it('passes repeated Chromium flags verbatim and still parses subsequent options', () => {
+    const parsed = parseTwoPlayerArgs([
+      'http://localhost:5173/w/delvor-furraszen',
+      '--chrome-arg',
+      '--force-device-scale-factor=0.5',
+      '--chrome-arg',
+      '--disable-gpu',
+      '--chrome-arg=--headless=new',
+      '--read-only',
+    ]);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.chromeArgs).toEqual([
+      '--force-device-scale-factor=0.5',
+      '--disable-gpu',
+      '--headless=new',
+    ]);
+    expect(parsed.requestedWriteMode).toBe('read-only');
+  });
+
+  it('never consumes two-player options as separate Chromium arguments', () => {
+    for (const option of ['--read-only', '--allow-writes', '-h', '--chrome-arg', '--out=x']) {
+      const parsed = parseTwoPlayerArgs(['http://localhost/w/a', '--chrome-arg', option]);
+      expect(parsed.error).toBe('Missing value for --chrome-arg');
+    }
+  });
+
   it('parses valid /w/ URL, merges --flags cleanly, and rejects non-/w/ or conflicting flags', () => {
     const parsed = parseTwoPlayerArgs([
       'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1?flags=shared-edits',
@@ -133,7 +355,9 @@ describe('two-player smoke CLI parsing & write safety policy (#5904)', () => {
     expect(parsed.ok).toBe(true);
     expect(parsed.requestedWriteMode).toBe('read-only');
     expect(parsed.timeoutMs).toBe(45_000);
-    expect(new URL(parsed.url).searchParams.get('flags')).toBe('shared-edits,shared-world-sync');
+    expect(new URL(parsed.url).searchParams.get('flags')).toBe(
+      'shared-edits,shared-world-sync,ring-repairs',
+    );
 
     expect(parseTwoPlayerArgs([]).ok).toBe(false);
     expect(parseTwoPlayerArgs(['https://arcward.app/r/amber-hollow']).ok).toBe(false);
@@ -204,6 +428,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       targetUrl: 'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1',
       policy: greenPolicy('read-only'),
       health: { env: 'prod', isolation: 'enforce' },
+      probes,
       requests: greenRequests(),
       sockets: greenSockets(),
       playerUi: { a: baseUi(), b: baseUi() },
@@ -251,6 +476,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       policy: greenPolicy('read-only'),
       health: { env: 'prod' },
       requests: [...greenRequests(), splitReq, leakReq],
+      probes,
       sockets: brokenSockets,
       playerUi: { a: baseUi(), b: baseUi() },
       writeResult: { status: 'skipped', reason: 'read-only' },
@@ -274,6 +500,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       url: `https://arcward.app/_/w/${ENCODED_KEY}/presence/heartbeat`,
     };
     const passiveOk = analyzeTwoPlayerTraffic({
+      probes,
       targetUrl: 'https://arcward.app/w/delvor-furraszen',
       policy: greenPolicy('read-only'),
       health: null,
@@ -292,6 +519,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       postData: JSON.stringify({ authorId: 'explorer-local' }),
     };
     const mutated = analyzeTwoPlayerTraffic({
+      probes,
       targetUrl: 'https://arcward.app/w/delvor-furraszen',
       policy: greenPolicy('read-only'),
       health: null,
@@ -332,6 +560,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       requests: greenRequests(),
       sockets: greenSockets(),
       playerUi: { a: baseUi(), b: baseUi() },
+      probes: { ...probes, spectatorDenied: passed },
       writeResult: writePass,
       elapsedMs: 2500,
     });
@@ -349,6 +578,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
       requests: greenRequests(),
       sockets: lowSummarySockets,
       playerUi: { a: baseUi(), b: baseUi() },
+      probes: { ...probes, spectatorDenied: passed },
       writeResult: { ...writePass, status: 'failed' },
       elapsedMs: 2500,
     });
@@ -359,6 +589,36 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
     ).toBeNull();
     expect(parseSummaryHumanCount('{"type":"summary","humanCount":2}')).toBe(2);
     expect(parseSummaryHumanCount('not-json')).toBeNull();
+  });
+
+  it('distinguishes reload UI timeouts from an enabled public toggle (#7130)', async () => {
+    const check = (snapshot: VisibilityButtonSnapshot | null) =>
+      waitForReloadStealth(async () => snapshot, { deadlineMs: 0 });
+    await expect(check(null)).rejects.toThrow('UI timeout on reload: toggle missing');
+    await expect(check(parseVisibilityButtonState('Hide me', true))).rejects.toThrow(
+      'UI timeout on reload: toggle disabled',
+    );
+    await expect(check(parseVisibilityButtonState('Connecting', false))).rejects.toThrow(
+      'UI timeout on reload: unknown toggle label',
+    );
+    await expect(check(parseVisibilityButtonState('Hide me', false))).rejects.toThrow(
+      'B lost stealth preference on reload',
+    );
+  });
+
+  it('allows a late stealth label to settle before the reload verdict', async () => {
+    let now = 0;
+    await waitForReloadStealth(
+      async () => parseVisibilityButtonState(now ? 'Go Public' : 'Hide me', false),
+      {
+        deadlineMs: 100,
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms;
+        },
+      },
+    );
+    expect(now).toBe(100);
   });
 
   it('interprets visibility toggle action labels without clicking Hide me or unknown states (#6198)', async () => {
@@ -504,6 +764,7 @@ describe('two-player network traffic & invariant analyzer (#5904)', () => {
 
     // Fresh read-only traffic check passes when both players start public with zero clicks.
     const freshReadOnlyReport = analyzeTwoPlayerTraffic({
+      probes,
       targetUrl: 'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1',
       policy: greenPolicy('read-only'),
       health: { env: 'prod', isolation: 'enforce' },

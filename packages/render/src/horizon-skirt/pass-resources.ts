@@ -1,6 +1,7 @@
 // GPU resource initialization and per-frame uniform/bind-group preparation for OverviewSkirtPass.
 import type { FrameContext, RingSpec } from '@arcward/core';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { createFallbackOceanProbe, findLiveOceanProbe } from '../water/ocean-surface.ts';
 import {
   buildSkirtIndices,
   packSkirtUniforms,
@@ -34,6 +35,9 @@ interface SkirtInitResult {
   readonly uniformBuffer: GPUBuffer;
   readonly sampler: GPUSampler;
   readonly indexBuffer: GPUBuffer;
+  readonly fallbackProbeTex: GPUTexture;
+  readonly fallbackProbeView: GPUTextureView;
+  readonly fallbackProbeSampler: GPUSampler;
   readonly usingF16: boolean;
 }
 
@@ -70,6 +74,16 @@ export async function initSkirtGpuResources(
         visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
         sampler: { type: 'filtering' },
       },
+      {
+        binding: 5,
+        visibility: GPU_STAGE_FRAGMENT,
+        texture: { sampleType: 'float' },
+      },
+      {
+        binding: 6,
+        visibility: GPU_STAGE_FRAGMENT,
+        sampler: { type: 'filtering' },
+      },
     ],
   });
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -97,6 +111,7 @@ export async function initSkirtGpuResources(
   if (token !== getToken()) return null;
   let uniformBuffer: GPUBuffer | undefined;
   let indexBuffer: GPUBuffer | undefined;
+  let fallbackProbeTex: GPUTexture | undefined;
   try {
     uniformBuffer = device.createBuffer({
       label: 'horizon-skirt uniforms',
@@ -111,6 +126,8 @@ export async function initSkirtGpuResources(
       minFilter: 'linear',
       mipmapFilter: 'linear',
     });
+    const fallbackProbe = createFallbackOceanProbe(device);
+    fallbackProbeTex = fallbackProbe.texture;
     const indices = buildSkirtIndices();
     indexBuffer = device.createBuffer({
       label: 'horizon-skirt indices',
@@ -137,13 +154,35 @@ export async function initSkirtGpuResources(
       uniformBuffer,
       sampler,
       indexBuffer,
+      fallbackProbeTex,
+      fallbackProbeView: fallbackProbe.view,
+      fallbackProbeSampler: fallbackProbe.sampler,
       usingF16: usedF16,
     };
   } catch (err) {
+    safeDestroy(fallbackProbeTex);
     safeDestroy(indexBuffer);
     safeDestroy(uniformBuffer);
     throw err;
   }
+}
+
+export interface SkirtOceanProbeBinding {
+  readonly view: GPUTextureView;
+  readonly sampler: GPUSampler;
+  readonly isLive: boolean;
+}
+
+export function resolveSkirtOceanProbe(
+  ctx: FrameContext,
+  fallbackView: GPUTextureView,
+  fallbackSampler: GPUSampler,
+): SkirtOceanProbeBinding {
+  const live = findLiveOceanProbe((ctx as HifiFrameContext).passes);
+  if (live) {
+    return { view: live.view, sampler: live.sampler ?? fallbackSampler, isLive: true };
+  }
+  return { view: fallbackView, sampler: fallbackSampler, isLive: false };
 }
 
 export function isValidSkirtFrameContext(ctx: FrameContext): boolean {
@@ -164,6 +203,31 @@ export function isValidSkirtFrameContext(ctx: FrameContext): boolean {
   );
 }
 
+export function ensureSkirtBindGroup(
+  device: GPUDevice,
+  layout: GPUBindGroupLayout,
+  frameUniforms: GPUBuffer,
+  uniformBuffer: GPUBuffer,
+  albedoView: GPUTextureView,
+  heightsView: GPUTextureView,
+  sampler: GPUSampler,
+  probe: SkirtOceanProbeBinding,
+): GPUBindGroup {
+  return device.createBindGroup({
+    label: 'horizon-skirt bind group',
+    layout,
+    entries: [
+      { binding: 0, resource: { buffer: frameUniforms } },
+      { binding: 1, resource: { buffer: uniformBuffer } },
+      { binding: 2, resource: albedoView },
+      { binding: 3, resource: heightsView },
+      { binding: 4, resource: sampler },
+      { binding: 5, resource: probe.view },
+      { binding: 6, resource: probe.sampler },
+    ],
+  });
+}
+
 export function packSkirtFrameUniforms(
   ctx: FrameContext,
   ring: RingSpec,
@@ -174,9 +238,11 @@ export function packSkirtFrameUniforms(
     biasSlope?: number;
     terrain?: SkirtTerrainOcclusion | null;
     hasHifiSky?: boolean;
+    hasOceanProbe?: boolean;
   },
   options: OverviewSkirtOptions | undefined,
   uniformData: Float32Array,
+  hasOceanProbe = false,
 ): void {
   sampleTerrainOcclusionInto(ctx, ring, terrainOcclusion);
   const hifiCtx = ctx as HifiFrameContext;
@@ -184,6 +250,7 @@ export function packSkirtFrameUniforms(
   packOptions.biasSlope = options?.biasSlope;
   packOptions.terrain = terrainOcclusion.active ? terrainOcclusion : null;
   packOptions.hasHifiSky = hasHifiSkyPass(hifiCtx.passes, hifiCtx.targets);
+  packOptions.hasOceanProbe = hasOceanProbe;
   packSkirtUniforms(
     ring,
     ctx.view,
@@ -193,4 +260,27 @@ export function packSkirtFrameUniforms(
     uniformData,
     packOptions,
   );
+}
+
+export function flushSkirtUniforms(
+  device: GPUDevice,
+  uniformBuffer: GPUBuffer,
+  uniformData: Float32Array,
+  uniformU32: Uint32Array,
+  lastUploadedU32: Uint32Array,
+  hasUploaded: boolean,
+): number {
+  let unchanged = hasUploaded;
+  if (unchanged) {
+    for (let i = 0; i < uniformU32.length; i++) {
+      if (uniformU32[i] !== lastUploadedU32[i]) {
+        unchanged = false;
+        break;
+      }
+    }
+  }
+  if (unchanged) return 0;
+  lastUploadedU32.set(uniformU32);
+  device.queue.writeBuffer(uniformBuffer, 0, uniformData);
+  return SKIRT_UNIFORM_BYTES;
 }
