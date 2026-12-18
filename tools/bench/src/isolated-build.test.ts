@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { REPO_ROOT } from './discover.ts';
 import { startPrebundledBenchServer } from './server.ts';
 
@@ -9,7 +9,14 @@ vi.mock('node:child_process', async (original) => ({
   execFile,
 }));
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 it('bounds native build pools and reports a silent kill before cleaning up (#7177)', async () => {
+  vi.stubEnv('RAYON_NUM_THREADS', '32');
+  vi.stubEnv('TOKIO_WORKER_THREADS', '2');
+  vi.stubEnv('MALLOC_ARENA_MAX', undefined);
   const killed = Object.assign(new Error('Command failed: build-runner.ts'), { signal: 'SIGKILL' });
   execFile.mockImplementation((...args: unknown[]) => {
     const callback = args.at(-1) as (error: Error) => void;
@@ -22,9 +29,10 @@ it('bounds native build pools and reports a silent kill before cleaning up (#717
   expect.assert(call);
   const [, [, , outDir], options] = call;
   expect(existsSync(outDir)).toBe(false);
+  expect(process.env.RAYON_NUM_THREADS).toBe('32');
   expect(options.env).toMatchObject({
-    RAYON_NUM_THREADS: '2',
+    RAYON_NUM_THREADS: '4',
     TOKIO_WORKER_THREADS: '2',
-    MALLOC_ARENA_MAX: '2',
+    MALLOC_ARENA_MAX: '4',
   });
 });

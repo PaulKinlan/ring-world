@@ -130,11 +130,12 @@ function isolationAndSpaPlugin(): Plugin {
 async function buildIsolatedRunner(repoRoot: string, outDir: string): Promise<void> {
   // Set native pool sizes before Node loads Rolldown. Host CPU count overstates the
   // memory available per build on shared VMs (#7177). Leave the parent untouched.
+  const capped = (value: string | undefined) => (value && /^[1-3]$/.test(value) ? value : '4');
   const env = {
     ...process.env,
-    RAYON_NUM_THREADS: '2',
-    TOKIO_WORKER_THREADS: '2',
-    MALLOC_ARENA_MAX: '2',
+    RAYON_NUM_THREADS: capped(process.env.RAYON_NUM_THREADS),
+    TOKIO_WORKER_THREADS: capped(process.env.TOKIO_WORKER_THREADS),
+    MALLOC_ARENA_MAX: capped(process.env.MALLOC_ARENA_MAX),
   };
   try {
     // Wait for process exit, not just Vite completion: Rolldown can retain GiBs (#7107).
