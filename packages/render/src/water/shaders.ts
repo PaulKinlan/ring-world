@@ -4,6 +4,7 @@ import { FRAME_UNIFORMS_WGSL, type RenderPass, type TileKey } from '@arcward/cor
 import reflectionSampleWgsl from '../reflections/reflection-sample.wgsl?raw';
 import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
+import { OCEAN_SURFACE_WGSL } from './ocean-surface.ts';
 import waterBodyWgsl from './water.wgsl?raw';
 
 export const WATER_SHADER_WGSL = composeWgsl(
@@ -11,6 +12,7 @@ export const WATER_SHADER_WGSL = composeWgsl(
   SEASON_LOOK_WGSL,
   OCTAHEDRAL_WGSL,
   reflectionSampleWgsl,
+  OCEAN_SURFACE_WGSL,
   waterBodyWgsl,
 );
 
@@ -82,6 +84,7 @@ export type WaterTileLod = (typeof WaterTileLod)[keyof typeof WaterTileLod];
 export interface ReflectionsProvider extends RenderPass {
   readonly reflectionView?: GPUTextureView | null;
   readonly probeView?: GPUTextureView | null;
+  readonly probeRebuildCount?: number;
 }
 
 export function findReflectionsPass(

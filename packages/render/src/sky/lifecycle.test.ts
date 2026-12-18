@@ -292,10 +292,11 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
     expect(h.passes.length).toBe(1);
     expect(h.bindGroups.length).toBe(1);
 
-    // Re-init must destroy old uniformBuffer & overview textures and not draw until new upload.
+    // Re-init must destroy old uniformBuffer, fallback probe, & overview textures and not draw until new upload.
+    const prevTexCount = h.textures.length;
     await pass.init(h.device, ring);
     expect(h.buffers[0]?.destroyed).toBe(true);
-    expect(h.textures.every((t) => t.destroyed)).toBe(true);
+    expect(h.textures.slice(0, prevTexCount).every((t) => t.destroyed)).toBe(true);
     pass.encode(makeFrameContext(h, ring, { frameUniforms }));
     expect(h.passes.length).toBe(1);
 

@@ -615,4 +615,87 @@ describe('sim autopilot: terrain-following cruise, waypoint intercept/orbit & Oâ
     expect(batchStates[1]?.steps).toBe(1);
     expect(batchStates[1]?.landStripGuardActive).toBe(true);
   });
+
+  it('smooths bumpy rolling scenery via weighted forward corridor without rollercoaster pumping (#7182)', () => {
+    const spec = makeOpenRingSpec();
+    const stWasm = createFlightAutopilotState('cruise');
+    const stTs = createFlightAutopilotState('cruise');
+
+    // Rolling bumpy hills: 50 m peak-to-peak (Â±25 m around 60 m) at 220 m wavelength.
+    const bumpyTerrain = (ts0: number, s: number): number => {
+      const sAbs = ts0 * TILE_BASE_M + s;
+      return 60 + 25 * Math.sin((sAbs * Math.PI * 2) / 220);
+    };
+
+    let posW: RingPos = { ts0: 0, s: 0, u: 0, h: 160 };
+    let posT: RingPos = { ...posW };
+    const dt = 0.05;
+    const speed = 55;
+    let minH = Number.POSITIVE_INFINITY;
+    let maxH = Number.NEGATIVE_INFINITY;
+    let maxAbsClimb = 0;
+    let anyCliffTrigger = false;
+
+    try {
+      for (let i = 0; i < 360; i++) {
+        const inpW: FlightAutopilotInput = {
+          spec,
+          pos: posW,
+          yawRad: 0,
+          speedMps: speed,
+          mode: 'cruise',
+          targetAglM: 100,
+          contourFollow: true,
+          desiredHeadingRad: 0,
+          sampleHeightM: bumpyTerrain,
+        };
+        const inpT: FlightAutopilotInput = { ...inpW, pos: posT };
+        setForceAutopilotTsFallback(false);
+        stepFlightAutopilot(stWasm, inpW, dt);
+        setForceAutopilotTsFallback(true);
+        stepFlightAutopilot(stTs, inpT, dt);
+
+        expect(Object.is(stWasm.targetAltitudeM, stTs.targetAltitudeM)).toBe(true);
+        expect(Object.is(stWasm.commandedClimbMps, stTs.commandedClimbMps)).toBe(true);
+        expect(Object.is(stWasm.commandedPitchRad, stTs.commandedPitchRad)).toBe(true);
+
+        if (stWasm.cliffAvoidanceActive) anyCliffTrigger = true;
+        posW = normalisePos(
+          {
+            ts0: posW.ts0,
+            s: posW.s + speed * dt,
+            u: posW.u,
+            h: posW.h + stWasm.commandedClimbMps * dt,
+          },
+          spec.circumferenceM,
+        );
+        posT = normalisePos(
+          {
+            ts0: posT.ts0,
+            s: posT.s + speed * dt,
+            u: posT.u,
+            h: posT.h + stTs.commandedClimbMps * dt,
+          },
+          spec.circumferenceM,
+        );
+        const gh = bumpyTerrain(posW.ts0, posW.s);
+        expect(posW.h).toBeGreaterThan(gh + 40);
+        // After initial settle (first 2 s), track steady-state vertical excursion.
+        if (i >= 40) {
+          if (posW.h < minH) minH = posW.h;
+          if (posW.h > maxH) maxH = posW.h;
+          if (Math.abs(stWasm.commandedClimbMps) > maxAbsClimb) {
+            maxAbsClimb = Math.abs(stWasm.commandedClimbMps);
+          }
+        }
+      }
+    } finally {
+      setForceAutopilotTsFallback(false);
+    }
+
+    // Weighted path + bidirectional contour filter damp a 50 m peak-to-peak hillscape to < 8 m swing.
+    expect(anyCliffTrigger).toBe(false);
+    expect(maxH - minH).toBeLessThan(8);
+    expect(maxAbsClimb).toBeLessThan(4);
+  });
 });

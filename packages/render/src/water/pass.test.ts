@@ -2148,7 +2148,7 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       expect(wgsl).toContain('@location(2) flowDepthCov: vec4<f32>,');
       expect(wgsl).toContain('oneillBandPhase: f32,');
       expect(wgsl).toContain(
-        'let mipB = clamp(baseMip - 1.4594316, 0.0, mix(4.0, 2.8, flyFactor));',
+        'let mipB = clamp(baseMip - 1.4594316, 0.0, mix(4.0, mix(2.8, 5.0, distMipRelax), flyFactor));',
       );
       expect(wgsl).toContain('const WATER_LOG2E: f32 = 1.44269504;');
       expect(wgsl).toContain(

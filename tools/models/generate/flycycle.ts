@@ -11,6 +11,7 @@
 // Small geometry helpers (lofts, revolves, swept tubes) live in this file on purpose: each
 // model generator keeps its own (task assets-model-flycycle).
 import type { SourceMesh } from '@arcward/core';
+import { podSurfaces } from './craft-surfaces.ts';
 
 /**
  * The flycycle's own material names, indexed by the material id it writes (decision
@@ -576,27 +577,15 @@ function pods(b: MeshBuilder): void {
   const parts = revolve(pod, [POD_X, POD_Y, 0], [0, 0, 1], 24, blocks);
   b.mirrored(parts);
 
-  // Tail fin on top of each pod.
-  const fin: Ring[] = [];
-  for (let k = 0; k <= 8; k++) {
-    const s = k / 8;
-    const z = lerp(-1.32, -0.82, s);
-    const top = POD_Y + 0.17 + 0.15 * smooth(1 - s);
-    const thick = 0.018 * (1 - 0.6 * s);
-    fin.push([
-      [POD_X + thick, POD_Y + 0.12, z],
-      [POD_X + thick * 0.6, top, z],
-      [POD_X - thick * 0.6, top, z],
-      [POD_X - thick, POD_Y + 0.12, z],
-    ]);
+  for (const rings of podSurfaces(POD_X, POD_Y)) {
+    b.mirrored(
+      loft(rings, {
+        along: [{ from: 0, to: rings.length - 1, material: accent }],
+        capStart: { kind: 'fan', material: accent },
+        capEnd: { kind: 'fan', material: accent },
+      }),
+    );
   }
-  b.mirrored(
-    loft(fin, {
-      along: [{ from: 0, to: 8, material: accent }],
-      capStart: { kind: 'fan', material: accent },
-      capEnd: { kind: 'fan', material: accent },
-    }),
-  );
 
   // Pylon joining each pod to the hull: an aerofoil-section strut, swept along x.
   const pylon: Ring[] = [];

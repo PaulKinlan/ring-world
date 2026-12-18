@@ -1,9 +1,10 @@
 // Pure-TS deterministic fallback for `stepFlightAutopilot` (0-ULP bit-identical to `autopilot-kernel.wat`, #331, #2219).
 import { deltaPosS, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import {
+  type AutopilotCorridorSample,
   resolveAutopilotBandPairs,
   resolveCruisePreset,
-  sampleHeightAtAbs,
+  sampleAutopilotCorridorInto,
   wrapAutopilotAbsS,
   wrapPosIntoScratch,
 } from './geometry.ts';
@@ -30,6 +31,13 @@ import {
 const posScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const wp0Scratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const wp1Scratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const corridorScratch: AutopilotCorridorSample = {
+  h0: 0,
+  h30: 0,
+  h90: 0,
+  h220: 0,
+  weightedSurfaceH: 0,
+};
 
 /**
  * Pure-TS deterministic fallback for `stepFlightAutopilot` (0-ULP bit-identical to `autopilot-kernel.wat`).
@@ -82,32 +90,44 @@ export function stepFlightAutopilotTs(
     state.activeMode = 'intercept';
   }
 
-  // 2. Terrain-following 3-probe forward lookahead along current heading (`30 / 90 / 220 m`).
+  // 2. Terrain-following 7-probe forward weighted corridor (`-60..+340 m`) + clearance lookahead.
   const fwdS = Math.cos(yaw);
   const fwdU = Math.sin(yaw);
   const sampler = input.sampleHeightM ?? null;
-  const h0 = sampleHeightAtAbs(sampler, posAbsS, posU, C, halfW);
-  const h30 = sampleHeightAtAbs(sampler, posAbsS + fwdS * 30, posU + fwdU * 30, C, halfW);
-  const h90 = sampleHeightAtAbs(sampler, posAbsS + fwdS * 90, posU + fwdU * 90, C, halfW);
-  const h220 = sampleHeightAtAbs(sampler, posAbsS + fwdS * 220, posU + fwdU * 220, C, halfW);
+  const corridor = sampleAutopilotCorridorInto(
+    sampler,
+    posAbsS,
+    posU,
+    fwdS,
+    fwdU,
+    C,
+    halfW,
+    corridorScratch,
+  );
+  const h0 = corridor.h0;
+  const h30 = corridor.h30;
+  const h90 = corridor.h90;
+  const h220 = corridor.h220;
+  const weightedSurfaceH = corridor.weightedSurfaceH;
 
   const lookaheadMax = Math.max(h0, Math.max(h30, Math.max(h90, h220)));
   state.lookaheadMaxGroundM = lookaheadMax;
 
-  // Ocean-surface floor guard (`max(groundH, 0) + targetAglM`) ensures deep ocean trenches never
+  // Ocean-surface floor guard (`max(groundH, 0)`) ensures deep ocean trenches never
   // pull a terrain-following craft below sea level + target AGL.
   const surfaceH0 = Math.max(0, h0);
   const surfaceAheadMax = Math.max(0, lookaheadMax);
 
-  // 3. Determine nominal desired heading & altitude from active mode.
+  // 3. Determine nominal desired heading & weighted-average cruise altitude from active mode.
   let desiredYaw =
     typeof input.desiredHeadingRad === 'number' && Number.isFinite(input.desiredHeadingRad)
       ? input.desiredHeadingRad
       : yaw;
-  let desiredAlt = Math.max(
-    surfaceH0 + targetAgl,
-    surfaceAheadMax + Math.max(25, targetAgl * 0.68),
+  let safeFloorAlt = Math.max(
+    surfaceH0 + Math.max(25, targetAgl * 0.55),
+    surfaceAheadMax + Math.max(25, targetAgl * 0.55),
   );
+  let desiredAlt = Math.max(weightedSurfaceH + targetAgl, safeFloorAlt);
   state.distanceToTargetM = 0;
 
   const waypoints = input.waypoints ?? null;
@@ -163,10 +183,11 @@ export function stepFlightAutopilotTs(
           targetSpeed = Math.max(8, wp.targetSpeedMps);
         }
 
-        const wpFloorAlt = Math.max(
-          surfaceH0 + targetAgl,
-          surfaceAheadMax + Math.max(25, targetAgl * 0.68),
+        safeFloorAlt = Math.max(
+          surfaceH0 + Math.max(25, targetAgl * 0.55),
+          surfaceAheadMax + Math.max(25, targetAgl * 0.55),
         );
+        const wpFloorAlt = Math.max(weightedSurfaceH + targetAgl, safeFloorAlt);
         const wpExplicitH = Number.isFinite(wp.pos.h) && wp.pos.h > 0 ? wp.pos.h : wpFloorAlt;
         desiredAlt =
           input.contourFollow === false
@@ -213,8 +234,9 @@ export function stepFlightAutopilotTs(
       state.arrivedAtWaypoint = true;
     }
 
-    const targetH = Number.isFinite(target.pos.h) ? target.pos.h : surfaceH0 + targetAgl;
-    desiredAlt = Math.max(targetH, surfaceAheadMax + Math.max(25, targetAgl * 0.5));
+    const targetH = Number.isFinite(target.pos.h) ? target.pos.h : weightedSurfaceH + targetAgl;
+    safeFloorAlt = surfaceAheadMax + Math.max(25, targetAgl * 0.5);
+    desiredAlt = Math.max(targetH, safeFloorAlt);
 
     if (state.activeMode === 'intercept') {
       if (dist > 1) {
@@ -233,8 +255,9 @@ export function stepFlightAutopilotTs(
     }
   }
 
-  // 3b. Smooth Terrain-Contour Following: climbs immediately over rising ridges/mesas/tepuis
-  // while smoothly gliding down into descending valleys/fjords without vertical oscillation.
+  // 3b. Smooth Bidirectional Terrain-Contour Following: smoothly filters both gentle rises and
+  // valley descents over the weighted forward corridor while preserving immediate clearance above
+  // `safeFloorAlt` so genuine cliffs and steep ridges never lag.
   const contourFollowEnabled =
     sampler !== null &&
     (input.contourFollow === true ||
@@ -245,12 +268,13 @@ export function stepFlightAutopilotTs(
     if (state.steps === 0) {
       state.contourTargetAltM = desiredAlt;
     } else if (desiredAlt >= state.contourTargetAltM) {
-      // Rising terrain: raise target altitude immediately so cliff/mesa clearance never lags.
-      state.contourTargetAltM = desiredAlt;
+      const riseAlpha = clamp(safeDt * (reduced ? 0.9 : 1.5), 0, 1);
+      const nextContour =
+        state.contourTargetAltM + (desiredAlt - state.contourTargetAltM) * riseAlpha;
+      state.contourTargetAltM = Math.max(nextContour, safeFloorAlt);
     } else {
-      // Descending terrain: smooth exponential contour follow down to valley / sea-level floor.
-      const contourAlpha = clamp(safeDt * (reduced ? 1.2 : 2.2), 0, 1);
-      state.contourTargetAltM += (desiredAlt - state.contourTargetAltM) * contourAlpha;
+      const fallAlpha = clamp(safeDt * (reduced ? 0.45 : 0.85), 0, 1);
+      state.contourTargetAltM += (desiredAlt - state.contourTargetAltM) * fallAlpha;
     }
     desiredAlt = state.contourTargetAltM;
   } else {
@@ -321,24 +345,27 @@ export function stepFlightAutopilotTs(
   );
   state.commandedBankRad += (targetBank - state.commandedBankRad) * slewAlpha;
 
-  // Altitude & cliff-avoidance climb control.
+  // Altitude & genuine-cliff climb control (ignore minor bumps; react strongly to real walls).
   const altErr = desiredAlt - posH;
   const aheadMax = Math.max(h30, Math.max(h90, h220));
-  state.cliffAvoidanceActive =
-    aheadMax > h0 + 10 && aheadMax > posH - Math.max(20, Math.min(80, targetAgl));
+  const cliffRiseM = aheadMax - surfaceH0;
+  const clearanceMarginM = Math.max(22, Math.min(48, targetAgl * 0.45));
+  state.cliffAvoidanceActive = cliffRiseM > 28 && aheadMax > posH - clearanceMarginM;
   const effectiveMaxClimb = state.cliffAvoidanceActive
     ? Math.max(maxClimbMps, Math.min(speed * 1.6, reduced ? 28 : 85))
     : maxClimbMps;
-  const climbGain = state.cliffAvoidanceActive ? 1.25 : 0.38;
+  const climbGain = state.cliffAvoidanceActive ? 1.25 : 0.34;
   const slopeFeedforward = state.cliffAvoidanceActive
-    ? Math.max(0, ((aheadMax - h0) * speed) / 140)
+    ? Math.max(0, ((aheadMax - surfaceH0) * speed) / 140)
     : 0;
   const targetClimb = clamp(
     altErr * climbGain + slopeFeedforward,
-    -maxClimbMps * 0.7,
+    -maxClimbMps * 0.65,
     effectiveMaxClimb,
   );
-  const climbAlpha = state.cliffAvoidanceActive ? clamp(safeDt * 14, 0, 1) : slewAlpha;
+  const climbAlpha = state.cliffAvoidanceActive
+    ? clamp(safeDt * 8.0, 0, 1)
+    : clamp(safeDt * (reduced ? 1.8 : 2.8), 0, 1);
   state.commandedClimbMps += (targetClimb - state.commandedClimbMps) * climbAlpha;
 
   const targetPitch = clamp(detAtan2(state.commandedClimbMps, speed), -maxPitchRad, maxPitchRad);

@@ -23,6 +23,8 @@ struct SkirtUniforms {
   // z: archStarLum (ring.star.luminositySun for M1.5 HifiSkyPass, 1.0 for M1 SkyPass)
   // w: hasHifiSky (1 when M1.5 HifiSkyPass is active, 0 otherwise)
   arch: vec4<f32>,
+  // x: hasOceanProbe (1 when baked ReflectionsPass octahedral probe is bound), yzw: reserved
+  ocean: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -30,6 +32,8 @@ struct SkirtUniforms {
 @group(0) @binding(2) var overviewAlbedo: texture_2d<f32>;
 @group(0) @binding(3) var overviewHeights: texture_2d<f32>;
 @group(0) @binding(4) var overviewSampler: sampler;
+@group(0) @binding(5) var oceanProbeTex: texture_2d<f32>;
+@group(0) @binding(6) var oceanProbeSampler: sampler;
 
 override ANGULAR_SEGS: u32 = 160u;
 override RADIAL_RINGS: u32 = 32u;
@@ -372,69 +376,28 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let landColorH = landAlbedoH * totalLightH;
   var colourH = landColorH;
 
-  // Seamless reflective ocean horizon beyond WaterPass (14-16 km) out to 280 km:
-  // grazing Schlick Fresnel sky reflection + horizon lift + distance-broadened GGX sun glint.
   if ((!SKIRT_USE_SPEC || SKIRT_HAS_WATER) && waterWeight > 0.001) {
-    // Keep camera-relative view vector and GGX microfacet denominator in f32 (> 65504 m safe).
     let dist2 = dot(in.camRelPos, in.camRelPos);
     let V = -in.camRelPos * inverseSqrt(max(dist2, 1.0));
-    let Vh = skvec3(V);
     let nw = vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x);
-    let nwH = skvec3(nw);
-    let rawNdotVH = dot(nwH, Vh);
-    let ndotvH = clamp(rawNdotVH, skf16(0.001), skf16(1.0));
-    let omvH = skf16(1.0) - ndotvH;
-    let omv2H = omvH * omvH;
-    let fresnelH = skf16(0.02) + skf16(0.98) * (omv2H * omv2H * omvH);
-
-    let skyReflNightH = mix(
-      skvec3(skf16(0.004), skf16(0.006), skf16(0.011)),
-      skvec3(skf16(0.008), skf16(0.012), skf16(0.022)),
-      hasAirH,
+    let deepScatter = max(vec3<f32>(albedoH) * vec3<f32>(0.68, 0.62, 0.68), vec3<f32>(0.0));
+    let hasLiveProbe = skirt.ocean.x > 0.5 && (!SKIRT_USE_SPEC || SKIRT_HAS_AIR);
+    let unifiedOcean = evaluateUnifiedOceanSurface(
+      V,
+      nw,
+      nw,
+      sunDir,
+      vec3<f32>(sunColLitH),
+      sunVis,
+      in.distNorm,
+      deepScatter,
+      vec3<f32>(tintH),
+      f32(hasAirH),
+      hasLiveProbe,
+      oceanProbeTex,
+      oceanProbeSampler,
     );
-    var skyReflH = skyReflNightH;
-    var waterGlintH = skvec3(skf16(0.0));
-    if (sunVis > 0.0) {
-      if (!SKIRT_USE_SPEC || SKIRT_HAS_AIR) {
-        let Rh = (skf16(2.0) * rawNdotVH) * nwH - Vh;
-        let rUp = clamp(f32(dot(Rh, nwH)), 0.0, 1.0);
-        let omr = max(1.0 - rUp, 0.0);
-        let horizonLift = select(0.0, exp2(log2(max(omr, 1e-6)) * 2.2), omr > 1e-6);
-        // Calibrated to match WaterPass sky probe & TerrainPass distant ocean reflection (#1319)
-        // without over-bright pale-cyan horizon boost or glowing night water.
-        let skyZenH = tintH * skf16(0.52);
-        let skyHorH = mix(skvec3(skf16(0.54), skf16(0.64), skf16(0.80)), tintH * skf16(1.05), skf16(0.50));
-        let skyBaseH = mix(skyZenH, skyHorH, skf16(horizonLift));
-        let sunDotH = max(dot(Rh, sunDirH), skf16(0.0));
-        let sunDot2H = sunDotH * sunDotH;
-        let sunFwdH = (sunDot2H * sunDot2H * sunDot2H) * sunVisH;
-        let sunTintH = mix(skvec3(skf16(1.0)), sunColH, skf16(0.45));
-        let skyReflDayH =
-          (skyBaseH * sunTintH * (skf16(0.14) + skf16(0.86) * skyLightH) + sunColLitH * (sunFwdH * skf16(0.28))) *
-          hasAirH;
-        skyReflH = mix(skyReflNightH, skyReflDayH, smoothstep(skf16(0.0), skf16(0.15), sunVisH));
-      }
-
-      let ndotlW = max(dot(nw, sunDir), 0.0);
-      if (ndotlW > 1e-4 && sunVis > 1e-4) {
-        let hv = sunDir + V;
-        let hv2 = dot(hv, hv);
-        if (hv2 > 1e-8) {
-          let H = hv * inverseSqrt(hv2);
-          let ndoth = max(dot(nw, H), 0.0);
-          let roughW = mix(0.14, 0.28, in.distNorm);
-          let a = roughW * roughW;
-          let a2 = a * a;
-          let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
-          let ggxD = a2 / (SKIRT_PI * denom * denom);
-          waterGlintH = sunColLitH * skf16(min(ggxD * f32(fresnelH) * ndotlW * 0.40, 4.0) * sunVis);
-        }
-      }
-    }
-
-    let waterDiffuseH = landColorH * skf16(0.72);
-    let waterColorH = mix(waterDiffuseH, skyReflH, clamp(fresnelH * skf16(0.86), skf16(0.0), skf16(0.88))) + waterGlintH;
-    colourH = mix(landColorH, waterColorH, waterWeightH);
+    colourH = mix(landColorH, skvec3(unifiedOcean), waterWeightH);
   }
 
   // Far-field megastructure rim-edge slab shading along u = +-W/2 (#5487): replaces pinched

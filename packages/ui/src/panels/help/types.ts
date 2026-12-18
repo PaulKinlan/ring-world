@@ -94,12 +94,23 @@ export const HELP_CONTROL_SECTIONS: readonly HelpControlSection[] = Object.freez
       {
         keys: ['Wheel', '[', ']', '-', '='],
         label: 'Fly Speed',
-        detail: 'Scale flight speed from gentle glide to orbital cruise',
+        detail:
+          'Hold ] or = for faster, [ or - for slower. Four taps change speed tenfold. Hold Shift for a temporary 10× boost.',
       },
       {
         keys: ['Space', 'C'],
         label: 'Ascend / Descend',
         detail: 'Climb or dive vertically while flying',
+      },
+      {
+        keys: ['Page Up', 'Page Down', 'Home'],
+        label: 'Long-distance flight',
+        detail: 'In Fly, step up or down by 10×. Home sets 10 m/s. On Mac use Fn with ↑, ↓ or ←.',
+      },
+      {
+        keys: ['Alt', 'Option'],
+        label: 'Shortcut hints',
+        detail: 'Hold to see common keys and release the pointer. Release before using a shortcut.',
       },
       {
         keys: ['Autopilot'],
@@ -113,15 +124,15 @@ export const HELP_CONTROL_SECTIONS: readonly HelpControlSection[] = Object.freez
     title: 'Flying Craft',
     items: [
       {
-        keys: ['Craft'],
-        label: 'Spawn & Mount',
-        detail: 'Click Craft beside Walk | Fly for Personal Ship & Flycycle',
+        keys: ['Choose vehicle'],
+        label: 'Mount or dismount',
+        detail: 'Choose Foot to dismount. F toggles free flight, not a vehicle.',
       },
       {
         keys: ['G'],
         label: 'Craft Tiers',
         detail:
-          'Switch Suit, Flycycle & Personal Ship tiers when active; hold Space at Suit apex to glide',
+          'Cycle Foot, Suit, Flycycle and Ship when available. In Suit, hold Space at Suit apex to glide',
       },
     ],
   },
