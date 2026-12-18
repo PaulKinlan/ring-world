@@ -5,6 +5,7 @@ import { createTopopolisBiosphereState, stepTopopolisBiosphere } from '@arcward/
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import topopolisSimFlag, { TOPOPOLIS_SIM_FLAG } from '../flags/topopolis-sim.ts';
+import { shouldIgnoreFlightTrialHotkey } from '../flight-trials/boot.ts';
 import { attachTopopolisLab, TOPOPOLIS_LAB_OPEN_EVENT } from './boot.ts';
 import {
   renderDoubleShellSchematic,
@@ -250,9 +251,9 @@ describe('topopolis-sim flag & Topopolis Systems Lab UI', () => {
     expect(handle.view.drawer.getAttribute('data-panel')).toBe('topopolis-lab');
     expect(handle.view.isOpen()).toBe(false);
 
-    // Alt+Shift+T toggles drawer open, and respects editable targets & modals.
+    // Neither listener should need to win a registration-order race.
     let prevented = false;
-    doc.dispatchEvent({
+    const chord = {
       type: 'keydown',
       altKey: true,
       shiftKey: true,
@@ -264,19 +265,22 @@ describe('topopolis-sim flag & Topopolis Systems Lab UI', () => {
       preventDefault() {
         prevented = true;
       },
-    } as unknown as Event);
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreFlightTrialHotkey(chord, doc)).toBe(false);
+    doc.dispatchEvent(chord);
+    expect(prevented).toBe(false);
+    expect(handle.view.isOpen()).toBe(false);
+
+    const lab = { ...chord, code: 'PageUp', key: 'PageUp' };
+    expect(shouldIgnoreFlightTrialHotkey(lab, doc)).toBe(true);
+    doc.dispatchEvent(lab);
+    expect(handle.view.pill.title).toContain('Alt+Shift+PgUp');
     expect(prevented).toBe(true);
     expect(handle.view.isOpen()).toBe(true);
 
     // Editable target must not toggle drawer.
     doc.dispatchEvent({
-      type: 'keydown',
-      altKey: true,
-      shiftKey: true,
-      ctrlKey: false,
-      metaKey: false,
-      code: 'KeyT',
-      key: 'T',
+      ...lab,
       target: { tagName: 'INPUT', isContentEditable: false },
       preventDefault() {},
     } as unknown as Event);
