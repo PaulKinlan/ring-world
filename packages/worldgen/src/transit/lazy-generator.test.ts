@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context-builder.ts';
 import { worldGeneratorStore } from '../generators/dispatch.ts';
 import { ensureGeneratorForSpec } from '../generators/lazy.ts';
-import { stationById, stationsNear } from './lattice.ts';
+import { getTransitLayout, materializeStation, stationById, stationsNear } from './lattice.ts';
 import { findTransitRoute } from './route.ts';
 
 it('never publishes or caches a fallback FOM station before alpine terrain loads (#7179)', async () => {
@@ -20,6 +20,9 @@ it('never publishes or caches a fallback FOM station before alpine terrain loads
     const id = 'st:290:0';
     const cold = stationById(ctx, id);
     const route = findTransitRoute(ctx, id, id);
+    // Fault-site placement also calls the internal materializer directly.
+    const layout = getTransitLayout(ctx);
+    materializeStation(ctx, layout, 290, layout.cellU.indexOf(0));
     await ensureGeneratorForSpec(spec);
     const surveyed = stationById(ringContext(spec), id);
     expect(surveyed?.kind).toBe('buried-undercroft');

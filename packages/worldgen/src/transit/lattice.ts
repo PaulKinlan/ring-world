@@ -449,7 +449,9 @@ export function materializeStation(
     }
   }
 
-  map.set(cacheKey, station);
+  // Internal repair-site surveys bypass the public readiness guards. Never
+  // let a provisional probe poison subsequent queries on this context.
+  if (!needsWorldGeneratorLoad(ctx.spec)) map.set(cacheKey, station);
   return station;
 }
 
