@@ -18,6 +18,22 @@ it('gives every entry an owner and every simultaneous physical chord one command
   expect(conflicts(clash)).toContainEqual(['KeyH', 'jump', 'clean']);
 });
 
+it('lists both opt-in drawers independently when their flags are enabled', () => {
+  const flags = ['flight-trials', 'topopolis-sim'];
+  const commands = keyboardCatalog({ flags });
+  expect(commands.find((c) => c.owner === 'flight-trials')).toMatchObject({
+    available: true,
+    resolved: ['Alt+Shift+KeyT'],
+    keys: 'Alt+Shift+T',
+  });
+  expect(commands.find((c) => c.owner === 'topopolis-sim')).toMatchObject({
+    available: true,
+    resolved: ['Alt+Shift+PageUp'],
+    keys: 'Alt+Shift+PgUp',
+  });
+  expect(conflicts(commands)).toEqual([]);
+});
+
 it('matches the actual flight guards on a non-US keyboard with Mac Option', () => {
   const catalog = keyboardCatalog({ layout: new Map([['KeyF', 'é']]) });
   for (const id of ['deck', 'autopilot']) {
