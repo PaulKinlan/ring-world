@@ -352,13 +352,13 @@ export function computeSoundscapeTargets(
   out.rimShearGainR = rimBase * (panScratch[1] ?? 0);
   out.rimShearCutoffHz = 72 + 88 * p.rimProximity;
 
-  // Upper-slab sparse thin-air hiss (1.8–4.8 kHz), silent in vacuum or >= airThicknessM.
+  // Upper-slab sparse thin-air hiss (1.6–2.85 kHz), silent in vacuum or >= airThicknessM.
   const autoHigh = computeHighAltitudeFactor(effectiveHeight, p.airThicknessM, p.airDensity);
   const highEff = hasAir ? Math.max(p.highAltitude, autoHigh) : 0;
   out.highAltitudeGain = hasAir
-    ? 0.085 * highEff * highEff * dryAirFactor * p.windGain * (0.72 + 0.28 * dl)
+    ? 0.038 * highEff * highEff * dryAirFactor * p.windGain * (0.72 + 0.28 * dl)
     : 0;
-  out.highAltitudeCutoffHz = 2150 + 1850 * highEff;
+  out.highAltitudeCutoffHz = 1600 + 1250 * highEff;
 
   // Cave acoustics, canyon/cliff slapback, Builders' Hall long metallic reverb, and subterranean drips.
   out.enclosure = p.enclosure;
@@ -386,19 +386,19 @@ export function computeSoundscapeTargets(
       : 0;
   out.dripTrim = p.caveGain * (1 - p.submerged) * (out.airEnvelope > 0 ? 1 : 0);
 
-  // Living-world canopy/grass foliage rustle bed (1.45–3.55 kHz).
+  // Living-world canopy/grass foliage rustle bed (0.95–2.33 kHz).
   const windNorm = clamp01(out.ambience.windBodyGain / 0.22);
   const openAir = out.airEnvelope * (1 - p.submerged) * (1 - indoor * 0.72);
   out.foliageGain =
     p.foliageRustle > 0.01 && hasAir
-      ? 0.16 *
+      ? 0.095 *
         p.foliageRustle *
         (0.35 + 0.65 * windNorm) *
         openAir *
         (0.65 + 0.35 * dl) *
         p.biomeGain
       : 0;
-  out.foliageCutoffHz = 1450 + 2100 * windNorm;
+  out.foliageCutoffHz = 950 + 1380 * windNorm;
 
   // Living-world procedural insect/bird micro-grain chorus (hushes gently across shadow edges).
   const chorusEligible =
@@ -426,9 +426,9 @@ export function computeSoundscapeTargets(
   const autoCraft = windStrengthOverride >= 0 ? 0 : computeCraftAirspeedFactor(effectiveSpeed);
   const craftEff = hasAir ? Math.max(p.craftAirspeed, autoCraft) : 0;
   out.craftSlipstreamGain = hasAir
-    ? 0.2 * craftEff * craftEff * dryAirFactor * p.windGain * (0.78 + 0.22 * dl)
+    ? 0.097 * craftEff * craftEff * dryAirFactor * p.windGain * (0.78 + 0.22 * dl)
     : 0;
-  out.craftSlipstreamCutoffHz = 420 + 1180 * craftEff;
+  out.craftSlipstreamCutoffHz = 370 + 780 * craftEff;
 
   out.mono = p.mono;
   return out;
