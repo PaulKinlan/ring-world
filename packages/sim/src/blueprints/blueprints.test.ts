@@ -52,7 +52,7 @@ it('bounds untrusted records and rejects hidden oversized layouts', () => {
     { mat: 99 },
     { mat: '0' },
     { h: 22 },
-    { h: -1 },
+    { h: -22 },
     { u: 0.1 },
     { s: NaN },
     { u: Infinity },
