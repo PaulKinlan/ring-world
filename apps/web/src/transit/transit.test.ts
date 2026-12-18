@@ -1,7 +1,15 @@
 import type { MainToSim, RenderPass, RingPos, RingSpec, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { getTransitLayout, ringContext, stationById, stationsNear } from '@arcward/worldgen';
+import {
+  ensureGeneratorForSpec,
+  getTransitLayout,
+  hasWorldGenerator,
+  ringContext,
+  stationById,
+  stationsNear,
+  unregisterWorldGenerator,
+} from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
@@ -218,6 +226,32 @@ describe('transit/contract + keyboard guards (#1355)', () => {
 });
 
 describe('transit/boot end-to-end controller (#1355)', () => {
+  it('refreshes a stationary cold alpine spawn without exposing the fallback FOM hub', async () => {
+    const generator = 'alpine-fjord-v1';
+    const { spec } = ringSpecFromName(
+      'umber-reach',
+      { ringClass: 'orbital', generator },
+      { classAtmosphere: true },
+    );
+    const warm = hasWorldGenerator(generator);
+    unregisterWorldGenerator(generator);
+    const harness = createMockApp(spec, { ts0: 107742586, s: 9, u: -483771, h: 94 });
+    const boot = attachTransitBoot(harness.app, {
+      doc: createFakeDoc(),
+      win: createFakeWin(),
+      intervalMs: 0,
+    });
+    try {
+      const fom = () => boot.getSnapshot().stations?.find((s) => s.id === 'st:290:0');
+      expect(fom()).toBeUndefined();
+      await vi.waitFor(() => expect(fom()?.kind).toBe('buried-undercroft'));
+    } finally {
+      boot.stop();
+      if (warm) await ensureGeneratorForSpec(spec);
+      else unregisterWorldGenerator(generator);
+    }
+  });
+
   it('discovers stations by strict proximity, replays on ready, and toggles selector via KeyZ', () => {
     const spec = ringSpecFromName('amber-arc').spec;
     const ctx = ringContext(spec);
