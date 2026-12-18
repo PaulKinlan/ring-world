@@ -15,7 +15,9 @@
 //   Metres, right-handed, +y up, origin (0, 0, 0) at centre of base (min.y === 0),
 //   nose pointing +z, symmetric across x = 0, CCW outward triangles on closed 2-manifold
 //   solids. No colour is stored; looks come from per-model material names and the province palette.
+
 import type { SourceMesh } from '@arcward/core';
+import { dockingClamps } from './fleet-fittings.ts';
 
 /**
  * Per-model material names indexed by material id (`decision 2026-12-09-per-model-material-names`).
@@ -640,17 +642,11 @@ function addWingsThrustersAndLandingSkids(acc: MeshAcc): void {
 
 /** Build the complete O'Neill Orbital Commuter Shuttle model `{ mesh, materials }`. */
 export function buildOrbitalShuttleModel(): OrbitalShuttleModel {
-  const acc: MeshAcc = {
-    positions: [],
-    normals: [],
-    uvs: [],
-    materialIds: [],
-    indices: [],
-  };
+  const acc: MeshAcc = { positions: [], normals: [], uvs: [], materialIds: [], indices: [] };
 
   addFuselageCanopyAndDock(acc);
   addWingsThrustersAndLandingSkids(acc);
-
+  dockingClamps(acc);
   const mesh: SourceMesh = {
     positions: new Float32Array(acc.positions),
     normals: new Float32Array(acc.normals),

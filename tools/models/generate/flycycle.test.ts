@@ -169,3 +169,20 @@ describe('buildFlycycle', () => {
     assert.equal(hash(buildFlycycle()), hash(mesh));
   });
 });
+
+it('keeps four distinct raised vanes on each pod inside the craft envelope', () => {
+  for (const side of [-1, 1]) {
+    const peaks = new Set<number>();
+    for (let i = 0; i < vertexCount; i++) {
+      const [x, y, z] = v(mesh, i);
+      if (side * x > 0.65 && y > 0.682 && z > -0.9 && z < -0.25) {
+        assert.ok(side * x < FLYCYCLE_SIZE.widthM / 2);
+        peaks.add(Math.round(z * 100));
+      }
+    }
+    assert.deepEqual(
+      [...peaks].sort((a, b) => a - b),
+      [-85, -67, -49, -31],
+    );
+  }
+});

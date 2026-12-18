@@ -122,12 +122,12 @@ export const FIRST_LIGHT_CSS = [
   '}',
   // Fit between the ring picker and shared-world entry, leaving the right-hand
   // launchers their 48dvw lane even when the drawer hides the Options panel.
-  '@media (max-width: 640px) and (pointer: fine) {',
+  '@media (max-width: 640px) {',
   '  :where(body:has(.aw-top-right :is(.aw-p-options, .aw-p-share, .aw-p-help):not([hidden]))) .aw-first-light {',
   '    top: calc(max(8px, env(safe-area-inset-top)) + 44px); left: 12px; transform: none;',
   '    max-width: calc(52dvw - 20px - max(8px, env(safe-area-inset-right))); gap: 2px; padding: 4px 2px 4px 8px; border-radius: 12px;',
   '    .aw-fl-dots { display: none; }',
-  '    .aw-fl-text { white-space: normal; line-height: 1.2; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }',
+  '    .aw-fl-text { white-space: normal; min-height: 44px; line-height: 1.2; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }',
   '  }',
   '}',
   '@media (prefers-reduced-motion: reduce) { .aw-first-light { transition: none; } }',

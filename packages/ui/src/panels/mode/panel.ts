@@ -1,8 +1,11 @@
 // Walk or fly (sim `setMode`), inline altitude/speed/sector chip (#250), fly speed presets
 // with /10 and 10x steppers, and debug transport hops (#327).
+
 import { h, setAttr, setText } from '../../dom.ts';
+import { formatModifierKey } from '../../key-labels.ts';
 import { type RadioGroupHandle, wireRadioGroup } from '../../radiogroup.ts';
 import type { DebugHopKind, Panel, UiState } from '../../types.ts';
+import { MODE_CSS } from './css.ts';
 import {
   clampFlySpeedLog10,
   formatModeReadout,
@@ -15,98 +18,7 @@ const LABELS = { walk: 'Walk', fly: 'Fly' } as const;
 
 export const MODE_STYLE_ID = 'aw-mode-style';
 
-export const MODE_CSS = `
-.aw-panel.aw-p-mode {
-  max-height: calc(100dvh - 140px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.aw-panel.aw-p-mode[hidden],
-html.aw-clean .aw-panel.aw-p-mode,
-body.aw-clean .aw-panel.aw-p-mode,
-body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mode,
-.aw-ui.aw-clean .aw-panel.aw-p-mode,
-.aw-clean .aw-panel.aw-p-mode {
-  display: none;
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-mode,
-:where(body:has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
-  max-height: calc(100dvh - 196px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-mode,
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
-  max-height: calc(100dvh - 248px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
-  max-height: calc(100dvh - 300px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-panel.aw-p-mode {
-  max-height: calc(100dvh - 220px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-mode,
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
-  max-height: calc(100dvh - 276px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
-  max-height: calc(100dvh - 328px);
-}
-.aw-p-mode .aw-fly-hint {
-  margin: 0.22em 0 0;
-  font-size: 0.76em;
-  line-height: 1.32;
-  color: var(--aw-dim);
-}
-.aw-p-mode button:focus-visible {
-  outline: 2px solid #9be6ff;
-  outline-offset: 2px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .aw-p-mode,
-  .aw-p-mode * {
-    transition: none;
-    animation: none;
-    scroll-behavior: auto;
-  }
-}
-@media (forced-colors: active) {
-  .aw-panel.aw-p-mode {
-    forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border-color: CanvasText;
-  }
-  .aw-p-mode .aw-mode-readout,
-  .aw-p-mode .aw-fly-label,
-  .aw-p-mode .aw-fly-hint {
-    color: CanvasText;
-  }
-  .aw-p-mode button,
-  .aw-p-mode button:hover:not(:disabled) {
-    forced-color-adjust: auto;
-    border: 1px solid ButtonText;
-    background: ButtonFace;
-    color: ButtonText;
-  }
-  .aw-p-mode button[aria-pressed="true"],
-  .aw-p-mode button[aria-pressed="true"]:hover:not(:disabled),
-  .aw-p-mode button[aria-checked="true"],
-  .aw-p-mode button[aria-checked="true"]:hover:not(:disabled) {
-    border: 2px solid Highlight;
-    background: Highlight;
-    color: HighlightText;
-  }
-  .aw-p-mode button:disabled {
-    background: ButtonFace;
-    color: GrayText;
-    border-color: GrayText;
-    opacity: 1;
-  }
-  .aw-p-mode button:focus-visible {
-    outline: 2px solid Highlight;
-    outline-offset: 2px;
-  }
-}
-`;
+export { MODE_CSS } from './css.ts';
 
 const styleUsersByDoc = new WeakMap<Document, number>();
 
@@ -132,8 +44,7 @@ function releaseStyle(doc: Document): void {
   styleUsersByDoc.set(doc, next);
 }
 
-export const FLY_MODE_TOAST =
-  'Fly mode · WASD move · Space/C up-down · Scroll or [ / ] speed · Shift 10x';
+export const FLY_MODE_TOAST = `Fly · Hold ] faster, [ slower · Shift 10× · Hold ${formatModifierKey('Alt')} for keys`;
 
 interface SpeedPreset {
   readonly log10: number;
@@ -236,7 +147,7 @@ const panel: Panel = {
           title:
             m === 'walk'
               ? 'Walk on foot — Shift+Space then Space aloft deploys Ring Glider'
-              : 'Free flight — Space up, C down, scroll or [ / ] speed',
+              : 'Free flight (F) · Space up, C down · Hold ] faster or [ slower · Shift boosts 10×',
         },
         LABELS[m],
       );
@@ -292,6 +203,7 @@ const panel: Panel = {
       ),
     );
 
+    const flightKeys = new Map<string, HTMLButtonElement>();
     let flyTools: HTMLElement | null = null;
     let selectedSpeedLog10: number | null =
       state.flySpeedLog10 !== undefined && Number.isFinite(state.flySpeedLog10)
@@ -338,6 +250,9 @@ const panel: Panel = {
             },
             delta > 0 ? '10×' : '/10',
           );
+          const code = delta > 0 ? 'PageUp' : 'PageDown';
+          btn.setAttribute('aria-keyshortcuts', code);
+          flightKeys.set(code, btn);
           btn.addEventListener('click', (e) => {
             if (destroyed) return;
             if (e.detail > 0) btn.blur();
@@ -395,6 +310,10 @@ const panel: Panel = {
                 safeSet({ flySpeedLog10: preset.log10 });
                 safeToast(`Fly speed · ${preset.label}`);
               });
+              if (preset.log10 === 1) {
+                btn.setAttribute('aria-keyshortcuts', 'Home');
+                flightKeys.set('Home', btn);
+              }
               speedButtons.push({ preset, btn });
               return btn;
             })
@@ -461,8 +380,8 @@ const panel: Panel = {
       rows.push(
         h(
           'p',
-          { class: 'aw-fly-hint', 'data-role': 'fly-glider-hint' },
-          'Ring Glider (in Walk): Shift+Space jump, tap Space aloft (or hold Space at Suit apex) · Space flare · C dive.',
+          { class: 'aw-fly-hint', 'data-role': 'fly-speed-hint' },
+          'Hold ] faster, [ slower · Shift 10× · Page Up / Down ×10 · Home 10 m/s',
         ),
       );
       flyTools = h('div', { class: 'aw-fly-tools', 'data-role': 'fly-tools' }, ...rows);
@@ -560,11 +479,25 @@ const panel: Panel = {
         return;
       }
       if (SPEED_KEY_CODES.has(e.code)) clearSelectedSpeed();
+      const button = flightKeys.get(e.code);
+      if (!button || state.mode !== 'fly' || e.shiftKey || isTyping(doc.activeElement)) return;
+      // Leave native scrolling and list navigation alone outside the game surface.
+      const target = e.composedPath()[0];
+      if (
+        target !== win &&
+        target !== doc &&
+        target !== doc.body &&
+        target !== doc.documentElement &&
+        !(target instanceof HTMLCanvasElement)
+      )
+        return;
+      e.preventDefault();
+      if (!e.repeat) button.click();
     };
     if (hasSpeedControls && win) {
       try {
         win.addEventListener('wheel', onWheel, { passive: true });
-        win.addEventListener('keydown', onKeyDown, { passive: true });
+        win.addEventListener('keydown', onKeyDown);
       } catch {
         // Ignore detached or restricted window listener failures.
       }
