@@ -13,6 +13,7 @@ const limit = 8 * 60_000;
 function fixture(browser = true) {
   const child = Object.assign(new EventEmitter(), {
     pid: 12345,
+    unref: vi.fn(),
     stdout: new PassThrough(),
     stderr: new PassThrough(),
   });
@@ -31,28 +32,34 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.skipIf(process.platform === 'win32')('bounds silence, not suite duration, and fails even on a late zero exit', async () => {
-  const { child, result } = fixture();
-  expect(spawn).toHaveBeenCalledWith('node', [], expect.objectContaining({ detached: true }));
-  vi.advanceTimersByTime(limit - 1);
-  child.stdout.write('progress\n');
-  vi.advanceTimersByTime(limit - 1);
-  child.stderr.write('warning\n');
-  vi.advanceTimersByTime(limit - 1);
-  expect(process.kill).not.toHaveBeenCalled();
-  vi.advanceTimersByTime(1);
-  expect(process.kill).toHaveBeenCalledWith(-child.pid, 'SIGKILL');
-  child.emit('close', 0);
-  await expect(result).rejects.toThrow(/fixture.*no output.*480/);
-});
+it.skipIf(process.platform === 'win32')(
+  'bounds silence, not suite duration, and fails even on a late zero exit',
+  async () => {
+    const { child, result } = fixture();
+    expect(spawn).toHaveBeenCalledWith('node', [], expect.objectContaining({ detached: true }));
+    vi.advanceTimersByTime(limit - 1);
+    child.stdout.write('progress\n');
+    vi.advanceTimersByTime(limit - 1);
+    child.stderr.write('warning\n');
+    vi.advanceTimersByTime(limit - 1);
+    expect(process.kill).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(process.kill).toHaveBeenCalledWith(-child.pid, 'SIGKILL');
+    child.emit('close', 0);
+    await expect(result).rejects.toThrow(/fixture.*no output.*480/);
+  },
+);
 
-it.skipIf(process.platform === 'win32')('does not orphan a detached browser command on cancellation', async () => {
-  const { child, controller, result } = fixture();
-  controller.abort();
-  expect(process.kill).toHaveBeenCalledWith(-child.pid, 'SIGKILL');
-  child.emit('close', null);
-  await expect(result).rejects.toThrow(/aborted/i);
-});
+it.skipIf(process.platform === 'win32')(
+  'does not orphan a detached browser command on cancellation',
+  async () => {
+    const { child, controller, result } = fixture();
+    controller.abort();
+    expect(process.kill).toHaveBeenCalledWith(-child.pid, 'SIGKILL');
+    child.emit('close', null);
+    await expect(result).rejects.toThrow(/aborted/i);
+  },
+);
 
 it('disarms on success and leaves non-browser phases unbounded', async () => {
   for (const browser of [true, false]) {
