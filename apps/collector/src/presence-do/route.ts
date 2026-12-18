@@ -243,6 +243,8 @@ export async function handlePresenceDo(
     headers.set('x-arcward-author-id', actor.authorId);
     headers.set('x-arcward-actor-kind', actor.authorKind);
     headers.set('x-arcward-ring-key', ringKey);
+    // Overwrite any client claim with the actual authenticated destination.
+    if (shard) headers.set('x-arcward-shard', doName);
     return mutableResponse(await stub.fetch(new Request(target, { headers })));
   };
   if (

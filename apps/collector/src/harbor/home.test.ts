@@ -22,7 +22,7 @@ const skiff = 'umber-reach:30222';
 function rig() {
   const sockets = new Set<DoWebSocketLike>();
   const records = new Map<string, unknown>();
-  const edits = { flood: false, fail: false };
+  const edits = { flood: false, fail: false, dug: false };
   const state: DoStateLike = {
     getWebSockets: () => [...sockets],
     acceptWebSocket: (ws) => sockets.add(ws),
@@ -43,14 +43,25 @@ function rig() {
     let home!: HarborHome;
     const shard = new RegionShardDO(state, {
       createHarbor(storage) {
-        home = new HarborHome(storage, ring, ground, {
-          waterAt(t, s, u) {
-            const sample = water.waterAt(t, s, u);
-            return edits.flood && s > 31 && sample.kind === 'none'
-              ? { ...sample, kind: 'sea', depthM: 1 }
-              : sample;
+        home = new HarborHome(
+          storage,
+          ring,
+          {
+            heightAt: (t, s, u) => ground.heightAt(t, s, u),
+            sweepCapsule(from, to, r, h) {
+              if (edits.dug && from.s > 31) return { pos: to };
+              return ground.sweepCapsule(from, to, r, h);
+            },
           },
-        });
+          {
+            waterAt(t, s, u) {
+              const sample = water.waterAt(t, s, u);
+              return edits.flood && s > 31 && sample.kind === 'none'
+                ? { ...sample, kind: 'sea', depthM: 1 }
+                : sample;
+            },
+          },
+        );
         return home;
       },
     });
@@ -80,9 +91,10 @@ function walk(home: HarborHome, ws: DoWebSocketLike) {
   const start = home.eye(ws);
   if (!start) throw new Error('missing walker');
   expect(home.move(ws, 0, 1)).toBe(true);
-  for (let i = 0; i < Math.round(((32.5 - start.s) * TICK_HZ) / WALK_SPEED_MPS); i++) home.tick();
+  const ticks = Math.ceil(((32.5 - start.s) * TICK_HZ) / WALK_SPEED_MPS);
+  for (let i = 0; i < ticks + TICK_HZ && (home.eye(ws)?.s ?? 0) < 32.49; i++) home.tick();
   home.move(ws, 0, 0);
-  home.tick();
+  for (let i = 0; i < TICK_HZ; i++) home.tick();
   expect(home.eye(ws)?.s).toBeCloseTo(32.5, 1);
 }
 
@@ -138,10 +150,15 @@ it('freezes shore across live resume and eviction, never reviving a hibernated s
   const shore = home.eye(ws);
   expect(await home.board(ws, skiff)).toBe(true);
   expect(home.move(ws, 0, 1)).toBe(false);
+  expect(home.eye(ws)).toBeNull();
   expect(home.steer(ws, 0, 1)).toBe(true);
   for (let i = 0; i < TICK_HZ / 2; i++) home.tick();
   expect(home.leave(ws)).toBe(false);
   shard.webSocketClose(ws);
+  const other = connect(homeId, false, `p_${'b'.repeat(32)}`);
+  expect(await home.enter(other)).toBe(true);
+  expect(home.steer(other, 0, 1)).toBe(false);
+  expect(home.eye(other)?.s).toBeLessThan(31);
   const resume = connect();
   expect(await home.enter(resume)).toBe(true);
   expect(home.steer(ws, 0, 1)).toBe(false);
@@ -160,6 +177,35 @@ it('freezes shore across live resume and eviction, never reviving a hibernated s
   expect(await edited.home.enter(recovered)).toBe(true);
   expect(edited.home.eye(recovered)?.s).toBeLessThan(31);
   expect(await edited.home.board(recovered, skiff)).toBe(false);
+});
+
+it('rechecks capsule support after grace expiry even when the surface height is unchanged', async () => {
+  const { home, shard, connect, edits } = rig();
+  const ws = connect();
+  await home.enter(ws);
+  walk(home, ws);
+  expect(await home.board(ws, skiff)).toBe(true);
+  shard.webSocketClose(ws);
+  for (let i = 0; i < 10 * TICK_HZ; i++) home.tick();
+  edits.dug = true;
+  const fresh = connect();
+  expect(await home.enter(fresh)).toBe(true);
+  expect(home.eye(fresh)?.s).toBeLessThan(31);
+});
+
+it('fences a disconnected socket while the checkpoint write is in flight', async () => {
+  const { home, shard, connect } = rig();
+  const ws = connect();
+  await home.enter(ws);
+  walk(home, ws);
+  const pending = home.board(ws, skiff);
+  expect(home.move(ws, 0, 1)).toBe(false);
+  shard.webSocketError(ws);
+  expect(await pending).toBe(false);
+  const replacement = connect();
+  expect(await home.enter(replacement)).toBe(true);
+  expect(home.steer(replacement, 0, 1)).toBe(false);
+  expect(await home.board(replacement, skiff)).toBe(true);
 });
 
 it('does not grant a seat before durable storage succeeds or leak it on failure', async () => {
