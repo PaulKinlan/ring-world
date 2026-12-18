@@ -1,3 +1,7 @@
 # Solo build check capture (#7197)
 
-Fleet render implementer. Working on design 77 §7: frame two views of newly placed parts and reuse the solo sidekick WebP path. Pending #7187; refine logic belongs to #7201.
+Fleet render implementer. Implemented design 77 §7 inside `packages/render/src/sidekick-capture-build/`. The worker-local handler takes the committed part spheres, unwraps them around the first tile, and fits two oblique views to the narrower field of view. It swaps snapshots only during `captureOneShot`'s synchronous guard, restores the cached view, and uses #4871's tier caps and encoder. Both flags and trusted solo state are required before draw and before returning bytes.
+
+Node tests cover seam framing, invalid input, restored snapshots, concurrency and shared-world refusal. Chromium WebGPU test renders a wall and roof behind the player, decodes both WebPs and checks the normal camera. After one warm pair, synchronous draw submission plus WebP dispatch measured 1.30/0.87 ms at 256 and 1.03/1.14 ms at 512 (4 ms target). These are synchronous sections on the software browser runner, not total CPU profiling: they omit asynchronous readback continuation and codec work. Including waits, elapsed times were 5.34/4.74 and 9.01/9.95 ms. No physical GPU measurement.
+
+Pending #7187: replace the temporary job projection with `Pick<BuildJob, 'phase' | 'partsPlaced'>`. Filed #7248 because the worker dispatch and transport of placed bounds are outside the owned folder and absent from the planned contracts. There is no deployed call site yet. Refine logic belongs to #7201.
