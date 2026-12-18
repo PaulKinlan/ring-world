@@ -1091,6 +1091,10 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
       const colorIdx = code.indexOf('let rawC = sanitizeCloudRgbaH(textureLoad(rawColorTex');
       expect(depthIdx).toBeGreaterThan(0);
       expect(colorIdx).toBeGreaterThan(depthIdx);
+      // The flight filter must use the current depth-validated cross, not blur history (#7164).
+      expect(code).toContain('if (flightFilter == 0.0 && rawC.a');
+      expect(code).toContain('current = mix(rawC, mean, cf16(flightFilter));');
+      expect(code).toContain('let blended = mix(histC, current, alpha);');
       expect(code).toContain('if (v00) {');
       expect(code).toContain('if (v11) {');
       expect(code).not.toMatch(/\bpow\s*\(/);

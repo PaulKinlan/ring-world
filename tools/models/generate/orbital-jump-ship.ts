@@ -18,7 +18,9 @@
 //   nose & cockpit canopy facing +z, symmetric across x = 0,
 //   CCW outward triangles on closed 2-manifold solids. No colour is stored; looks come from
 //   per-model material names and the province palette.
+
 import type { SourceMesh } from '@arcward/core';
+import { phaseRails } from './fleet-fittings.ts';
 
 /**
  * Per-model material names indexed by material id (`decision 2026-12-09-per-model-material-names`).
@@ -591,7 +593,6 @@ export function buildOrbitalJumpShipModel(): OrbitalJumpShipModel {
     addStrut(acc, [side * 1.85, 0.24, -1.15], [side * 1.35, 1.24, -1.15], 0.095, 0.11, 10, M.metal);
     addStrut(acc, [side * 1.85, 0.24, -2.15], [side * 1.35, 1.24, -2.15], 0.095, 0.11, 10, M.metal);
   }
-
   // 2. Sleek faceted delta-hull explorer fuselage (`z = -3.65 .. +5.65 m`, maxZ > |minZ|)
   addZLoft(
     acc,
@@ -611,7 +612,6 @@ export function buildOrbitalJumpShipModel(): OrbitalJumpShipModel {
   // Ventral dark ceramic heat-shield keel plate & nose optical sensor lens
   addBox(acc, 0, 0.96, 0.2, 1.92, 0.16, 5.4, M.secondary);
   addBox(acc, 0, 1.32, 5.15, 0.28, 0.14, 0.44, M.glass);
-
   // 3. Panoramic streamlined translucent `glass` cockpit canopy (`z = +0.15 .. +3.55 m`)
   addZLoft(
     acc,
@@ -717,7 +717,7 @@ export function buildOrbitalJumpShipModel(): OrbitalJumpShipModel {
   addBox(acc, 0, 3.16, -2.68, 0.12, 0.08, 0.16, M.accent);
   // Symmetric twin dorsal antenna dipoles
   addStrut(acc, [-0.52, 2.98, -2.62], [0.52, 2.98, -2.62], 0.022, 0.022, 8, M.metal);
-
+  phaseRails(acc);
   return {
     mesh: {
       positions: new Float32Array(acc.positions),

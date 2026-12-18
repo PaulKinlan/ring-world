@@ -17,7 +17,9 @@
 //   chamfered nose fairing & cab windshield facing +z, symmetric across x = 0,
 //   CCW outward triangles on closed 2-manifold solids. No colour is stored; looks come from
 //   per-model material names and the province palette.
+
 import type { SourceMesh } from '@arcward/core';
+import { coachDoors } from './fleet-fittings.ts';
 
 /**
  * Per-model material names indexed by material id (`decision 2026-12-09-per-model-material-names`).
@@ -571,7 +573,7 @@ export function buildMaglevTransitCarModel(): MaglevTransitCarModel {
   // Central dorsal telemetry & tube-guideway contact shoe reaching exact y = 3.60 m
   addBox(acc, 0, 3.42, -0.55, 2.18, 0.14, 0.42, M.metal);
   addBox(acc, 0, 3.54, -0.55, 0.88, 0.12, 0.56, M.accent);
-
+  coachDoors(acc);
   return {
     mesh: {
       positions: new Float32Array(acc.positions),

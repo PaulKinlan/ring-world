@@ -16,7 +16,9 @@
 //   twin-hull bows pointing +z, symmetric across x = 0, CCW outward triangles on closed
 //   2-manifold solids. No colour is stored; looks come from per-model material names and
 //   the province palette.
+
 import type { SourceMesh } from '@arcward/core';
+import { aftRails } from './fleet-fittings.ts';
 
 /**
  * Per-model material names indexed by material id (`decision 2026-12-09-per-model-material-names`).
@@ -711,18 +713,12 @@ function addAftHydroJetsAndCommsFin(acc: MeshAcc): void {
 
 /** Build the complete Coastal Hydro-Skiff model `{ mesh, materials }`. */
 export function buildHydroSkiffModel(): HydroSkiffModel {
-  const acc: MeshAcc = {
-    positions: [],
-    normals: [],
-    uvs: [],
-    materialIds: [],
-    indices: [],
-  };
+  const acc: MeshAcc = { positions: [], normals: [], uvs: [], materialIds: [], indices: [] };
 
   addTwinCatamaranHulls(acc);
   addDeckAndCockpitCanopy(acc);
   addAftHydroJetsAndCommsFin(acc);
-
+  aftRails(acc);
   const mesh: SourceMesh = {
     positions: new Float32Array(acc.positions),
     normals: new Float32Array(acc.normals),

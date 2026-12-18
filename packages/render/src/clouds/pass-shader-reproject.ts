@@ -354,8 +354,10 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
   }
 
   let accum = min(prevAccum + 1.0, maxFrames);
-  // Skip the neighborhood clamp on completely empty sky pixels.
-  if (rawC.a >= cf16(0.9995) && histC.a >= cf16(0.9995)) {
+  // Seen from above, the quarter-res grid spans large stretches of the deck.
+  // Include clear edge pixels too, or filtering only cloudy centres erodes the rim.
+  let flightFilter = 0.625 * smoothstep(0.0, 500.0, cu.shell0.x - cu.layer.y);
+  if (flightFilter == 0.0 && rawC.a >= cf16(0.9995) && histC.a >= cf16(0.9995)) {
     let c = cvec4(cf16(0.0), cf16(0.0), cf16(0.0), cf16(1.0));
     textureStore(outColor, coord, vec4<f32>(0.0, 0.0, 0.0, 1.0));
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, accum));
@@ -377,16 +379,20 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
       let s = sanitizeCloudRgbaH(textureLoad(rawColorTex, nc, 0)); m1 += s; m2 += s * s; count += cf16(1.0);
     }
   }
+  var current = rawC;
   if (count >= cf16(2.0)) {
     let invCount = cf16(1.0) / count;
     let mean = m1 * invCount;
+    // Reuse the depth-tested cross: half centre, one eighth per neighbour
+    // with all five taps. Filter only the new estimate, never accumulated history.
+    current = mix(rawC, mean, cf16(flightFilter));
     let variance = max(m2 * invCount - mean * mean, cvec4(cf16(0.0)));
     let sigma = sqrt(variance) * cf16(1.75);
     histC = clamp(histC, mean - sigma, mean + sigma);
   }
 
   let alpha = cf16(1.0 / accum);
-  let blended = mix(histC, rawC, alpha);
+  let blended = mix(histC, current, alpha);
   let outC = sanitizeCloudRgbaH(vec4<f32>(blended));
   textureStore(outColor, coord, vec4<f32>(outC));
   textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, accum));
