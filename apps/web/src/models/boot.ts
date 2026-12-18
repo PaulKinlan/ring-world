@@ -1,8 +1,5 @@
-// Main-thread coordinator for `?flags=models` (task `models-integration`, #1116).
-// Loads `/assets/models/manifest.json`, offloads worldgen `modelSitesFor` tile sweeps to a
-// dedicated Web Worker (`site-worker.ts`, falling back cleanly when `Worker` is unavailable or
-// a custom `queryModelSites` is injected), packs camera-relative instances into a reused
-// `Float32Array`, appends mounted craft instances, and forwards batches to the render worker.
+// `?flags=models` (#1116): offload site sweeps to site-worker.ts when possible,
+// pack nearby sites, surveyed fixtures and mounted craft into one reused buffer.
 import {
   type CraftTier,
   MODEL_INSTANCE_STRIDE,
@@ -19,6 +16,7 @@ import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
+import { currentPlatform, onPlatformMotion } from '../transit/relay-bridge.ts';
 import { berthSource } from './berth-source.ts';
 import { harborSites } from './harbor.ts';
 import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
@@ -30,6 +28,7 @@ import {
   type MountedCraftModelPose,
   packModelInstancesInto,
 } from './packer.ts';
+import { createPassengerTrain } from './passenger-train.ts';
 import { createModelsSender, type ModelsSender } from './render-bridge.ts';
 import type { ModelSiteWorkerRequest, ModelSiteWorkerResponse } from './site-worker.ts';
 import siteWorkerUrl from './site-worker.ts?worker&url';
@@ -213,6 +212,7 @@ export function attachModels(
   let stopped = false;
   let activeSpec: RingSpec | undefined = app?.spec;
   let activeRingKey = safeRingKey(activeSpec);
+  const passengerTrain = createPassengerTrain(app);
   let manifest: ModelManifest | null = null;
   let lastViewPos: RingPos | null = null;
   let lastYawRad = 0;
@@ -383,7 +383,7 @@ export function attachModels(
     return null;
   };
 
-  const refresh = (): number => {
+  const refresh = (reuseSites?: readonly ModelSite[]): number => {
     if (stopped || !activeSpec || !manifest || manifest.models.length === 0) {
       lastInstanceCount = 0;
       return 0;
@@ -394,7 +394,9 @@ export function attachModels(
       return 0;
     }
     let sites: readonly ModelSite[];
-    if (fallbackReady) {
+    if (reuseSites) {
+      sites = reuseSites;
+    } else if (fallbackReady) {
       sites = cache.collectNear(activeSpec, cam.pos);
     } else {
       const probe = cache.collectCachedAndMissing(activeSpec, cam.pos);
@@ -403,6 +405,7 @@ export function attachModels(
         dispatchMissingToWorker(activeSpec, activeRingKey, probe.missing);
       }
     }
+    const repack = () => refresh(sites);
     const hull = craftView.visible && activeCraft?.mounted ? activeCraft : null;
     let count = packModelInstancesInto(
       packedScratch,
@@ -415,9 +418,14 @@ export function attachModels(
         maxDistM,
         // Reserve the last slot for the player's hull even in a dense port.
         maxInstances: hull ? maxInstances - 1 : maxInstances,
-        fixtures:
+        fixtures: passengerTrain(
+          activeSpec,
+          cam.pos,
           berths?.fixtures(cam.pos, activeCraft) ??
-          harborSites(activeRingKey, safeOpts.renderWater === true),
+            harborSites(activeRingKey, safeOpts.renderWater === true),
+          currentPlatform(app, activeSpec),
+          repack,
+        ),
       },
     );
 
@@ -568,10 +576,11 @@ export function attachModels(
         instanceCount: lastInstanceCount,
       };
     },
-    refresh,
+    refresh: () => refresh(),
     stop() {
       if (stopped) return;
       stopped = true;
+      onPlatformMotion(app);
       safeCall(offView);
       safeCall(offCraft);
       safeCall(offCraftBridge);
