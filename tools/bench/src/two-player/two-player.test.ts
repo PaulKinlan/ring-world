@@ -318,6 +318,32 @@ describe('post-boot probes', () => {
 });
 
 describe('two-player smoke CLI parsing & write safety policy (#5904)', () => {
+  it('passes repeated Chromium flags verbatim and still parses subsequent options', () => {
+    const parsed = parseTwoPlayerArgs([
+      'http://localhost:5173/w/delvor-furraszen',
+      '--chrome-arg',
+      '--force-device-scale-factor=0.5',
+      '--chrome-arg',
+      '--disable-gpu',
+      '--chrome-arg=--headless=new',
+      '--read-only',
+    ]);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.chromeArgs).toEqual([
+      '--force-device-scale-factor=0.5',
+      '--disable-gpu',
+      '--headless=new',
+    ]);
+    expect(parsed.requestedWriteMode).toBe('read-only');
+  });
+
+  it('never consumes two-player options as separate Chromium arguments', () => {
+    for (const option of ['--read-only', '--allow-writes', '-h', '--chrome-arg', '--out=x']) {
+      const parsed = parseTwoPlayerArgs(['http://localhost/w/a', '--chrome-arg', option]);
+      expect(parsed.error).toBe('Missing value for --chrome-arg');
+    }
+  });
+
   it('parses valid /w/ URL, merges --flags cleanly, and rejects non-/w/ or conflicting flags', () => {
     const parsed = parseTwoPlayerArgs([
       'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1?flags=shared-edits',

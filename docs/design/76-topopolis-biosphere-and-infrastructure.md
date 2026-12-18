@@ -23,4 +23,4 @@ A topopolis is a macro-scale elongated closed habitat spanning multiple coupled 
 Later stacked changes layer:
 1. Pure deterministic multi-segment coupled simulation (`@arcward/worldgen/topopolis`) solving axial lamp thermal drive, inner-to-outer thermoelectric recovery, Stefan-Boltzmann $T^4$ anti-solar radiator rejection, impeller/DO/clarity/sediment homeostasis, eight-clade food webs, amphibious riparian physiology (`torpedo-swim`, `float-recover`, `bank-vault`, `quadruped-lope`, `bipedal-waddle`), catamaran/barge transport, multi-generational tool-use drift, and autonomous governor policy scenarios.
 2. Flag-gated runtime coupling (`?flags=topopolis-sim`, `order: 54` in `@arcward/sim`) with fixed-capacity `96`-slot local entities within `600 m` and `@arcward/sim` ecology-grid updates.
-3. Lazy in-app Systems Lab inspector UI in `apps/web` (`Alt+Shift+T`, zero cold-boot cost when off).
+3. Lazy in-app Systems Lab inspector UI in `apps/web` (`Alt+Shift+PgUp`, zero cold-boot cost when off).
