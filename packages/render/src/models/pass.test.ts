@@ -458,42 +458,47 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     pass.destroy();
   });
 
-  it.each(['reject', 'throw'])('recovers a visible GLB after a fetch %s without rebuilding', async (failure) => {
-    const dir = resolve(import.meta.dirname, '../../../../assets/models');
-    const manifest = JSON.parse(readFileSync(resolve(dir, 'manifest.json'), 'utf8')) as ModelManifest;
-    const gpu = makeMockGpu();
-    const pass = new ModelPass({ lodBandOctaves: 0 });
-    await pass.init(gpu.device, RING);
-    let attempts = 0;
-    pass.setManifest(manifest, {
-      fetchBytes(file) {
-        if (++attempts === 1) {
-          if (failure === 'throw') throw new Error('offline');
-          return Promise.reject(new Error('offline'));
-        }
-        return Promise.resolve(Uint8Array.from(readFileSync(resolve(dir, file))).buffer);
-      },
-    });
-    pass.setInstances(packInstances(1), 1);
-    const clock = vi.spyOn(performance, 'now').mockReturnValue(10);
-    try {
-      pass.encode(gpu.makeCtx({ frameSeq: 1 }));
-      await setImmediate();
-      clock.mockReturnValue(1009);
-      pass.encode(gpu.makeCtx({ frameSeq: 2 }));
-      expect(attempts).toBe(1);
-      expect(pass.stats.drawsLit).toBe(0);
-      clock.mockReturnValue(1010);
-      pass.encode(gpu.makeCtx({ frameSeq: 3 }));
-      await setImmediate();
-      pass.encode(gpu.makeCtx({ frameSeq: 4 }));
-      expect(attempts).toBe(2);
-      expect(pass.stats.drawsLit).toBe(1);
-    } finally {
-      clock.mockRestore();
-      pass.destroy();
-    }
-  });
+  it.each(['reject', 'throw'])(
+    'recovers a visible GLB after a fetch %s without rebuilding',
+    async (failure) => {
+      const dir = resolve(import.meta.dirname, '../../../../assets/models');
+      const manifest = JSON.parse(
+        readFileSync(resolve(dir, 'manifest.json'), 'utf8'),
+      ) as ModelManifest;
+      const gpu = makeMockGpu();
+      const pass = new ModelPass({ lodBandOctaves: 0 });
+      await pass.init(gpu.device, RING);
+      let attempts = 0;
+      pass.setManifest(manifest, {
+        fetchBytes(file) {
+          if (++attempts === 1) {
+            if (failure === 'throw') throw new Error('offline');
+            return Promise.reject(new Error('offline'));
+          }
+          return Promise.resolve(Uint8Array.from(readFileSync(resolve(dir, file))).buffer);
+        },
+      });
+      pass.setInstances(packInstances(1), 1);
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(10);
+      try {
+        pass.encode(gpu.makeCtx({ frameSeq: 1 }));
+        await setImmediate();
+        clock.mockReturnValue(1009);
+        pass.encode(gpu.makeCtx({ frameSeq: 2 }));
+        expect(attempts).toBe(1);
+        expect(pass.stats.drawsLit).toBe(0);
+        clock.mockReturnValue(1010);
+        pass.encode(gpu.makeCtx({ frameSeq: 3 }));
+        await setImmediate();
+        pass.encode(gpu.makeCtx({ frameSeq: 4 }));
+        expect(attempts).toBe(2);
+        expect(pass.stats.drawsLit).toBe(1);
+      } finally {
+        clock.mockRestore();
+        pass.destroy();
+      }
+    },
+  );
 
   it('shares bounded retries across lookups and ignores late failures from replaced stores', async () => {
     const state = createModelMeshState(null);
@@ -507,7 +512,9 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     state.manifestOpts = { fetchBytes: () => stale };
     rebuildModelStore(state);
     resolveModelRadius(state, 0);
-    const fetchBytes = vi.fn(async () => { throw new Error('offline'); });
+    const fetchBytes = vi.fn(async () => {
+      throw new Error('offline');
+    });
     state.manifestOpts = { fetchBytes };
     rebuildModelStore(state);
     const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
