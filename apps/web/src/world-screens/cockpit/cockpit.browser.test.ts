@@ -98,10 +98,15 @@ describe('World-screen craft cockpit panel (Chromium, #4901)', () => {
     ctrl.tick(nowMs);
 
     expect(ctrl.isActive()).toBe(true);
+    expect(ctrl.getViewMode()).toBe('chase');
+    expect(ctrl.getScreenDescs()).toHaveLength(0);
     const flyPanel = ctrl.getActivePanel();
     expect(flyPanel).not.toBeNull();
     expect(flyPanel?.tier).toBe('flycycle');
-    expect(flyPanel?.screen.panelOpen).toBe(false);
+    expect(flyPanel?.presentation).toBe('hud-strip');
+    expect(flyPanel?.screen).toBeNull();
+    expect(flyPanel?.element.getAttribute('data-presentation')).toBe('hud-strip');
+    expect(flyPanel?.element.parentElement).toBe(document.body);
     expect(flyPanel?.sizeM).toEqual([
       COCKPIT_PLACEMENT_BY_CRAFT.flycycle.widthM,
       COCKPIT_PLACEMENT_BY_CRAFT.flycycle.heightM,
@@ -112,17 +117,39 @@ describe('World-screen craft cockpit panel (Chromium, #4901)', () => {
     expect(flyPanel?.element.querySelector('[data-field="waypoint"]')?.textContent).toBe(
       'North Beacon',
     );
+    const bankBar = flyPanel?.element.querySelector(
+      '[data-field="bank-bar"]',
+    ) as HTMLElement | null;
+    expect(bankBar?.style.transform).toContain('rotate(');
+
+    // 2b. Switching to first-person opt-in switches cleanly to the 3D world-screen handle,
+    // then switching back to chase restores the jitter-free HUD strip with zero 3D quads.
+    ctrl.setViewMode('first-person');
+    const fpPanel = ctrl.getActivePanel();
+    expect(fpPanel?.presentation).toBe('world-screen');
+    expect(fpPanel?.screen).not.toBeNull();
+    expect(fpPanel?.screen?.panelOpen).toBe(false);
+    ctrl.setViewMode('chase');
+    expect(ctrl.getActivePanel()?.presentation).toBe('hud-strip');
+    expect(ctrl.getScreenDescs()).toHaveLength(0);
+    const flyPanelChase = ctrl.getActivePanel();
 
     // 3. 10 Hz throttle: updating within < 100 ms skips text DOM rewrite; at >= 100 ms it updates.
     publishCraftTelemetry(fakeApp, makeCraft({ tier: 'flycycle', speedMps: 118.2, altAglM: 64 }));
     nowMs += 40;
     ctrl.tick(nowMs);
-    expect(flyPanel?.element.querySelector('[data-field="speed"]')?.textContent).toBe('92.5 m/s');
+    expect(flyPanelChase?.element.querySelector('[data-field="speed"]')?.textContent).toBe(
+      '92.5 m/s',
+    );
 
     nowMs += COCKPIT_REFRESH_MS;
     ctrl.tick(nowMs);
-    expect(flyPanel?.element.querySelector('[data-field="speed"]')?.textContent).toBe('118.2 m/s');
-    expect(flyPanel?.element.querySelector('[data-field="height"]')?.textContent).toBe('64 m AGL');
+    expect(flyPanelChase?.element.querySelector('[data-field="speed"]')?.textContent).toBe(
+      '118.2 m/s',
+    );
+    expect(flyPanelChase?.element.querySelector('[data-field="height"]')?.textContent).toBe(
+      '64 m AGL',
+    );
 
     // 4. Switch directly to Ship -> updates placement & craft badge.
     publishCraftTelemetry(fakeApp, makeCraft({ tier: 'ship', speedMps: 540.0, altAglM: 1200 }));
