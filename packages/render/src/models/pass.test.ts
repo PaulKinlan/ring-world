@@ -307,6 +307,38 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     vi.unstubAllGlobals();
   });
 
+  it('rebases world uploads across the seam every frame without moving the chase hull', async () => {
+    const gpu = makeMockGpu();
+    const model = makeUnitTriangleModel();
+    const pass = new ModelPass({ getModel: () => model });
+    await pass.init(gpu.device, RING);
+    const packed = packInstances(2);
+    pass.setInstances(packed, 2, {
+      ts0: RING.circumferenceM / TILE_BASE_M - 1,
+      s: TILE_BASE_M - 0.25,
+      u: 1,
+      h: 9,
+      worldCount: 1,
+    });
+    packed.fill(0);
+    for (const frameSeq of [1, 2]) {
+      const ctx = gpu.makeCtx({ frameSeq });
+      ctx.view.s = frameSeq / 4;
+      pass.encode(ctx);
+      const upload = gpu.writes.filter((w) => w.label === 'models.instances').at(-1);
+      if (!upload) throw new Error('Missing world upload');
+      const data = new Float32Array(upload.bytes.buffer);
+      expect([...data.slice(0, 3)]).toEqual([19.75 - frameSeq / 4, 1, -1]);
+      expect([...data.slice(8, 11)]).toEqual([20, 0, 0]);
+    }
+    pass.setInstances(packInstances(1), 1);
+    pass.encode(gpu.makeCtx({ frameSeq: 3 }));
+    const last = gpu.writes.filter((w) => w.label === 'models.instances').at(-1);
+    if (!last) throw new Error('Missing camera-relative upload');
+    expect(new Float32Array(last.bytes.buffer)[0]).toBe(20);
+    pass.destroy();
+  });
+
   it('coalesces into depth-attached sharedColorPass with internal TAA dynres viewport/scissor and clears standalone attachment views in try/finally', async () => {
     const gpu = makeMockGpu();
     const model = makeUnitTriangleModel();

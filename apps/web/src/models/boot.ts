@@ -334,6 +334,8 @@ export function attachModels(
       },
     );
 
+    // Only the prefix is world-anchored. The appended chase hull follows the camera.
+    const worldCount = count;
     count = chaseDriver
       ? chaseDriver.appendAndSync({
           out: packedScratch,
@@ -356,7 +358,7 @@ export function attachModels(
     }
     lastSentCount = count;
     lastSentRingKey = activeRingKey;
-    sender?.sendInstances(activeRingKey, packedScratch, count);
+    sender?.sendInstances(activeRingKey, packedScratch, count, { ...cam.pos, worldCount });
     return count;
   };
 
