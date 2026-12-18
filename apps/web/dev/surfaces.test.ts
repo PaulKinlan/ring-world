@@ -1,9 +1,19 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
+  copyFrondAssets,
   copySurfaceAssets,
+  resolveFrondAsset,
   resolveSurfaceAsset,
   SURFACES_MANIFEST_CACHE,
   SURFACES_TEXTURE_CACHE,
@@ -12,6 +22,48 @@ import {
 const repo = resolve(import.meta.dirname, '../../..');
 const tmp = mkdtempSync(join(tmpdir(), 'arcward-surfaces-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+describe('frond card assets (#7178)', () => {
+  const root = join(repo, 'assets/flora/fronds');
+  const prefix = '/assets/flora/fronds/';
+
+  it('publishes the manifest and only its runtime textures at the same paths as dev', () => {
+    const dist = join(tmp, 'frond-dist');
+    copyFrondAssets(root, dist);
+    const output = join(dist, prefix);
+    const manifest = readFileSync(join(output, 'manifest.json'), 'utf8');
+    expect(manifest).toBe(readFileSync(join(root, 'manifest.json'), 'utf8'));
+    expect(resolveFrondAsset(root, `${prefix}manifest.json?v=1`)?.filePath).toBe(
+      join(root, 'manifest.json'),
+    );
+    const expected = ['manifest.json'];
+    for (const card of JSON.parse(manifest).cards) {
+      for (const format of [card.bc, card.fallback]) {
+        for (const { path, bytes } of [format.normal, format.at]) {
+          expected.push(path);
+          expect(readFileSync(join(output, path))).toHaveLength(bytes);
+          expect(resolveFrondAsset(root, prefix + path)?.filePath).toBe(join(root, path));
+        }
+      }
+    }
+    const files = readdirSync(output, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name));
+    expect(files.sort()).toEqual(expected.map((path) => join(output, path)).sort());
+  });
+
+  it('rejects provenance, malformed paths and traversal', () => {
+    for (const path of [
+      'README.md',
+      'card/prompt.json',
+      'card/SOURCE.md',
+      '%ZZ',
+      '%2e%2e/a.at.png',
+    ]) {
+      expect(resolveFrondAsset(root, prefix + path)).toBeNull();
+    }
+  });
+});
 
 describe('surface library asset plugin (#569)', () => {
   const fakeRoot = join(tmp, 'src-surfaces');
