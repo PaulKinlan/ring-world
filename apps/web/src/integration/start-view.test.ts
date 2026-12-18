@@ -20,6 +20,7 @@ import {
   baseHeightAt,
   createWater,
   groundFor,
+  heightAt,
   heroLandmarksNear,
   isHeroLandmarkPosInOneillWindow,
   MODEL_SITE_TILE_LEVEL,
@@ -1202,6 +1203,27 @@ describe('web-arrival-monolith-sightline (#5375)', () => {
     }
     return targets;
   }
+
+  it('bounds habitat terrain probes while preserving the arrival view', () => {
+    const { spec } = buildRing('amber-hollow', cylinderPresets.closedCylinder);
+    const ctx = ringContext(spec);
+    const from = fromAbsS(0, spec.circumferenceM, 0, 0);
+    const counted = countingGround(groundFor(ctx));
+    let probes = 0;
+    const probe = (ts0: number, s: number, u: number) => {
+      probes++;
+      return heightAt(ctx, ts0, s, u);
+    };
+    const view = openStart(spec, counted.ground, from, ctx.waterLevelM, probe, { ctx });
+    // The original full-square scan picked this same along-ring sightline after 25,049 probes.
+    expect(view.pos.ts0).toBe(311);
+    expect(view.pos.s).toBeCloseTo(8.53, 2);
+    expect(view.pos.u).toBeCloseTo(-655.45, 2);
+    expect(view.look[0]).toBe(0);
+    console.log(`habitat arrival: ${probes} probes, ${counted.calls()} carved queries`);
+    expect(probes).toBeLessThan(1500);
+    expect(counted.calls()).toBeLessThan(300);
+  });
 
   it.each(ARRIVAL_CASES)(
     'lands bare arrival on walkable dry ground within 150-600 m facing a monolith or ruin on $label',
