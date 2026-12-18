@@ -69,43 +69,34 @@ describe('resolveInteractionV2Key & stepDoubleSpace', () => {
     },
   });
 
-  it('classifies V cruise, S brake, L pointer lock, and Space tap with full modal/IME/Shadow-DOM/Clean-View guards', () => {
-    expect(resolveInteractionV2Key(baseEv(), false, makeDoc())).toBe('toggle-cruise');
-    expect(resolveInteractionV2Key(baseEv({ code: 'KeyS', key: 's' }), false, makeDoc())).toBe(
-      'ignore',
-    );
-    expect(resolveInteractionV2Key(baseEv({ code: 'KeyS', key: 's' }), true, makeDoc())).toBe(
-      'cancel-cruise',
-    );
-    expect(
-      resolveInteractionV2Key(baseEv({ code: 'ArrowDown', key: 'ArrowDown' }), true, makeDoc()),
-    ).toBe('cancel-cruise');
-    expect(resolveInteractionV2Key(baseEv({ code: 'KeyL', key: 'l' }), false, makeDoc())).toBe(
+  it('classifies V cruise, L pointer lock, and Space tap with full modal/IME/Shadow-DOM/Clean-View guards', () => {
+    expect(resolveInteractionV2Key(baseEv(), makeDoc())).toBe('toggle-cruise');
+    expect(resolveInteractionV2Key(baseEv({ code: 'KeyS', key: 's' }), makeDoc())).toBe('ignore');
+    expect(resolveInteractionV2Key(baseEv({ code: 'KeyL', key: 'l' }), makeDoc())).toBe(
       'toggle-lock',
     );
-    expect(resolveInteractionV2Key(baseEv({ code: 'Space', key: ' ' }), false, makeDoc())).toBe(
+    expect(resolveInteractionV2Key(baseEv({ code: 'Space', key: ' ' }), makeDoc())).toBe(
       'space-tap',
     );
 
     // Guards: IME, Shadow DOM input, contenteditable, modal, Clean View, modifiers, interactive button Space.
-    expect(resolveInteractionV2Key(baseEv({ isComposing: true }), false, makeDoc())).toBe('ignore');
-    expect(resolveInteractionV2Key(baseEv({ repeat: true }), false, makeDoc())).toBe('ignore');
-    expect(resolveInteractionV2Key(baseEv({ ctrlKey: true }), false, makeDoc())).toBe('ignore');
-    expect(resolveInteractionV2Key(baseEv({ shiftKey: true }), false, makeDoc())).toBe('ignore');
+    expect(resolveInteractionV2Key(baseEv({ isComposing: true }), makeDoc())).toBe('ignore');
+    expect(resolveInteractionV2Key(baseEv({ repeat: true }), makeDoc())).toBe('ignore');
+    expect(resolveInteractionV2Key(baseEv({ ctrlKey: true }), makeDoc())).toBe('ignore');
+    expect(resolveInteractionV2Key(baseEv({ shiftKey: true }), makeDoc())).toBe('ignore');
     expect(
       resolveInteractionV2Key(
         baseEv({
           target: { tagName: 'CUSTOM-INPUT' } as unknown as EventTarget,
           composedPath: () => [{ tagName: 'INPUT', type: 'text' } as unknown as EventTarget],
         }),
-        false,
         makeDoc(),
       ),
     ).toBe('ignore');
-    expect(resolveInteractionV2Key(baseEv(), false, makeDoc({ modal: true }))).toBe('ignore');
-    expect(resolveInteractionV2Key(baseEv(), false, makeDoc({ ariaModal: true }))).toBe('ignore');
-    expect(resolveInteractionV2Key(baseEv(), false, makeDoc({ clean: true }))).toBe('ignore');
-    expect(resolveInteractionV2Key(baseEv(), false, makeDoc({ rootClean: true }))).toBe('ignore');
+    expect(resolveInteractionV2Key(baseEv(), makeDoc({ modal: true }))).toBe('ignore');
+    expect(resolveInteractionV2Key(baseEv(), makeDoc({ ariaModal: true }))).toBe('ignore');
+    expect(resolveInteractionV2Key(baseEv(), makeDoc({ clean: true }))).toBe('ignore');
+    expect(resolveInteractionV2Key(baseEv(), makeDoc({ rootClean: true }))).toBe('ignore');
     expect(
       resolveInteractionV2Key(
         baseEv({
@@ -113,7 +104,6 @@ describe('resolveInteractionV2Key & stepDoubleSpace', () => {
           key: ' ',
           target: { tagName: 'BUTTON' } as unknown as EventTarget,
         }),
-        false,
         makeDoc(),
       ),
     ).toBe('ignore');
@@ -354,7 +344,6 @@ describe('attachInteractionV2 lifecycle & cruise guards', () => {
           target: null,
           keyCode: 229,
         },
-        false,
         cleanDoc,
       ),
     ).toBe('ignore');
@@ -375,7 +364,6 @@ describe('attachInteractionV2 lifecycle & cruise guards', () => {
             { tagName: 'INPUT', type: 'text' } as unknown as EventTarget,
           ],
         },
-        false,
         cleanDoc,
       ),
     ).toBe('ignore');

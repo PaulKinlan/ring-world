@@ -155,6 +155,9 @@ describe('interaction-v2 browser integration', () => {
     key('KeyK');
     expect(read().moveY).toBe(-1);
     expect(button?.getAttribute('aria-pressed')).toBe('false');
+    key('KeyV');
+    expect(button?.getAttribute('aria-pressed')).toBe('false');
+    expect(read().moveY).toBe(-1);
     key('KeyK', 'keyup');
     expect(read().moveY).toBe(0);
 
