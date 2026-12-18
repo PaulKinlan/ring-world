@@ -94,12 +94,23 @@ export const HELP_CONTROL_SECTIONS: readonly HelpControlSection[] = Object.freez
       {
         keys: ['Wheel', '[', ']', '-', '='],
         label: 'Fly Speed',
-        detail: 'Scale flight speed from gentle glide to orbital cruise',
+        detail:
+          'Hold ] or = for faster, [ or - for slower. Four taps change speed tenfold. Hold Shift for a temporary 10× boost.',
       },
       {
         keys: ['Space', 'C'],
         label: 'Ascend / Descend',
         detail: 'Climb or dive vertically while flying',
+      },
+      {
+        keys: ['Page Up', 'Page Down', 'Home'],
+        label: 'Long-distance flight',
+        detail: 'In Fly, step up or down by 10×. Home sets 10 m/s. On Mac use Fn with ↑, ↓ or ←.',
+      },
+      {
+        keys: ['Alt', 'Option'],
+        label: 'Shortcut hints',
+        detail: 'Hold to see common keys and release the pointer. Release before using a shortcut.',
       },
       {
         keys: ['Autopilot'],
@@ -120,7 +131,8 @@ export const HELP_CONTROL_SECTIONS: readonly HelpControlSection[] = Object.freez
       {
         keys: ['G'],
         label: 'Craft Tiers',
-        detail: 'Foot → Suit → Flycycle → Ship → Foot; hold Space at Suit apex to glide',
+        detail:
+          'Cycle Foot, Suit, Flycycle and Ship when available. In Suit, hold Space at Suit apex to glide',
       },
     ],
   },

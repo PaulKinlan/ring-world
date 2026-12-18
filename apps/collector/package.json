@@ -13,10 +13,10 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
-    "test": "vitest run --passWithNoTests",
-    "test:node": "vitest run --passWithNoTests",
+    "test": "node ../../tools/check/src/run-vitest.ts run --passWithNoTests",
+    "test:node": "node ../../tools/check/src/run-vitest.ts run --passWithNoTests",
     "test:browser": "node scripts/csp.browser.mjs",
-    "bench": "vitest bench --run",
+    "bench": "node ../../tools/check/src/run-vitest.ts bench --run",
     "db:migrate:local": "wrangler d1 migrations apply OBS_DB --local",
     "dev:fixture": "wrangler d1 migrations apply OBS_DB --local && wrangler dev --assets fixtures --local-protocol https --var ENV:dev",
     "build": "node ../../tools/check/src/collector-build.ts"

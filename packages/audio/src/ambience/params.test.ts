@@ -132,6 +132,15 @@ describe('ambience params', () => {
     );
   });
 
+  it('keeps the flight whistle broad and below the piercing range', () => {
+    const t = emptyAmbienceTargets();
+    computeAmbienceTargets(0, 100, emptyAmbienceParams(), t, 1);
+    expect(t.windWhistleGain).toBeGreaterThan(0);
+    expect(t.windWhistleGain).toBeLessThan(0.07);
+    expect(t.windWhistleQ).toBeLessThanOrEqual(1.2);
+    expect(t.windWhistleCutoffHz).toBeLessThan(1800);
+  });
+
   it('preserves thin-air altitude attenuation when windStrengthOverride is active', () => {
     const p = emptyAmbienceParams();
     const low = emptyAmbienceTargets();
