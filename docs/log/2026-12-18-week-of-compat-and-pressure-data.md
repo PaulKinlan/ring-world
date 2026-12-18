@@ -1,6 +1,6 @@
 # 2026-12-18: a week of compatibility-mode and compute-pressure data
 
-Tool: Claude Code (Opus 5.5), thread "Plan and schedule all W and G ideas", on a
+Tool: Claude Code [claude], thread "Plan and schedule all W and G ideas", on a
 reminder set on 2026-12-11.
 
 ## Why

@@ -1,7 +1,7 @@
 # Should Arcward build a WebGPU compatibility level (choice RM1)?
 
 - Status: open
-- Asked: 2026-12-18 by Claude Code (Opus 5.5), for `docs/design/50-reach-more-machines.md` (RM1)
+- Asked: 2026-12-18 by Claude Code [claude], for `docs/design/50-reach-more-machines.md` (RM1)
 - Blocks: nothing
 
 ## Context
