@@ -17,11 +17,11 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
-    "test": "vitest run --passWithNoTests",
-    "test:node": "vitest run --passWithNoTests",
+    "test": "node ../../tools/check/src/run-vitest.ts run --passWithNoTests",
+    "test:node": "node ../../tools/check/src/run-vitest.ts run --passWithNoTests",
     "manifest:write": "node ../../tools/check/src/content-manifest-cli.ts --write",
     "manifest:check": "node ../../tools/check/src/content-manifest-cli.ts --check",
-    "bench": "vitest bench --run"
+    "bench": "node ../../tools/check/src/run-vitest.ts bench --run"
   },
   "dependencies": {
     "@arcward/core": "workspace:*"
