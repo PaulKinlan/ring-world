@@ -204,20 +204,20 @@ function drawGraph(
   frames: FrameRing,
   cssWidth: number,
   cssHeight: number,
-  ctx2d: CanvasRenderingContext2D | null,
+  warmCtx: () => CanvasRenderingContext2D | null,
   selectedRing: FrameRing | null,
   selectedBudgetMs: number,
-): CanvasRenderingContext2D | null {
+): void {
   const rawDpr = globalThis.devicePixelRatio;
   const dpr = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
-  if (!Number.isFinite(cssWidth) || !Number.isFinite(cssHeight)) return ctx2d;
+  if (!Number.isFinite(cssWidth) || !Number.isFinite(cssHeight)) return;
   const w = Math.round(cssWidth * dpr);
   const hgt = Math.round(cssHeight * dpr);
-  if (w <= 0 || hgt <= 0) return ctx2d;
+  if (w <= 0 || hgt <= 0) return;
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== hgt) canvas.height = hgt;
-  const g = ctx2d ?? canvas.getContext('2d');
-  if (!g) return null;
+  const g = warmCtx();
+  if (!g) return;
   g.clearRect(0, 0, w, hgt);
   const safeBudgetMs =
     Number.isFinite(selectedBudgetMs) && selectedBudgetMs > 0 ? selectedBudgetMs : 0;
@@ -280,7 +280,6 @@ function drawGraph(
     g.arc(lastX, lastY, Math.max(2, dpr * 2), 0, Math.PI * 2);
     g.fill();
   }
-  return g;
 }
 
 function barsSection(title: string): BarsSection {
@@ -673,9 +672,9 @@ const panel: Panel = {
     let selectedP50Ms = 0;
     let selectedBudgetMs = 0;
 
-    const warmCtx = () => {
-      ctx2d ??= canvas.getContext('2d');
-    };
+    // Prefer CPU raster for this small graph: GPU raster can block the main thread
+    // behind seconds of SwiftShader work, delaying input and shard delivery (#7156).
+    const warmCtx = () => (ctx2d ??= canvas.getContext('2d', { willReadFrequently: true }));
 
     const updateInspectLine = () => {
       if (selectedKey === null || !selectedRing || selectedRing.length === 0) {
@@ -947,7 +946,7 @@ const panel: Panel = {
           }));
         }
         updateInspectLine();
-        ctx2d = drawGraph(canvas, frames, w, hgt, ctx2d, selectedRing, selectedBudgetMs);
+        drawGraph(canvas, frames, w, hgt, warmCtx, selectedRing, selectedBudgetMs);
         const s = frames.stats();
         const fpsText = s.mean > 0 ? `${Math.round(1000 / s.mean)} fps` : '— fps';
         const summaryText =
