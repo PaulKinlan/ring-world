@@ -1242,6 +1242,60 @@ fn main() {
     }
   }, 120_000);
 
+  it('samples all 16 subcells above the deck without moving single-frame or ground rays (#7164)', async (t) => {
+    if (!(await getWebGpuTier()).available) return t.skip();
+    const { device } = await createGpu();
+    try {
+      const module = device.createShaderModule({
+        code: `${CLOUD_MARCH_WGSL}
+          @compute @workgroup_size(16)
+          fn probe(@builtin(local_invocation_index) i: u32) {
+            let px = vec2<u32>(13, 7);
+            let offset = cloudRayOffset(px, i, 5800.0 - 3200.0, true);
+            let ground = cloudRayOffset(px, i, 2.0 - 3200.0, true);
+            let frozen = cloudRayOffset(px, i, 5800.0 - 3200.0, false);
+            textureStore(outColor, vec2<i32>(i32(i), 0), vec4<f32>(offset, length(ground), length(frozen)));
+          }`,
+      });
+      const pipeline = await device.createComputePipelineAsync({
+        layout: 'auto',
+        compute: { module, entryPoint: 'probe' },
+      });
+      const output = device.createTexture({
+        size: [16, 1],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+      });
+      const enc = device.createCommandEncoder();
+      const probe = enc.beginComputePass();
+      probe.setPipeline(pipeline);
+      probe.setBindGroup(
+        0,
+        device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [{ binding: 8, resource: output.createView() }],
+        }),
+      );
+      probe.dispatchWorkgroups(1);
+      probe.end();
+      device.queue.submit([enc.finish()]);
+      const samples = await readRgba16fTex(device, output, 16, 1);
+      const cells = new Set<number>();
+      for (let i = 0; i < samples.length; i += 4) {
+        const x = (samples[i] ?? NaN) * 4 + 1.5;
+        const y = (samples[i + 1] ?? NaN) * 4 + 1.5;
+        expect([0, 1, 2, 3]).toContain(x);
+        expect([0, 1, 2, 3]).toContain(y);
+        expect(samples[i + 2]).toBe(0);
+        expect(samples[i + 3]).toBe(0);
+        cells.add(x + 4 * y);
+      }
+      expect(cells.size).toBe(16);
+    } finally {
+      device.destroy();
+    }
+  });
+
   it('expands activeWeatherExtentM and renders horizon clouds cleanly at flying altitude (1,200 m) with zero validation errors', async (t) => {
     if (!(await getWebGpuTier()).available) return t.skip();
     const gpu = await createGpu();
