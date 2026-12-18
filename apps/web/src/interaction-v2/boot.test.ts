@@ -130,7 +130,7 @@ describe('resolveInteractionV2Key & stepDoubleSpace', () => {
   });
 });
 
-describe('attachInteractionV2 lifecycle & synthetic cruise guards', () => {
+describe('attachInteractionV2 lifecycle & cruise guards', () => {
   const origDoc = globalThis.document;
   const origWin = globalThis.window;
   const origKeyEv = globalThis.KeyboardEvent;
@@ -144,7 +144,7 @@ describe('attachInteractionV2 lifecycle & synthetic cruise guards', () => {
     else globalThis.KeyboardEvent = origKeyEv;
   });
 
-  it('toggles Walk<->Fly on double-Space, drives synthetic W on V cruise, brakes on S/blur/dispose, and cleans up', async () => {
+  it('toggles Walk<->Fly on double-Space, drives cruise without keyboard events, releases on blur/dispose, and cleans up', async () => {
     const winTarget = new EventTarget();
     const docTarget = new EventTarget();
     const created: Array<{
@@ -233,6 +233,7 @@ describe('attachInteractionV2 lifecycle & synthetic cruise guards', () => {
 
     const sent: MainToSim[] = [];
     let mode: 'walk' | 'fly' = 'walk';
+    const setCruise = vi.fn(() => true);
     const requestPointerLock = vi.fn(() => {
       pointerLocked = true;
       docTarget.dispatchEvent(new Event('pointerlockchange'));
@@ -252,7 +253,7 @@ describe('attachInteractionV2 lifecycle & synthetic cruise guards', () => {
         },
         on: () => () => {},
       },
-      input: { requestPointerLock },
+      input: { requestPointerLock, setCruise },
       exitPointerLock,
       readCurrentView: () => ({
         pos: { ts0: 0, s: 0, u: 0, h: 2 },
@@ -294,11 +295,12 @@ describe('attachInteractionV2 lifecycle & synthetic cruise guards', () => {
       { v: 1, type: 'setMode', mode: 'walk' },
     ]);
 
-    // 2. Pressing V toggles Auto-Walk cruise ON (dispatches synthetic KeyW down), S brakes cleanly.
+    // 2. V engages forward movement without simulating keys. Blur releases it.
     winTarget.dispatchEvent(new FakeKeyboardEvent('keydown', { code: 'KeyV', key: 'v' }));
-    expect(syntheticW).toEqual(['down']);
-    winTarget.dispatchEvent(new FakeKeyboardEvent('keydown', { code: 'KeyS', key: 's' }));
-    expect(syntheticW).toEqual(['down', 'up']);
+    expect(syntheticW).toEqual([]);
+    expect(setCruise).toHaveBeenLastCalledWith(expect.any(Function));
+    winTarget.dispatchEvent(new Event('blur'));
+    expect(setCruise).toHaveBeenLastCalledWith(null);
 
     // 3. Pressing L locks and unlocks cursor; reticle hides while pointer-locked.
     const reticle = created.find((el) => el.dataset.flag === 'interaction-v2-reticle');
@@ -310,11 +312,12 @@ describe('attachInteractionV2 lifecycle & synthetic cruise guards', () => {
     expect(exitPointerLock).toHaveBeenCalledTimes(1);
     expect(reticle?.hidden).toBe(false);
 
-    // 4. Cruise active at teardown cleanly releases KeyW and removes DOM even if onRingChange throws.
+    // 4. Cruise active at teardown cleanly releases forward movement and removes DOM even if onRingChange throws.
     winTarget.dispatchEvent(new FakeKeyboardEvent('keydown', { code: 'KeyV', key: 'v' }));
-    expect(syntheticW).toEqual(['down', 'up', 'down']);
+    expect(setCruise).toHaveBeenLastCalledWith(expect.any(Function));
     expect(() => stop()).not.toThrow();
-    expect(syntheticW).toEqual(['down', 'up', 'down', 'up']);
+    expect(setCruise).toHaveBeenLastCalledWith(null);
+    expect(syntheticW).toEqual([]);
     expect(reticle?.removed).toBe(true);
   });
 
