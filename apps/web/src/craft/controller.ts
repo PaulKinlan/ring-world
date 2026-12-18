@@ -245,7 +245,8 @@ export function createCraftController(app: App): CraftController {
     setCraftTier(tier) {
       if (stopped || !isValidCraftTier(tier)) return;
       const currentMode = safeReadCurrentView(app)?.mode;
-      if (tier !== 'none' && (lastSimMode === 'fly' || currentMode === 'fly')) {
+      // Foot is an explicit exit too, even when free flight paused a mounted tier.
+      if (lastSimMode === 'fly' || currentMode === 'fly') {
         lastSimMode = 'walk';
         sendSim(app, { v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
       }

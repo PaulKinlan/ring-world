@@ -125,6 +125,37 @@ function makeFakeModelPass(): RenderPass &
 }
 
 describe('apps/web/src/models/render-bridge, boot & tile-cache', () => {
+  it('retries a transient mounted GLB failure once without eager fetching', async () => {
+    const { port1, port2 } = makeFakePortPair();
+    const hooks = attachModelsRenderBridge({
+      addEventListener(type, listener) {
+        if (type === 'message')
+          (listener as (ev: MessageEvent) => void)({
+            data: { __arcwardModelsPort: true, port: port2 },
+          } as MessageEvent);
+      },
+    });
+    const pass = makeFakeModelPass();
+    const apply = vi.spyOn(pass, 'setManifest');
+    hooks.onPasses?.([pass], ringSpecFromName('amber-hollow').spec);
+    const fetcher = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response('glb'));
+    try {
+      const manifest = makeManifest(['craft/personal-ship']);
+      createModelsSender(port1).setManifest(manifest, '/assets/models/');
+      expect(fetcher).not.toHaveBeenCalled();
+      const entry = manifest.models[0];
+      const load = apply.mock.calls[0]?.[1]?.fetchBytes;
+      if (!entry || !load) throw new Error('Missing lazy model loader');
+      expect((await load(entry.file, entry)).byteLength).toBe(3);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally {
+      fetcher.mockRestore();
+    }
+  });
+
   it('wires real CraftPass.setExternalModelTier for loaded 3D craft models, replays on recovery, preserves across ring switches, and resets on stop()', () => {
     const specA = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
     const specB = ringSpecFromName('velvet-ridge', { ringClass: 'great' }).spec;
