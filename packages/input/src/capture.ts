@@ -435,16 +435,10 @@ export function startInput(
     for (let i = 0; i < BITS.length; i++) if (down(i)) buttons |= BITS[i] ?? 0;
     if (touchAutoSprinting || padSprintLatched) buttons |= INPUT_BUTTONS.run;
     state.buttons = buttons;
-    state.moveX = clamp1(
-      (down(IDX.right) ? 1 : 0) - (down(IDX.left) ? 1 : 0) + padMoveX + touchMoveX + extMoveX,
-    );
-    state.moveY = clamp1(
-      (cruise || down(IDX.fwd) ? 1 : 0) -
-        (down(IDX.back) ? 1 : 0) +
-        padMoveY +
-        touchMoveY +
-        extMoveY,
-    );
+    const digitalX = Number(down(IDX.right)) - Number(down(IDX.left));
+    const digitalY = Number(cruise !== null || down(IDX.fwd)) - Number(down(IDX.back));
+    state.moveX = clamp1(digitalX + padMoveX + touchMoveX + extMoveX);
+    state.moveY = clamp1(digitalY + padMoveY + touchMoveY + extMoveY);
     state.timeMs = Number.isFinite(timeMs) ? timeMs : performance.now();
     writeInput(views, state);
     if (onPublish) safeCall(onPublish);
