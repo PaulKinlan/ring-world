@@ -193,7 +193,7 @@ export function computeSoaringWindTargets(sample: Readonly<SoaringWindSample>): 
   const highSpeedCurve = speedNorm * Math.sqrt(speedNorm);
 
   const wingWhistle = clamp01(highSpeedCurve * densityGain * 0.85);
-  const wingWhistleHz = 320 + clamp01(speedMps / 180) * 1_630;
+  const wingWhistleHz = 320 + clamp01(speedMps / 145) * 950;
 
   const thermalSwell = clamp01(thermalLift * densityGain * (0.35 + 0.65 * clamp01(speedMps / 40)));
   const thermalHz = 95 + thermalLift * 145;

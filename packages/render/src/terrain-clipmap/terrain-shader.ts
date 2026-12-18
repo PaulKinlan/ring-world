@@ -6,6 +6,7 @@ import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import terrainWgsl from '../terrain/terrain.wgsl?raw';
 import terrainMaterialRaw from '../terrain/terrain-material.wgsl?raw';
+import { OCEAN_SURFACE_WGSL } from '../water/ocean-surface.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import terrainBakerBodyWgsl from './terrain-baker.wgsl?raw';
 import terrainClipmapFsHelpersWgsl from './terrain-clipmap-fs.wgsl?raw';
@@ -148,11 +149,11 @@ ${clipCoordDecl}
   var shoreWater: f32 = 0.0;
   if (TER_HAS_WATER) {
     let waterMask = clamp(in.waterState.y, 0.0, 1.0);
-    let farOceanBlend = smoothstep(1600.0, 3600.0, distM);
+    let farOceanBlend = max(smoothstep(1600.0, 3600.0, distM), terrain.ocean.y);
     suppressFrac = clamp(in.cylAndMorph.w, 0.0, 1.0) * (1.0 - farOceanBlend);
     let closeShoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
     let contourWater = select(1.0 - smoothstep(-rawSignedFw, 0.0, rawSignedH), 1.0, waterMask >= 0.999) * (1.0 - suppressFrac);
-    farContourBlend = smoothstep(1800.0, 3500.0, distM);
+    farContourBlend = max(smoothstep(1800.0, 3500.0, distM), terrain.ocean.y);
     shoreWater = mix(closeShoreWater, contourWater, farContourBlend);
   }
   let cosTheta = in.cylAndMorph.x;
@@ -223,6 +224,7 @@ export function buildTerrainClipmapShaderWgsl(useShaderF16 = false): string {
     FRAME_UNIFORMS_WGSL,
     SEASON_LOOK_WGSL,
     OCTAHEDRAL_WGSL,
+    OCEAN_SURFACE_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
     shadowAtWgsl(1, useShaderF16),
     buildAnalyticalSurfaceMaterialWgsl(3, 4),

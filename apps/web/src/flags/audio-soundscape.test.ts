@@ -1020,11 +1020,30 @@ describe('audio-soundscape flag math and lifecycle', () => {
       expect.any(Number),
       expect.any(Number),
     );
+    // No second set of footfalls when traversal starts. Restore the fallback
+    // even if traversal fails while the rest of the director remains active.
+    for (const active of [true, false, true]) {
+      doc.dispatchEvent(
+        new CustomEvent('arcward:audio-director-status', {
+          detail: { active: true, traversal: { active } },
+        }),
+      );
+      expect(gains[1]?.gain.setTargetAtTime).toHaveBeenLastCalledWith(
+        active ? 0 : FOOTSTEP_BASE_VOLUME,
+        expect.any(Number),
+        expect.any(Number),
+      );
+    }
     doc.dispatchEvent(
       new CustomEvent('arcward:audio-director-status', { detail: { active: false } }),
     );
     expect(gains[0]?.gain.setTargetAtTime).toHaveBeenLastCalledWith(
       expect.closeTo(SOUNDSCAPE_BASE_VOLUME, 5),
+      expect.any(Number),
+      expect.any(Number),
+    );
+    expect(gains[1]?.gain.setTargetAtTime).toHaveBeenLastCalledWith(
+      FOOTSTEP_BASE_VOLUME,
       expect.any(Number),
       expect.any(Number),
     );

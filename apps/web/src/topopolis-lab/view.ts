@@ -189,7 +189,7 @@ export function createTopopolisLabView(
     'aw-topo-pill aw-pill',
   );
   pill.setAttribute('aria-expanded', 'false');
-  pill.title = 'Topopolis Systems Lab (Alt+Shift+T)';
+  pill.title = 'Topopolis Systems Lab (Alt+Shift+PgUp)';
 
   const drawer = doc.createElement('section');
   drawer.className = 'aw-topo-drawer';

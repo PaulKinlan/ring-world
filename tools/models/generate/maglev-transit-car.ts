@@ -12,12 +12,7 @@
 //   - Dorsal dual-busbar electromagnetic collector rail on ceramic insulator pylons with swept
 //     collector stabilizer fins reaching exact `y = 3.60 m`
 //
-// Coordinate frame (`packages/core/src/models.ts`):
-//   Metres, right-handed, +y up, origin (0, 0, 0) at centre of base (min.y === 0),
-//   chamfered nose fairing & cab windshield facing +z, symmetric across x = 0,
-//   CCW outward triangles on closed 2-manifold solids. No colour is stored; looks come from
-//   per-model material names and the province palette.
-
+// Core model frame: +y up, +z nose, base at y=0. CCW closed solids, province palette.
 import type { SourceMesh } from '@arcward/core';
 import { coachDoors } from './fleet-fittings.ts';
 
@@ -522,7 +517,20 @@ export function buildMaglevTransitCarModel(): MaglevTransitCarModel {
     // Upper & lower recessed window trim frame rails
     addBox(acc, side * 1.82, 2.6, -0.7, 0.16, 0.12, 7.55, M.trim);
     addBox(acc, side * 1.82, 1.56, -0.7, 0.16, 0.12, 7.55, M.trim);
-    // 9 radially offset vertical panoramic window mullions per side (x = ±1.88 -> 0 shared verts!)
+    // Fit the aft coachDoors frame to the boarding deck. With skids at
+    // y=.62, the step is level with the 1.28 m curb. Keep the fleet envelope.
+    addBox(acc, side * 1.72, 0.61, -3.76, 0.38, 0.1, 0.86, M.metal);
+    addBox(acc, side * 1.8, 2.8, -3.76, 0.21, 0.09, 0.84, M.accent);
+    for (const leaf of [-1, 1]) {
+      const z = -3.76 + leaf * 0.193;
+      addBox(acc, side * 1.84, 1.33, z, 0.11, 1.32, 0.33, M.primary);
+      addBox(acc, side * 1.898, 1.7, z - leaf * 0.1, 0.024, 0.32, 0.04, M.metal);
+    }
+    // Seat backs and overhead reading lights between the two door bays.
+    for (const z of [-2.88, -2, -1.12, -0.24, 0.64, 1.52]) {
+      addBox(acc, side * 1.855, 1.78, z, 0.024, 0.3, 0.46, M.secondary);
+      addBox(acc, side * 1.86, 2.48, z, 0.04, 0.05, 0.55, M.accent);
+    }
     for (let m = 0; m < 9; m++) {
       const mz = -4.2 + m * 0.88;
       addStrut(acc, [side * 1.87, 1.52, mz], [side * 1.87, 2.64, mz], 0.042, 0.042, 8, M.trim);

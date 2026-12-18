@@ -255,7 +255,7 @@ export function stepAutopilotSession(
   const maxU = spec.ends === 'caps' ? halfW * 0.94 : halfW * 0.96;
   const u = clamp(session.pos.u + du, -maxU, maxU);
 
-  // Integrate vertical climb with ground-floor & cylinder-ceiling safety.
+  // Integrate vertical climb with vertical acceleration smoothing, ground-floor & cylinder-ceiling safety.
   if (isOrbitalClimb) {
     const orbitalMaxClimbMps = reducedMotion ? 160 : 480;
     const altErr = effectiveTargetAglM - session.pos.h;
@@ -263,7 +263,16 @@ export function stepAutopilotSession(
     const climbAlpha = clamp(safeDt * (reducedMotion ? 2.5 : 4.5), 0, 1);
     session.verticalSpeedMps += (desiredOrbitalClimb - session.verticalSpeedMps) * climbAlpha;
   } else {
-    session.verticalSpeedMps = guidance.commandedClimbMps;
+    const maxVertAccel = guidance.cliffAvoidanceActive
+      ? reducedMotion
+        ? 24
+        : 48
+      : reducedMotion
+        ? 6
+        : 12;
+    const maxDv = maxVertAccel * safeDt;
+    const dv = clamp(guidance.commandedClimbMps - session.verticalSpeedMps, -maxDv, maxDv);
+    session.verticalSpeedMps += dv;
   }
   const safeGroundH = safeSampleHeight(sampleHeightM, ts0, s, u);
   session.lastGroundH = safeGroundH;
@@ -298,11 +307,11 @@ export function stepAutopilotSession(
   const nextPos = normalisePos({ ts0, s, u, h: nextH }, spec.circumferenceM);
   session.pos = nextPos;
 
-  // Gentle scenic horizon pitch (or smooth nose-up ascent during orbital climb).
+  // Calm scenic horizon pitch (or smooth nose-up ascent during orbital climb).
   const targetLookPitch = isOrbitalClimb
     ? clamp(Math.atan2(session.verticalSpeedMps, Math.max(30, session.speedMps)) * 0.65, -0.2, 0.42)
-    : clamp(guidance.commandedPitchRad * 0.5 - 0.06, -0.36, 0.34);
-  session.pitchRad += (targetLookPitch - session.pitchRad) * clamp(safeDt * 4.5, 0, 1);
+    : clamp(guidance.commandedPitchRad * 0.35 - 0.05, -0.28, 0.28);
+  session.pitchRad += (targetLookPitch - session.pitchRad) * clamp(safeDt * 2.0, 0, 1);
 
   return {
     pos: nextPos,

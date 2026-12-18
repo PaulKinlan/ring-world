@@ -26,6 +26,7 @@ import {
   runSafePnpmInstall,
   withGvsStoreAccess,
 } from './gvs-install.ts';
+import { readWorkspace } from './workspace.ts';
 
 const tempDirs: string[] = [];
 
@@ -43,6 +44,20 @@ afterEach(() => {
 });
 
 describe('gvs-install cross-worktree reader-writer lock (#5724)', () => {
+  it('guards direct Vitest commands, including later commands in compound scripts (#7163)', () => {
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const unguarded: string[] = [];
+    for (const { dir } of readWorkspace(root)) {
+      const { scripts } = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
+      for (const [name, command] of Object.entries<string>(scripts ?? {})) {
+        // Core changes land separately (#7171).
+        if (dir === 'packages/core' && (name === 'test' || name === 'test:node')) continue;
+        if (/(?:^|\s)vitest\s/.test(command)) unguarded.push(`${dir}:${name}`);
+      }
+    }
+    expect(unguarded).toEqual([]);
+  });
+
   it('protects focused UI tests before Vitest loads and releases the reader on exit (#7158)', () => {
     const dir = makeTempDir('gvs-focused-');
     const probe = join(makeTempDir('gvs-probe-'), 'probe.cjs');

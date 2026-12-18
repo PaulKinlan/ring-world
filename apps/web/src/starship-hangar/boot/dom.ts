@@ -1,5 +1,7 @@
 // Stylesheet injection, clean-view fixed host rules, dialog open/close helpers, and DOM assembly/rendering.
+
 import type { CraftTier } from '@arcward/core';
+import { BERTHS } from '../../starship-docks/berths.ts';
 import {
   bookmarkCategoryLabel,
   craftOptionForTier,
@@ -412,6 +414,7 @@ export function renderHangarBookmarks(
   bookmarks: readonly HangarBookmark[],
   filter: HangarBookmarkFilter,
   searchQuery: string,
+  showBerths = false,
 ): void {
   if (!dom || !doc) return;
   const filtered = filterHangarBookmarks(bookmarks, filter, searchQuery);
@@ -472,6 +475,31 @@ export function renderHangarBookmarks(
     actions.appendChild(copyWBtn);
     li.appendChild(actions);
 
+    if (showBerths && bm.id === 'orbital-gate-zenith') {
+      const hint = doc.createElement('p');
+      hint.className = 'aw-hangar-bm-sub';
+      hint.textContent = `Inspect in free flight · Bays 24 m apart. ${STARSHIP_HANGAR_HOTKEY_LABEL} to return here. Only the personal ship can depart.`;
+      const bays = doc.createElement('div');
+      bays.className = 'aw-hangar-bm-actions';
+      for (const berth of BERTHS) {
+        const inspect = doc.createElement('button');
+        inspect.type = 'button';
+        inspect.className = 'aw-hangar-btn';
+        inspect.dataset.action = 'inspect';
+        inspect.dataset.bookmarkId = bm.id;
+        inspect.dataset.berth = berth.modelId;
+        inspect.textContent = `${berth.name} · ${berth.length} m`;
+        bays.appendChild(inspect);
+      }
+      const depart = doc.createElement('button');
+      depart.type = 'button';
+      depart.className = 'aw-hangar-btn-primary';
+      depart.dataset.action = 'depart';
+      depart.dataset.bookmarkId = 'orbital-gate-antipode';
+      depart.textContent = 'Depart by personal ship → Antipode Starport Approach';
+      bays.appendChild(depart);
+      li.append(hint, bays);
+    }
     dom.bookmarkList.appendChild(li);
   }
 }

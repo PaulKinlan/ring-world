@@ -16,7 +16,9 @@ import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
+import { currentPlatform, onPlatformMotion } from '../transit/relay-bridge.ts';
 import { createAirTerminal } from './air-terminal.ts';
+import { berthSource } from './berth-source.ts';
 import { harborSites } from './harbor.ts';
 import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
 import {
@@ -27,6 +29,7 @@ import {
   type MountedCraftModelPose,
   packModelInstancesInto,
 } from './packer.ts';
+import { createPassengerTrain } from './passenger-train.ts';
 import { createModelsSender, type ModelsSender } from './render-bridge.ts';
 import type { ModelSiteWorkerRequest, ModelSiteWorkerResponse } from './site-worker.ts';
 import siteWorkerUrl from './site-worker.ts?worker&url';
@@ -176,7 +179,8 @@ async function defaultFetchManifest(baseUrl: string): Promise<ModelManifest | nu
  * Attaches the `?flags=models` world-site & craft-model instance feeder to a running `App`.
  */
 export function attachModels(
-  app: Pick<App, 'spec' | 'sim' | 'address' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'sim' | 'address' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> &
+    Partial<Pick<App, 'flags'>>,
   opts: AttachModelsOptions = {},
 ): ModelsController {
   const safeOpts: AttachModelsOptions =
@@ -210,6 +214,7 @@ export function attachModels(
   let activeSpec: RingSpec | undefined = app?.spec;
   let activeRingKey = safeRingKey(activeSpec);
   let airTerminal = createAirTerminal(activeRingKey, app);
+  const passengerTrain = createPassengerTrain(app);
   let manifest: ModelManifest | null = null;
   let lastViewPos: RingPos | null = null;
   let lastYawRad = 0;
@@ -402,6 +407,7 @@ export function attachModels(
         dispatchMissingToWorker(activeSpec, activeRingKey, probe.missing);
       }
     }
+    const repack = () => refresh(sites);
     const hull = craftView.visible && activeCraft?.mounted ? activeCraft : null;
     let count = packModelInstancesInto(
       packedScratch,
@@ -414,9 +420,15 @@ export function attachModels(
         maxDistM,
         // Reserve the last slot for the player's hull even in a dense port.
         maxInstances: hull ? maxInstances - 1 : maxInstances,
-        fixtures:
-          airTerminal?.fixtures(activeSpec, cam.pos, () => refresh(sites)) ??
-          harborSites(activeRingKey, safeOpts.renderWater === true),
+        fixtures: passengerTrain(
+          activeSpec,
+          cam.pos,
+          airTerminal?.fixtures(activeSpec, cam.pos, repack) ??
+            berths?.fixtures(cam.pos, activeCraft) ??
+            harborSites(activeRingKey, safeOpts.renderWater === true),
+          currentPlatform(app, activeSpec),
+          repack,
+        ),
       },
     );
 
@@ -438,6 +450,8 @@ export function attachModels(
     sender?.sendInstances(activeRingKey, packedScratch, count);
     return count;
   };
+
+  const berths = berthSource(app, refresh);
 
   let manifestRequest: Promise<void> | null = null;
   const updateCraft = (tier: CraftTier, mounted: boolean): void => {
@@ -475,6 +489,7 @@ export function attachModels(
     offRingChange = app?.onRingChange?.((next) => {
       if (stopped || !next?.spec) return;
       const prevRingKey = activeRingKey;
+      berths?.clear();
       activeCraft = null;
       craftView.reset();
       activeSpec = next.spec;
@@ -571,6 +586,7 @@ export function attachModels(
       if (stopped) return;
       stopped = true;
       airTerminal?.clear();
+      onPlatformMotion(app);
       safeCall(offView);
       safeCall(offCraft);
       safeCall(offCraftBridge);
