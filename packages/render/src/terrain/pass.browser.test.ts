@@ -1432,12 +1432,14 @@ describe('TerrainPass (WebGPU)', () => {
       let sawFadeCoarse = false;
       for (const s of samples) {
         if (!s.hit) continue;
+        // The #7162 ramp (1.09..1.15x) is ~2.6x steeper than the old 1.0..1.15x one (up to
+        // ~22 m of height per metre of ds), so probe placement error alone reaches ~3 m.
         if (s.ds >= 960 && s.ds <= 1024) {
           sawFadeFine = true;
-          expect(Math.abs(s.drawnH - expectedCoarseHeight(s.ds, cam.u))).toBeLessThan(2.0);
+          expect(Math.abs(s.drawnH - expectedCoarseHeight(s.ds, cam.u))).toBeLessThan(5.0);
         } else if (s.ds > 1024 && s.ds <= 1120) {
           sawFadeCoarse = true;
-          expect(Math.abs(s.drawnH - expectedCoarseHeight(s.ds, cam.u))).toBeLessThan(2.0);
+          expect(Math.abs(s.drawnH - expectedCoarseHeight(s.ds, cam.u))).toBeLessThan(5.0);
         }
       }
       expect(sawFadeFine, `includeLevel2=${includeLevel2} hits=[${hitSummary}]`).toBe(true);
