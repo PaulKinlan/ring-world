@@ -14,7 +14,7 @@ import {
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringKey } from '@arcward/ringspec';
-import { resolvePlacement } from '@arcward/sim';
+import { createFlatGround, resolvePlacement } from '@arcward/sim';
 import { JobPool, serveJobs } from '@arcward/transport';
 import {
   baseHeightAt,
@@ -146,9 +146,7 @@ describe('openStartForRing', () => {
           (abs < sinkHalfM || abs > spec.circumferenceM - sinkHalfM) && Math.abs(u) < sinkHalfM;
         return nearOrigin ? ctx.waterLevelM - 5 : flatHeight;
       },
-      sweepCapsule(a, b) {
-        return { pos: b.h < flatHeight ? { ...a, h: flatHeight } : b };
-      },
+      sweepCapsule: createFlatGround(spec.circumferenceM, flatHeight).sweepCapsule,
     };
     const v = openStart(spec, ground, from, ctx.waterLevelM, flatProbe);
     expect(v.pos.h).toBe(flatHeight);
@@ -175,10 +173,7 @@ describe('openStartForRing', () => {
       return ctx.waterLevelM - 10;
     };
     // Carving removes both bumps, making both (0, 0) and (375, 0) open; the nearer (0, 0) must win.
-    const ground: Ground = {
-      heightAt: () => flatHeight,
-      sweepCapsule: (a, b) => ({ pos: b.h < flatHeight ? { ...a, h: flatHeight } : b }),
-    };
+    const ground = createFlatGround(spec.circumferenceM, flatHeight);
     const v = openStart(spec, ground, from, ctx.waterLevelM, probeHeight);
     expect(v.pos.ts0).toBe(0);
     expect(v.pos.s).toBe(0);
@@ -731,9 +726,7 @@ describe('app-sector-link-landing (#472)', () => {
           ? flatHeight
           : ctx.waterLevelM - 10;
       },
-      sweepCapsule(a, b) {
-        return { pos: b.h < flatHeight ? { ...a, h: flatHeight } : b };
-      },
+      sweepCapsule: createFlatGround(spec.circumferenceM, flatHeight).sweepCapsule,
     });
 
     const features = [
@@ -817,10 +810,7 @@ describe('app-sector-link-landing (#472)', () => {
 
     // Sector link with explicit look= keeps the requested look while landing near the feature.
     const flatHeight = ctx.waterLevelM + 20;
-    const flatGround: Ground = {
-      heightAt: () => flatHeight,
-      sweepCapsule: (a, b) => ({ pos: b.h < flatHeight ? { ...a, h: flatHeight } : b }),
-    };
+    const flatGround = createFlatGround(spec.circumferenceM, flatHeight);
     const withLook: WorldAddress = {
       ring: 'amber-hollow',
       sector: 'bavu-bavu',
@@ -860,10 +850,7 @@ describe('app-sector-link-landing (#472)', () => {
   it('handles bare ring links, s=0 seam wrap-around, and AbortSignal cleanly', async () => {
     const { spec, ctx } = ring('small');
     const flatHeight = ctx.waterLevelM + 20;
-    const flatGround: Ground = {
-      heightAt: () => flatHeight,
-      sweepCapsule: (a, b) => ({ pos: b.h < flatHeight ? { ...a, h: flatHeight } : b }),
-    };
+    const flatGround = createFlatGround(spec.circumferenceM, flatHeight);
 
     // Feature straddling the s = 0 seam at C - 30 m.
     const seamFeature: Feature = {
@@ -1067,8 +1054,9 @@ describe('app-sector-link-landing (#472)', () => {
         if (ds < 0) return rimH - 2;
         return ctx.waterLevelM - 10;
       },
-      sweepCapsule(a, b) {
-        return { pos: b.h < featH ? { ...a, h: featH } : b };
+      sweepCapsule(from, to) {
+        const h = this.heightAt(to.ts0, to.s, to.u);
+        return to.h < h ? { pos: { ...from, h }, hitNormal: [0, 0, 1] } : { pos: to };
       },
     };
 
@@ -1104,10 +1092,7 @@ describe('app-sector-link-landing (#472)', () => {
     // Inland lake above sea level: flat ground at waterLevelM + 40 m, submerged everywhere
     // except +u side by an elevated lake at waterLevelM + 44 m.
     const lakeBedH = ctx.waterLevelM + 40;
-    const lakeGround: Ground = {
-      heightAt: () => lakeBedH,
-      sweepCapsule: (a, b) => ({ pos: b.h < lakeBedH ? { ...a, h: lakeBedH } : b }),
-    };
+    const lakeGround = createFlatGround(c, lakeBedH);
     const elevatedLakeFeature: Feature = {
       id: 43,
       kind: 'waterfall',
