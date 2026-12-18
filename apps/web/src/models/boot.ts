@@ -4,7 +4,6 @@ import {
   type CraftTelemetry,
   type CraftTier,
   MODEL_INSTANCE_STRIDE,
-  MODEL_MANIFEST_VERSION,
   type ModelManifest,
   type ModelSite,
   type RingPos,
@@ -12,13 +11,22 @@ import {
   type TileKey,
   tileKeyString,
 } from '@arcward/core';
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { readLatestCraftTelemetry, subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import { currentPlatform, onPlatformMotion } from '../transit/relay-bridge.ts';
 import { berthSource } from './berth-source.ts';
+import {
+  defaultFetchManifest,
+  isOfflineManifestError,
+  isValidManifest,
+  safeCall,
+  safeObsCount,
+  safeObsError,
+  sanitizeBaseUrl,
+  sanitizePositiveFinite,
+} from './boot-support.ts';
 import { createMountedCraftChaseDriver } from './chase-driver.ts';
 import { harborSites } from './harbor.ts';
 import {
@@ -46,7 +54,7 @@ import {
   type ModelSiteTileCacheOptions,
 } from './tile-cache.ts';
 
-export const DEFAULT_MODELS_BASE_URL = `${import.meta.env.BASE_URL}assets/models/`;
+export { DEFAULT_MODELS_BASE_URL } from './boot-support.ts';
 
 export interface ModelsStats {
   readonly ringKey: string;
@@ -84,101 +92,6 @@ export interface AttachModelsOptions extends ModelSiteTileCacheOptions {
   readonly maxDistM?: number;
   readonly maxInstances?: number;
   readonly renderWater?: boolean;
-}
-
-function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
-  return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
-}
-
-function isValidManifest(value: unknown): value is ModelManifest {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  return (
-    ownProp(value, 'version') === MODEL_MANIFEST_VERSION && Array.isArray(ownProp(value, 'models'))
-  );
-}
-
-function sanitizeBaseUrl(raw: unknown): string {
-  if (typeof raw !== 'string') return DEFAULT_MODELS_BASE_URL;
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.length > 512) return DEFAULT_MODELS_BASE_URL;
-  for (let i = 0; i < trimmed.length; i++) {
-    const c = trimmed.charCodeAt(i);
-    if (c < 0x20 || c === 0x7f || (c >= 0x80 && c <= 0x9f)) return DEFAULT_MODELS_BASE_URL;
-  }
-  return trimmed;
-}
-
-function sanitizePositiveFinite(value: number | undefined, fallback: number, min: number): number {
-  if (value === undefined || !Number.isFinite(value)) return fallback;
-  return Math.max(min, value);
-}
-
-function safeObsError(err: unknown, fields: Record<string, unknown>): void {
-  try {
-    obs.error(err, fields);
-  } catch {
-    // Isolate telemetry failures.
-  }
-}
-
-function safeObsCount(name: string, n = 1): void {
-  try {
-    obs.count(name, n);
-  } catch {
-    // Isolate telemetry failures.
-  }
-}
-
-function isNavigatorOffline(): boolean {
-  try {
-    return typeof globalThis.navigator !== 'undefined' && globalThis.navigator.onLine === false;
-  } catch {
-    return false;
-  }
-}
-
-function isOfflineManifestError(err: unknown): boolean {
-  return isNavigatorOffline() || err instanceof TypeError;
-}
-
-function safeCall(fn: (() => void) | null | undefined): void {
-  if (typeof fn !== 'function') return;
-  try {
-    fn();
-  } catch {
-    // Ignore teardown errors so every cleanup step runs.
-  }
-}
-
-async function defaultFetchManifest(baseUrl: string): Promise<ModelManifest | null> {
-  if (typeof fetch !== 'function') {
-    if (isNavigatorOffline()) safeObsCount('asset.manifest.offline', 1);
-    return null;
-  }
-  const url = `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}manifest.json`;
-  try {
-    const res = await fetch(url);
-    if (!res.ok) {
-      void res.body?.cancel?.().catch(() => {});
-      if (isNavigatorOffline()) safeObsCount('asset.manifest.offline', 1);
-      return null;
-    }
-    const ct = res.headers?.get?.('content-type') ?? '';
-    if (ct && !ct.includes('json')) {
-      void res.body?.cancel?.().catch(() => {});
-      return null;
-    }
-    const json: unknown = await res.json();
-    return isValidManifest(json) ? json : null;
-  } catch (err) {
-    if (isOfflineManifestError(err)) {
-      safeObsCount('asset.manifest.offline', 1);
-    } else {
-      safeObsError(err, { kind: 'models.manifest.fetch', url });
-    }
-    return null;
-  }
 }
 
 /**
