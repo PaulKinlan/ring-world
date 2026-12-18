@@ -5,5 +5,5 @@
 - Source: tools/models/generate/catamaran-sailer.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, stone, glass
-- File: catamaran-sailer.05a29466.glb
+- File: catamaran-sailer.c12eab3f.glb
 - Command: pnpm models import tools/models/generate/catamaran-sailer.ts --id craft/catamaran-sailer --kind craft --licence Arcward procedural --export buildCatamaranSailerModel

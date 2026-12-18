@@ -19,13 +19,13 @@ Options:
   --read-only               Force strictly read-only smoke run even on local dev
   --flags <csv>             Append feature flags (e.g. shared-world-sync,shared-edits)
   --keep-writes             Keep temporary smoke cairn in local/preview D1 after verification
-  --timeout-ms <ms>         Boot & shard/summary timeout (default 30000)
-  --pose-wait-ms <ms>       Wait window after Go Public for bidirectional pose frames (default 8000)
+  --timeout-ms <ms>         Per-stage timeout for boot, join, visibility and pose warmup (default 30000)
+  --pose-wait-ms <ms>       Bidirectional pose window once both players send (default 8000)
   --poll-timeout-ms <ms>    Wait window for cross-player write read-back (default 20000)
   --headed                  Launch headed Chromium (default headless)
   --headless                Launch headless Chromium
   --channel <name>          Browser channel (e.g. chromium, chrome)
-  --chrome-arg <flag>       Extra Chromium launch flag (repeatable)
+  --chrome-arg <flag>       Extra Chromium flag (repeatable; use --chrome-arg=--headless for overlaps)
   --out <path>              Also write JSON report to a file
   -h, --help                Show help
 `;
@@ -42,7 +42,7 @@ function clampInt(
   return n;
 }
 
-function mergeQueryFlags(parsed: URL, extraCsv: string | undefined): void {
+export function mergeQueryFlags(parsed: URL, extraCsv: string | undefined): void {
   if (!extraCsv) return;
   const additions = extraCsv
     .split(',')
@@ -143,30 +143,48 @@ export function parseTwoPlayerArgs(argv: readonly string[]): TwoPlayerCliOptions
     ],
   ]);
 
+  const showHelp = () => {
+    help = true;
+  };
+  const enableWrites = () => {
+    wantWrite = true;
+  };
+  const switches = new Map<string, () => void>([
+    ['-h', showHelp],
+    ['--help', showHelp],
+    ['--write', enableWrites],
+    ['--allow-writes', enableWrites],
+    [
+      '--read-only',
+      () => {
+        wantReadOnly = true;
+      },
+    ],
+    [
+      '--keep-writes',
+      () => {
+        keepWrites = true;
+      },
+    ],
+    [
+      '--headed',
+      () => {
+        headless = false;
+      },
+    ],
+    [
+      '--headless',
+      () => {
+        headless = true;
+      },
+    ],
+  ]);
+
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] ?? '';
-    if (arg === '-h' || arg === '--help') {
-      help = true;
-      continue;
-    }
-    if (arg === '--write' || arg === '--allow-writes') {
-      wantWrite = true;
-      continue;
-    }
-    if (arg === '--read-only') {
-      wantReadOnly = true;
-      continue;
-    }
-    if (arg === '--keep-writes') {
-      keepWrites = true;
-      continue;
-    }
-    if (arg === '--headed') {
-      headless = false;
-      continue;
-    }
-    if (arg === '--headless') {
-      headless = true;
+    const applySwitch = switches.get(arg);
+    if (applySwitch) {
+      applySwitch();
       continue;
     }
     const eqIdx = arg.indexOf('=');
@@ -177,7 +195,13 @@ export function parseTwoPlayerArgs(argv: readonly string[]): TwoPlayerCliOptions
         setter(arg.slice(eqIdx + 1));
       } else {
         const next = argv[i + 1];
-        if (next === undefined || next.startsWith('-')) {
+        const nextKey = next?.split('=', 1)[0] ?? '';
+        const isChromeFlag =
+          key === '--chrome-arg' &&
+          /^--?[a-zA-Z]/.test(nextKey) &&
+          !switches.has(nextKey) &&
+          !valueOpts.has(nextKey);
+        if (next === undefined || (next.startsWith('-') && !isChromeFlag)) {
           return failArgs(`Missing value for ${key}`);
         }
         setter(next);
@@ -225,6 +249,8 @@ export function parseTwoPlayerArgs(argv: readonly string[]): TwoPlayerCliOptions
     );
   }
   mergeQueryFlags(parsed, flagsCsv);
+  // Both players must supply the canonical proof for the repairs read probe.
+  mergeQueryFlags(parsed, 'ring-repairs');
 
   const timeoutMs = clampInt(timeoutRaw, 30_000, 3_000, 180_000);
   if (timeoutMs === null) return failArgs('Invalid --timeout-ms (must be integer 3000..180000)');

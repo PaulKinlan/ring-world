@@ -19,5 +19,8 @@ export function resolveVisualModelAsset(
  * bundled static assets + `/assets/surfaces/` + `/assets/models/` with COOP/COEP headers.
  */
 export async function startVisualServer(repoRoot: string = REPO_ROOT): Promise<BenchServer> {
-  return startPrebundledBenchServer(repoRoot, { tempPrefix: 'arcward-visual-bundle-' });
+  return startPrebundledBenchServer(repoRoot, {
+    tempPrefix: 'arcward-visual-bundle-',
+    isolateBuild: true,
+  });
 }

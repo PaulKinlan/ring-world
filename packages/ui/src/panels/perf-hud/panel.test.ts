@@ -64,9 +64,7 @@ class FakeNode {
   getAttribute(k: string): string | null {
     return this.attrs.get(k) ?? null;
   }
-  getContext(): null {
-    return null;
-  }
+  getContext = vi.fn((_type: string, _options?: CanvasRenderingContext2DSettings) => null);
   append(...nodes: (FakeNode | string)[]): void {
     for (const n of nodes) {
       if (typeof n === 'string') this.textContent += n;
@@ -253,7 +251,11 @@ describe('perf-hud/panel (#1955)', () => {
     // Toggled panel stays style-free until revealed.
     expect(doc.getElementById(PERF_HUD_STYLE_ID)).toBeNull();
 
+    const graph = elA.findAll((n) => n.tagName === 'CANVAS')[0];
+    expect(graph?.getContext).not.toHaveBeenCalled();
     instA.setVisible?.(true);
+    // The first request determines the canvas backing, including during warm-up (#7156).
+    expect(graph?.getContext).toHaveBeenNthCalledWith(1, '2d', { willReadFrequently: true });
     instB.setVisible?.(true);
     expect(doc.head.findAll((n) => n.id === PERF_HUD_STYLE_ID)).toHaveLength(1);
 

@@ -1,9 +1,7 @@
 // Coordinate body-level arrivals with the four HUD areas. Keep standalone triggers
 // when Tools is disabled, and never hide a dialog's host or an open drawer.
 export const ARRIVAL_CSS = `
-body:has(.aw-ui .aw-p-tool-dock:not([hidden])) :is(.aw-eh-trigger, .aw-sd-pill),
-.aw-ui:not(:has(.aw-menu-btn)):has(.aw-p-tool-dock:not([hidden]))
-  .aw-p-craft:has(.aw-craft-instruments[hidden]):has(.aw-craft-body[hidden]) {
+body:has(.aw-ui .aw-p-tool-dock:not([hidden])) :is(.aw-eh-trigger, .aw-sd-pill) {
   display: none;
 }
 /* No timers or persisted dismissals: a lower-priority cue can resume after the
@@ -44,6 +42,10 @@ body:has(#arcward-ui):has(.aw-sw-entry[data-mode="shared"]) .aw-live-presence > 
   body:has(#arcward-ui):has(.aw-sw-entry[data-mode="shared"]) .aw-live-presence {
     top: 212px;
     max-width: calc(100dvw - 24px);
+  }
+  body:has(#arcward-ui .aw-top-right > .aw-p-mode:not([hidden])):has(.aw-sw-entry[data-mode="shared"])
+    .aw-live-presence:not(:has(.aw-live-presence__drawer:not([hidden]))) {
+    max-width: calc(50dvw - 20px);
   }
   body:has(#arcward-ui):not(:has(.aw-menu-btn)) .aw-sw-entry,
   .aw-ui:not(:has(.aw-menu-btn)):has(.aw-tooldock-open) .aw-lock-hint.aw-show {

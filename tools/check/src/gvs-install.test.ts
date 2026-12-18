@@ -26,6 +26,7 @@ import {
   runSafePnpmInstall,
   withGvsStoreAccess,
 } from './gvs-install.ts';
+import { readWorkspace } from './workspace.ts';
 
 const tempDirs: string[] = [];
 
@@ -43,6 +44,48 @@ afterEach(() => {
 });
 
 describe('gvs-install cross-worktree reader-writer lock (#5724)', () => {
+  it('guards direct Vitest commands, including later commands in compound scripts (#7163)', () => {
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const unguarded: string[] = [];
+    for (const { dir } of readWorkspace(root)) {
+      const { scripts } = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
+      for (const [name, command] of Object.entries<string>(scripts ?? {})) {
+        // Core changes land separately (#7171).
+        if (dir === 'packages/core' && (name === 'test' || name === 'test:node')) continue;
+        if (/(?:^|\s)vitest\s/.test(command)) unguarded.push(`${dir}:${name}`);
+      }
+    }
+    expect(unguarded).toEqual([]);
+  });
+
+  it('protects focused UI tests before Vitest loads and releases the reader on exit (#7158)', () => {
+    const dir = makeTempDir('gvs-focused-');
+    const probe = join(makeTempDir('gvs-probe-'), 'probe.cjs');
+    // Observe the actual CLI handoff without running a second test suite.
+    writeFileSync(
+      probe,
+      `if (require('node:path').basename(process.argv[1] ?? '') === 'vitest.mjs') {
+        const locks = require('node:fs').readdirSync(process.env.ARCWARD_CHECK_SLOT_DIR);
+        console.log('vitest-reader:', process.env.ARCWARD_GVS_READER_HELD, ...locks);
+      }`,
+    );
+    const child = spawnSync('pnpm', ['--filter', '@arcward/ui', 'test:node', '--help'], {
+      cwd: fileURLToPath(new URL('../../../', import.meta.url)),
+      env: {
+        ...process.env,
+        ARCWARD_CHECK_SLOT_DIR: dir,
+        ARCWARD_GVS_LOCK: '1',
+        ARCWARD_GVS_READER_HELD: undefined,
+        NODE_OPTIONS: `--require ${JSON.stringify(probe)}`,
+      },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(child.status, child.stderr).toBe(0);
+    expect(child.stdout).toMatch(/vitest-reader: 1 gvs-reader-[a-f0-9]+-0\.lock/);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
   it('holds the gate until plain pnpm exits, but skips isolated and already guarded installs', () => {
     const dir = makeTempDir('gvs-hook-');
     const hook = fileURLToPath(new URL('../../../.pnpmfile.cjs', import.meta.url));

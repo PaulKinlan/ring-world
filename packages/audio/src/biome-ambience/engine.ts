@@ -1,6 +1,6 @@
 // Procedural stereo biome soundscape DSP engine (`packages/audio/src/biome-ambience/`),
 // consolidated onto shared Fixed-Width v128 SIMD `noise-svf-simd`.
-import { nextXorshift32 } from '../dsp-wasm/dsp-shared.ts';
+import { FieldCalls } from '../core/field-calls.ts';
 import {
   type BiomeAmbienceSample,
   type BiomeAmbienceStats,
@@ -22,7 +22,6 @@ import {
   NSVF_AUX_INC,
   NSVF_AUX_PANL,
   NSVF_AUX_PANR,
-  NSVF_AUX_PHASE,
   NSVF_AUX_SWEEP,
   NSVF_AUX_TARGET,
   NSVF_F32_CEIL,
@@ -39,7 +38,6 @@ import {
   runNoiseSvfSimdTs,
 } from './wasm/runtime.ts';
 
-const TWO_PI = Math.PI * 2;
 const LIMITER_KNEE = 0.68;
 const LIMITER_CEIL = 0.9;
 const CHIRP_SLOT_BASE = 5; // 0..2 axial hum, 3..4 cricket chorus, 5..6 avian chirps
@@ -52,9 +50,7 @@ export class BiomeAmbienceEngine {
   readonly #nsvf: NoiseSvfSimdInstance;
   #targets: BiomeAmbienceTargets;
 
-  #rng: number;
-  #cricketModPhase = 0;
-  #chirpCooldown = 0;
+  readonly #calls: FieldCalls;
   #blocks = 0;
   #peakAbs = 0;
 
@@ -68,7 +64,7 @@ export class BiomeAmbienceEngine {
     this.#sample = sanitizeBiomeAmbienceSample(initialSample, emptyBiomeAmbienceSample());
     this.#targets = computeBiomeAmbienceTargets(this.#sample);
     const seed = (this.#sample.seed >>> 0 || DEFAULT_BIOME_AMBIENCE_SAMPLE.seed) >>> 0;
-    this.#rng = seed;
+    this.#calls = new FieldCalls(this.#sampleRate);
     this.#nsvf = createBiomeAmbienceNsvf(seed);
     this.reset();
   }
@@ -99,8 +95,9 @@ export class BiomeAmbienceEngine {
     const prevSeed = this.#sample.seed;
     mergeBiomeAmbienceSample(this.#sample, patch);
     if (this.#sample.seed !== prevSeed) {
-      this.#rng = (this.#sample.seed >>> 0 || DEFAULT_BIOME_AMBIENCE_SAMPLE.seed) >>> 0;
-      this.#nsvf.reset(this.#rng);
+      const seed = (this.#sample.seed >>> 0 || DEFAULT_BIOME_AMBIENCE_SAMPLE.seed) >>> 0;
+      this.#calls.reset(seed, true);
+      this.#nsvf.reset(seed);
       this.#initKernel();
     }
     this.#targets = computeBiomeAmbienceTargets(this.#sample);
@@ -110,10 +107,8 @@ export class BiomeAmbienceEngine {
 
   reset(): void {
     const seed = (this.#sample.seed >>> 0 || DEFAULT_BIOME_AMBIENCE_SAMPLE.seed) >>> 0;
-    this.#rng = seed;
+    this.#calls.reset(seed, true);
     this.#blocks = 0;
-    this.#cricketModPhase = 0;
-    this.#chirpCooldown = Math.floor(0.08 * this.#sampleRate);
     this.#peakAbs = 0;
     this.#nsvf.reset(seed);
     this.#initKernel();
@@ -141,16 +136,16 @@ export class BiomeAmbienceEngine {
       nsvf.f32[NSVF_AUX_PANL + a] = a === 1 ? 0.85 : 0.72;
       nsvf.f32[NSVF_AUX_PANR + a] = a === 2 ? 0.85 : 0.72;
     }
-    // 3..4: Cricket chorus (3900 Hz + 4350 Hz)
+    // 3..4: Cricket chorus (alternating callers)
     nsvf.i32[NSVF_AUX_ACTIVE + 3] = -1;
-    nsvf.f32[NSVF_AUX_INC + 3] = 3_900 * invSr;
+    nsvf.f32[NSVF_AUX_INC + 3] = 2_840 * invSr;
     nsvf.f32[NSVF_AUX_SWEEP + 3] = 1.0;
     nsvf.f32[NSVF_AUX_DECAY + 3] = this.#smoothAlpha;
     nsvf.f32[NSVF_AUX_PANL + 3] = 0.85;
     nsvf.f32[NSVF_AUX_PANR + 3] = 0.5;
 
     nsvf.i32[NSVF_AUX_ACTIVE + 4] = -1;
-    nsvf.f32[NSVF_AUX_INC + 4] = 4_350 * invSr;
+    nsvf.f32[NSVF_AUX_INC + 4] = 3_170 * invSr;
     nsvf.f32[NSVF_AUX_SWEEP + 4] = 1.0;
     nsvf.f32[NSVF_AUX_DECAY + 4] = this.#smoothAlpha;
     nsvf.f32[NSVF_AUX_PANL + 4] = 0.5;
@@ -173,7 +168,7 @@ export class BiomeAmbienceEngine {
       q: 0.75,
       lpW: 0.85,
       bpW: 0.15,
-      targetEnv: t.coastalSurf * 0.32,
+      targetEnv: t.coastalSurf * 0.21,
       alpha: a,
       panL: 1.0,
       panR: 0.35,
@@ -187,7 +182,7 @@ export class BiomeAmbienceEngine {
       q: 0.75,
       lpW: 0.85,
       bpW: 0.15,
-      targetEnv: t.coastalSurf * 0.32,
+      targetEnv: t.coastalSurf * 0.21,
       alpha: a,
       panL: 0.35,
       panR: 1.0,
@@ -199,10 +194,10 @@ export class BiomeAmbienceEngine {
 
     // Band 2: Canopy leaf rustle
     nsvf.configureBand1(2, this.#sampleRate, {
-      cutoffHz: 1_450 + t.windNorm * 1_150,
+      cutoffHz: 890 + t.windNorm * 830,
       q: 0.85,
       bpW: 1.0,
-      targetEnv: t.canopyRustle * 0.25,
+      targetEnv: t.canopyRustle * 0.14,
       alpha: a,
       panL: 0.8,
       panR: 0.72,
@@ -215,7 +210,7 @@ export class BiomeAmbienceEngine {
       cutoffHz: 440 + t.windNorm * 380,
       q: 1.4,
       bpW: 1.0,
-      targetEnv: t.alpineWind * 0.26,
+      targetEnv: t.alpineWind * 0.16,
       alpha: a,
       panL: 0.75,
       panR: 0.82,
@@ -223,65 +218,23 @@ export class BiomeAmbienceEngine {
 
     // Aux 0..2: Axial O'Neill hum
     const f32 = nsvf.f32;
-    const axLvl = t.axialHum * 0.14;
+    const axLvl = t.axialHum * 0.058;
     f32[NSVF_AUX_TARGET + 0] = axLvl;
     f32[NSVF_AUX_TARGET + 1] = axLvl * 0.55;
     f32[NSVF_AUX_TARGET + 2] = axLvl * 0.25;
 
-    // Aux 3..4: Twilight cricket chorus modulated per chunk
     if (chunk > 0) {
-      const modInc = TWO_PI * (t.reducedMotion ? 2.4 : 6.0) * this.#invSampleRate;
-      this.#cricketModPhase = (this.#cricketModPhase + modInc * chunk) % TWO_PI;
+      this.#calls.insects(f32, 3, chunk, t.cricketChorus, t.reducedMotion);
+      this.#calls.birds(
+        nsvf.i32,
+        f32,
+        CHIRP_SLOT_BASE,
+        chunk,
+        t.avianChorus,
+        t.reducedMotion,
+        1.08,
+      );
     }
-    const pulse = 0.55 + 0.45 * Math.sin(this.#cricketModPhase);
-    const crkLvl = t.cricketChorus * 0.08 * pulse;
-    f32[NSVF_AUX_TARGET + 3] = crkLvl;
-    f32[NSVF_AUX_TARGET + 4] = crkLvl * 0.8;
-  }
-
-  #maybeTriggerChirp(chunk: number): void {
-    const t = this.#targets;
-    if (t.avianChorus <= 0.02 || t.masterGain * t.densityScale <= 0) return;
-
-    this.#chirpCooldown -= chunk;
-    if (this.#chirpCooldown > 0) return;
-
-    const i32 = this.#nsvf.i32;
-    const f32 = this.#nsvf.f32;
-    const slot =
-      (i32[NSVF_AUX_ACTIVE + CHIRP_SLOT_BASE] ?? 0) === 0
-        ? CHIRP_SLOT_BASE
-        : (i32[NSVF_AUX_ACTIVE + CHIRP_SLOT_BASE + 1] ?? 0) === 0
-          ? CHIRP_SLOT_BASE + 1
-          : -1;
-
-    this.#rng = nextXorshift32(this.#rng);
-    const u0 = (this.#rng >>> 0) / 0x1_0000_0000;
-    this.#rng = nextXorshift32(this.#rng);
-    const u1 = (this.#rng >>> 0) / 0x1_0000_0000;
-    this.#rng = nextXorshift32(this.#rng);
-    const u2 = (this.#rng >>> 0) / 0x1_0000_0000;
-
-    if (slot >= 0) {
-      const baseHz = 1_550 + u0 * 1_850;
-      const durS = 0.045 + u1 * 0.065;
-      const angle = (u2 * 1.6 - 0.8 + 1) * (Math.PI * 0.25);
-      i32[NSVF_AUX_ACTIVE + slot] = -1;
-      f32[NSVF_AUX_PHASE + slot] = 0;
-      f32[NSVF_AUX_INC + slot] = baseHz * this.#invSampleRate;
-      f32[NSVF_AUX_SWEEP + slot] = Math.exp(((u1 - 0.35) * 0.4) / (durS * this.#sampleRate));
-      f32[NSVF_AUX_ENV + slot] = 0.11 * t.avianChorus;
-      f32[NSVF_AUX_DECAY + slot] = Math.exp(-4.8 / (durS * this.#sampleRate));
-      f32[NSVF_AUX_TARGET + slot] = -1;
-      f32[NSVF_AUX_PANL + slot] = Math.cos(angle);
-      f32[NSVF_AUX_PANR + slot] = Math.sin(angle);
-    }
-
-    const rateScale = t.reducedMotion ? 0.5 : 1.0;
-    this.#chirpCooldown = Math.max(
-      128,
-      Math.floor((0.12 + u0 * (0.4 - 0.24 * t.avianChorus)) * (this.#sampleRate / rateScale)),
-    );
   }
 
   /** Renders one stereo audio quantum into `outL`/`outR` with zero allocations. */
@@ -312,7 +265,8 @@ export class BiomeAmbienceEngine {
       (f32[NSVF_F32_ENV4 + 2] ?? 0) > 1e-6 ||
       (f32[NSVF_F32_ENV4 + 3] ?? 0) > 1e-6 ||
       (f32[NSVF_AUX_ENV + 0] ?? 0) > 1e-6 ||
-      (f32[NSVF_AUX_ENV + 3] ?? 0) > 1e-6;
+      (f32[NSVF_AUX_ENV + 3] ?? 0) > 1e-6 ||
+      (f32[NSVF_AUX_ENV + 4] ?? 0) > 1e-6;
 
     if (!anyTarget && !anyEnvLive && !anyChirpActive) {
       for (let k = 0; k < 4; k++) f32[NSVF_F32_ENV4 + k] = 0;
@@ -326,9 +280,8 @@ export class BiomeAmbienceEngine {
     const forceTs = isBiomeAmbienceTsFallbackForced() || !this.usesWasm;
     let offset = 0;
     while (offset < frames) {
-      const chunk = Math.min(BIOME_AMBIENCE_KERNEL_MAX_BLOCK, frames - offset);
+      const chunk = Math.min(128, BIOME_AMBIENCE_KERNEL_MAX_BLOCK, frames - offset);
       this.#syncTargets(chunk);
-      this.#maybeTriggerChirp(chunk);
 
       if (forceTs) {
         runNoiseSvfSimdTs(i32, nsvf.u32, f32, nsvf.outL, nsvf.outR, chunk);

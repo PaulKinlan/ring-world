@@ -20,7 +20,6 @@ import {
   SKIRT_HDR_CAP,
   SKIRT_INDEX_COUNT,
   SKIRT_PASS_ORDER,
-  SKIRT_UNIFORM_BYTES,
   SKIRT_UNIFORM_FLOATS,
   SKIRT_VERTEX_COUNT,
   type SkirtTerrainOcclusion,
@@ -33,9 +32,12 @@ import {
   uploadSkirtOverviewBand,
 } from './pass-overview.ts';
 import {
+  ensureSkirtBindGroup,
+  flushSkirtUniforms,
   initSkirtGpuResources,
   isValidSkirtFrameContext,
   packSkirtFrameUniforms,
+  resolveSkirtOceanProbe,
 } from './pass-resources.ts';
 import {
   buildOverviewSkirtShaderWgsl,
@@ -94,6 +96,7 @@ export class OverviewSkirtPass implements FrameHookPass {
     biasSlope?: number;
     terrain?: SkirtTerrainOcclusion | null;
     hasHifiSky?: boolean;
+    hasOceanProbe?: boolean;
   } = {};
   #device: GPUDevice | null = null;
   #pipelineLayout: GPUPipelineLayout | null = null;
@@ -109,9 +112,12 @@ export class OverviewSkirtPass implements FrameHookPass {
   #uniformBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
   #sampler: GPUSampler | null = null;
+  #fallbackProbe: { tex: GPUTexture; view: GPUTextureView; sampler: GPUSampler } | null = null;
   readonly #overview = createSkirtOverviewState();
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
+  #boundOceanProbeView: GPUTextureView | null = null;
+  #boundOceanProbeSampler: GPUSampler | null = null;
   #preparedFrameSeq = -1;
   #preparedReady = false;
   #destroyed = false;
@@ -225,6 +231,11 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#uniformBuffer = res.uniformBuffer;
       this.#sampler = res.sampler;
       this.#indexBuffer = res.indexBuffer;
+      this.#fallbackProbe = {
+        tex: res.fallbackProbeTex,
+        view: res.fallbackProbeView,
+        sampler: res.fallbackProbeSampler,
+      };
       this.#usingF16 = res.usingF16;
       this.#device = device;
     } catch (err) {
@@ -277,6 +288,7 @@ export class OverviewSkirtPass implements FrameHookPass {
     const layout = this.#layout;
     const uniformBuffer = this.#uniformBuffer;
     const sampler = this.#sampler;
+    const fallbackProbe = this.#fallbackProbe;
     const albedoView = this.#overview.albedoView;
     const heightsView = this.#overview.heightsView;
     if (
@@ -287,6 +299,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       !layout ||
       !uniformBuffer ||
       !sampler ||
+      !fallbackProbe ||
       !albedoView ||
       !heightsView ||
       !isValidSkirtFrameContext(ctx)
@@ -294,6 +307,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       return false;
     }
 
+    const probe = resolveSkirtOceanProbe(ctx, fallbackProbe.view, fallbackProbe.sampler);
     packSkirtFrameUniforms(
       ctx,
       ctx.ring,
@@ -302,22 +316,29 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#packOptions,
       this.#options,
       this.#uniformData,
+      probe.isLive,
     );
     this.#flushUniforms(device, uniformBuffer);
 
-    if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      this.#bindGroup = device.createBindGroup({
-        label: 'horizon-skirt bind group',
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundOceanProbeView !== probe.view ||
+      this.#boundOceanProbeSampler !== probe.sampler
+    ) {
+      this.#bindGroup = ensureSkirtBindGroup(
+        device,
         layout,
-        entries: [
-          { binding: 0, resource: { buffer: ctx.frameUniforms } },
-          { binding: 1, resource: { buffer: uniformBuffer } },
-          { binding: 2, resource: albedoView },
-          { binding: 3, resource: heightsView },
-          { binding: 4, resource: sampler },
-        ],
-      });
+        ctx.frameUniforms,
+        uniformBuffer,
+        albedoView,
+        heightsView,
+        sampler,
+        probe,
+      );
       this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundOceanProbeView = probe.view;
+      this.#boundOceanProbeSampler = probe.sampler;
     }
     return true;
   }
@@ -514,23 +535,16 @@ export class OverviewSkirtPass implements FrameHookPass {
   }
 
   #flushUniforms(device: GPUDevice, uniformBuffer: GPUBuffer): void {
-    let unchanged = this.#hasUploadedUniform;
-    if (unchanged) {
-      for (let i = 0; i < this.#uniformU32.length; i++) {
-        if (this.#uniformU32[i] !== this.#lastUploadedUniformU32[i]) {
-          unchanged = false;
-          break;
-        }
-      }
-    }
-    if (unchanged) {
-      this.#lastUploadedBytes = 0;
-      return;
-    }
-    this.#lastUploadedUniformU32.set(this.#uniformU32);
-    this.#hasUploadedUniform = true;
-    this.#lastUploadedBytes = SKIRT_UNIFORM_BYTES;
-    device.queue.writeBuffer(uniformBuffer, 0, this.#uniformData);
+    const uploaded = flushSkirtUniforms(
+      device,
+      uniformBuffer,
+      this.#uniformData,
+      this.#uniformU32,
+      this.#lastUploadedUniformU32,
+      this.#hasUploadedUniform,
+    );
+    this.#lastUploadedBytes = uploaded;
+    if (uploaded > 0) this.#hasUploadedUniform = true;
   }
 
   destroy(): void {
@@ -548,14 +562,18 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#usingF16 = false;
     const uniformBuffer = this.#uniformBuffer;
     const indexBuffer = this.#indexBuffer;
+    const fallbackProbeTex = this.#fallbackProbe?.tex ?? null;
     this.#uniformBuffer = null;
     this.#indexBuffer = null;
+    this.#fallbackProbe = null;
     const none = undefined as unknown as GPUTextureView;
     this.#colorAttachment.view = none;
     this.#depthAttachment.view = none;
     this.#depthReadOnly.view = none;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#boundOceanProbeView = null;
+    this.#boundOceanProbeSampler = null;
     this.#pipelineLayout = null;
     this.#module = null;
     this.#pipeline = null;
@@ -564,6 +582,7 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#layout = null;
     this.#sampler = null;
     this.#device = null;
+    safeDestroy(fallbackProbeTex);
     safeDestroy(uniformBuffer);
     safeDestroy(indexBuffer);
     destroySkirtOverviewTextures(this.#overview);
