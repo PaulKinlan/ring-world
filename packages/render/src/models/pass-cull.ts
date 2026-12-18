@@ -14,6 +14,7 @@ import {
   C_FADE_OTHER_VISIBLE,
   C_SOLID_VISIBLE,
   CLASSES,
+  CRAFT_ATTITUDE_SLOT_IDX,
   GPU_BUF_COPY_DST,
   GPU_BUF_STORAGE,
   INSTANCE_BYTES,
@@ -429,10 +430,11 @@ function tagRoles(
     device.queue.writeBuffer(roleState.rolesBuffer, 0, roleState.roles);
     roleState.rolesDirty = false;
   }
-  if (!roleState.rolesAny) return;
+  const attSlot = roleState.roles[CRAFT_ATTITUDE_SLOT_IDX] ?? 0;
+  if (!roleState.rolesAny && attSlot === 0) return;
   const last = Math.min(maxModel, MAX_MODELS - 1);
   for (let m = 0; m <= last; m++) {
-    if (roleState.roles[m + 1] === 0) continue;
+    if (roleState.roles[m + 1] === 0 && m + 1 !== attSlot) continue;
     const from = bucketStart[m * BUCKETS_PER_MODEL] as number;
     const to = bucketStart[(m + 1) * BUCKETS_PER_MODEL] as number;
     for (let e = from; e < to; e++) {

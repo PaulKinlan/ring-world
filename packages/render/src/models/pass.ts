@@ -75,6 +75,7 @@ import {
   createModelPassDescriptors,
   MAX_MODEL_INSTANCES,
   MAX_MODELS,
+  MODEL_ROLES_WORDS,
   MODELS_PASS_ORDER,
   type ModelDrawState,
   type ModelManifestOptions,
@@ -82,6 +83,7 @@ import {
   type ModelPassOptions,
   type ModelPassStats,
   type ModelSource,
+  writeCraftAttitudeRoles,
 } from './pass-shared.ts';
 
 export {
@@ -118,7 +120,7 @@ export class ModelPass implements FrameHookPass {
   readonly #cull: ModelCullState = createModelCullState();
   readonly #drawState: ModelDrawState = { vb: null, ib: null };
   readonly #rolesState: ModelRoleState = {
-    roles: new Uint32Array(MAX_MODELS + 1),
+    roles: new Uint32Array(MODEL_ROLES_WORDS),
     rolesAny: false,
     rolesDirty: true,
     rolesBuffer: null,
@@ -214,7 +216,7 @@ export class ModelPass implements FrameHookPass {
    * of `setModelSource` call it themselves. Null, or a model left out, keeps the base order.
    */
   setModelMaterials(models: readonly { readonly materials: readonly string[] }[] | null): void {
-    this.#rolesState.roles.fill(0);
+    this.#rolesState.roles.fill(0, 0, MAX_MODELS + 1);
     let any = false;
     const n = models ? Math.min(models.length, MAX_MODELS) : 0;
     for (let m = 0; m < n; m++) {
@@ -225,6 +227,16 @@ export class ModelPass implements FrameHookPass {
     this.#rolesState.rolesAny = any;
     this.#rolesState.rolesDirty = true;
     this.#preparedFor = null;
+  }
+
+  /** Sets optional 3D pitch/roll/yawOffset attitude for the mounted craft model (`< 0` clears). */
+  setCraftAttitude(modelIndex: number, pitchRad: number, rollRad: number, yawOffsetRad = 0): void {
+    if (
+      writeCraftAttitudeRoles(this.#rolesState.roles, modelIndex, pitchRad, rollRad, yawOffsetRad)
+    ) {
+      this.#rolesState.rolesDirty = true;
+      this.#preparedFor = null;
+    }
   }
 
   /** Where models come from. Clears the cached model sizes; uploaded meshes stay. */
