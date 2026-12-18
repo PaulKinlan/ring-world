@@ -206,7 +206,7 @@ export function computeModelFade(
 
 // Curated sites use an exact ID rather than the seeded kind bucket. Missing
 // manifest entries must disappear, never become another craft or station.
-export type ModelFixture = ModelSite & { readonly modelId: string; visibility?: number };
+export type ModelFixture = ModelSite & { readonly modelId: string };
 
 export interface PackModelInstancesOptions {
   readonly fixtures?: readonly ModelFixture[];
@@ -290,8 +290,7 @@ export function packModelInstancesInto(
     const distSq = dx * dx + dy * dy + dz * dz;
     if (!Number.isFinite(distSq) || distSq >= maxDistSq) continue;
 
-    const fade =
-      computeModelFade(Math.sqrt(distSq), fadeStartM, maxDistM) * (fixture?.visibility ?? 1);
+    const fade = computeModelFade(Math.sqrt(distSq), fadeStartM, maxDistM);
     if (fade <= 0) continue;
 
     const scale = Number.isFinite(site.scale) && site.scale > 0 ? site.scale : 1;

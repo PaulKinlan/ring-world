@@ -43,6 +43,10 @@ body:has(#arcward-ui):has(.aw-sw-entry[data-mode="shared"]) .aw-live-presence > 
     top: 212px;
     max-width: calc(100dvw - 24px);
   }
+  body:has(#arcward-ui .aw-top-right > .aw-p-mode:not([hidden])):has(.aw-sw-entry[data-mode="shared"])
+    .aw-live-presence:not(:has(.aw-live-presence__drawer:not([hidden]))) {
+    max-width: calc(50dvw - 20px);
+  }
   body:has(#arcward-ui):not(:has(.aw-menu-btn)) .aw-sw-entry,
   .aw-ui:not(:has(.aw-menu-btn)):has(.aw-tooldock-open) .aw-lock-hint.aw-show {
     top: 132px;
