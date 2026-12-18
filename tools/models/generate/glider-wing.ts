@@ -17,7 +17,9 @@
 //   nose pointing +z (matching `flycycle.ts`), symmetric across x = 0, CCW outward triangles
 //   on closed 2-manifold solids. No colour is stored; looks come from per-model material names
 //   and the province palette.
+
 import type { SourceMesh } from '@arcward/core';
+import { flyingWires } from './fleet-fittings.ts';
 
 /**
  * Per-model material names indexed by material id (`decision 2026-12-09-per-model-material-names`).
@@ -899,13 +901,7 @@ function addThermalSensorPods(acc: MeshAcc): void {
 
 /** Build the complete Arcward Glider model `{ mesh, materials }` for `tools/models`. */
 export function buildGliderWingModel(): GliderWingModel {
-  const acc: MeshAcc = {
-    positions: [],
-    normals: [],
-    uvs: [],
-    materialIds: [],
-    indices: [],
-  };
+  const acc: MeshAcc = { positions: [], normals: [], uvs: [], materialIds: [], indices: [] };
 
   addMainWing(acc);
   addCanopyRibs(acc);
@@ -913,7 +909,7 @@ export function buildGliderWingModel(): GliderWingModel {
   addHarnessAndSkids(acc);
   addTailBoomsAndVTail(acc);
   addThermalSensorPods(acc);
-
+  flyingWires(acc);
   const mesh: SourceMesh = {
     positions: new Float32Array(acc.positions),
     normals: new Float32Array(acc.normals),

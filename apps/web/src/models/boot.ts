@@ -17,7 +17,6 @@ import type { App } from '../app.ts';
 import { readLatestCraftTelemetry, subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
-import { createAirTerminal } from './air-terminal.ts';
 import { createMountedCraftChaseDriver } from './chase-driver.ts';
 import { harborSites } from './harbor.ts';
 import {
@@ -216,7 +215,6 @@ export function attachModels(
   let stopped = false;
   let activeSpec: RingSpec | undefined = app?.spec;
   let activeRingKey = safeRingKey(activeSpec);
-  let airTerminal = createAirTerminal(activeRingKey, app);
   let manifest: ModelManifest | null = null;
   let lastViewPos: RingPos | null = null;
   let lastYawRad = 0;
@@ -369,7 +367,7 @@ export function attachModels(
   const currentCamera = () => readMountedCamera(app, lastViewPos, lastYawRad, lastPitchRad);
   let chaseDriver: ReturnType<typeof createMountedCraftChaseDriver> | null = null;
 
-  const refresh = (reuseSites?: readonly ModelSite[]): number => {
+  const refresh = (): number => {
     if (stopped || !activeSpec || !manifest || manifest.models.length === 0) {
       lastInstanceCount = 0;
       return 0;
@@ -380,9 +378,7 @@ export function attachModels(
       return 0;
     }
     let sites: readonly ModelSite[];
-    if (reuseSites) {
-      sites = reuseSites;
-    } else if (fallbackReady) {
+    if (fallbackReady) {
       sites = cache.collectNear(activeSpec, cam.pos);
     } else {
       const probe = cache.collectCachedAndMissing(activeSpec, cam.pos);
@@ -403,9 +399,7 @@ export function attachModels(
         maxDistM,
         // Reserve the last slot for the player's hull even in a dense port.
         maxInstances: hull ? maxInstances - 1 : maxInstances,
-        fixtures:
-          airTerminal?.fixtures(activeSpec, cam.pos, () => refresh(sites)) ??
-          harborSites(activeRingKey, safeOpts.renderWater === true),
+        fixtures: harborSites(activeRingKey, safeOpts.renderWater === true),
       },
     );
 
@@ -485,8 +479,6 @@ export function attachModels(
       craftView.reset();
       activeSpec = next.spec;
       activeRingKey = safeRingKey(next.spec);
-      airTerminal?.clear();
-      airTerminal = createAirTerminal(activeRingKey, app);
       if (isFinitePos(next.spawn)) {
         lastViewPos = next.spawn;
       }
@@ -574,11 +566,10 @@ export function attachModels(
         instanceCount: lastInstanceCount,
       };
     },
-    refresh: () => refresh(),
+    refresh,
     stop() {
       if (stopped) return;
       stopped = true;
-      airTerminal?.clear();
       safeCall(offView);
       safeCall(offCraft);
       safeCall(offCraftBridge);

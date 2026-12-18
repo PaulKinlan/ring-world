@@ -354,6 +354,12 @@ export function buildControlGroups(
         devices: ['gamepad'],
       },
       {
+        action: 'Fly speed',
+        keys: `${customGroupDisplay(customBindings, 'speedUp', 'gamepad') ?? 'D-pad ↑'} / ${customGroupDisplay(customBindings, 'speedDown', 'gamepad') ?? 'D-pad ↓'}`,
+        note: 'Faster / slower. Four taps change speed tenfold.',
+        devices: ['gamepad'],
+      },
+      {
         action: 'Craft Tiers',
         keys: 'D-Pad Left / Right',
         note: 'Switch Foot, Suit, Flycycle, and Ship',

@@ -167,7 +167,12 @@ export function keyboardCatalog(state: CommandState = {}): KeyboardCommand[] {
     `Drag Trackpad · ${key('KeyL')} Lock`,
   );
   input('togglePointerLock', 'Release / restore pointer lock');
-  input('holdReleasePointer', 'Temporarily show cursor');
+  input(
+    'holdReleasePointer',
+    'Temporarily show cursor',
+    everywhere,
+    'Hold Alt or Option to show shortcut hints',
+  );
   input('releasePointer', 'Exit pointer lock', play);
   input('run', 'Sprint / Strider', everywhere, '', hold);
   input('jump', 'Jump / Coyote-Jump', ['walk']);
@@ -184,6 +189,25 @@ export function keyboardCatalog(state: CommandState = {}): KeyboardCommand[] {
   input('crouch', 'Crouch / Descend (Altitude)', everywhere, 'Descend while flying');
   input('speedUp', 'Fly Speed — Faster', ['fly'], 'Hold to repeat or scroll up');
   input('speedDown', 'Fly Speed — Slower', ['fly'], 'Hold to repeat or scroll down');
+  add(
+    'flightFaster',
+    'Flight speed ×10',
+    'ui',
+    ['PageUp'],
+    'On Mac use Fn + ↑',
+    ['fly'],
+    ['keyboard'],
+  );
+  add(
+    'flightSlower',
+    'Flight speed ÷10',
+    'ui',
+    ['PageDown'],
+    'On Mac use Fn + ↓',
+    ['fly'],
+    ['keyboard'],
+  );
+  add('flightReset', 'Restore 10 m/s', 'ui', ['Home'], 'On Mac use Fn + ←', ['fly'], ['keyboard']);
   add('cruise', 'Auto-Walk / Cruise', 'interaction-v2', ['KeyV'], 'Press S or ↓ to brake');
   add(
     'autopilot',

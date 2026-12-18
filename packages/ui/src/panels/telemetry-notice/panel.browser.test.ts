@@ -17,6 +17,46 @@ function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> & { map: Map<stri
 }
 
 describe('telemetry-notice', () => {
+  it('keeps the first disclosure compact and both actions reachable', async () => {
+    const { root, panel, ui } = mountFake({
+      telemetry: true,
+      gpc: false,
+      storage: memoryStorage(),
+    });
+    const notice = panel('telemetry-notice');
+    try {
+      for (const [width, height] of [
+        [768, 432],
+        [390, 844],
+      ] as const) {
+        await page.viewport(width, height);
+        root.style.cssText = 'position:fixed;inset:0';
+        ui.flush();
+        const rect = notice.getBoundingClientRect();
+        expect.soft(rect.height).toBeLessThanOrEqual(172);
+        expect(rect.bottom).toBeLessThanOrEqual(height);
+        expect(notice.textContent).toContain('Telemetry: On');
+        for (const action of ['toggle', 'dismiss']) {
+          const b = notice.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
+          if (!b) throw Error(action);
+          const r = b.getBoundingClientRect();
+          expect.soft(r.height).toBeGreaterThanOrEqual(44);
+          expect(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)).toBe(b);
+        }
+      }
+      notice.style.fontSize = '200%';
+      const optOut = notice.querySelector<HTMLButtonElement>('[data-action="toggle"]');
+      if (!optOut) throw Error('missing opt out');
+      optOut.focus();
+      expect(document.activeElement).toBe(optOut);
+      expect(notice.scrollWidth).toBeLessThanOrEqual(notice.clientWidth);
+      const box = optOut.getBoundingClientRect();
+      expect(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)).toBe(optOut);
+    } finally {
+      await page.viewport(1280, 720);
+    }
+  });
+
   it('shows a non-blocking plain-language notice on first run with Got it and Turn off', () => {
     const storage = memoryStorage();
     const consentCalls: boolean[] = [];
@@ -165,6 +205,14 @@ describe('telemetry-notice', () => {
     trigger2.click();
     expect(card2.hidden).toBe(false);
     expect(trigger2.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(el2.querySelector('.aw-privacy-status'));
+    const description = el2
+      .querySelector('[data-action="toggle"]')
+      ?.getAttribute('aria-describedby');
+    expect(description).toBe(`${card2.id}-status ${card2.id}-note`);
+    expect(card2.textContent).toContain('browser crash reporting');
+    expect(card2.textContent).toContain('fast and stable');
+    expect(trigger2.hidden).toBe(false);
     trigger2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(card2.hidden).toBe(true);
     expect(document.activeElement).toBe(trigger2);
