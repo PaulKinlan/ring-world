@@ -10,13 +10,24 @@ it('recovers a killed worker’s bundle without disturbing a concurrent server',
   try {
     const live = createBundleDir(root, 'arcward-bench-test-');
     utimesSync(live, 0, 0);
-    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    const child = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
       import { writeSync } from 'node:fs';
       import { createBundleDir } from './bundle-dir.ts';
       writeSync(1, createBundleDir(process.argv[1], 'arcward-visual-bundle-'));
+      if (process.platform === 'win32') process.exit(1);
       process.kill(process.pid, 'SIGKILL');
-    `, root], { cwd: import.meta.dirname, encoding: 'utf8' });
-    expect(child.signal, child.stderr).toBe('SIGKILL');
+    `,
+        root,
+      ],
+      { cwd: import.meta.dirname, encoding: 'utf8' },
+    );
+    if (process.platform === 'win32') expect(child.status, child.stderr).toBe(1);
+    else expect(child.signal, child.stderr).toBe('SIGKILL');
     expect(existsSync(child.stdout)).toBe(true);
     const next = createBundleDir(root);
     expect(existsSync(child.stdout)).toBe(false);
