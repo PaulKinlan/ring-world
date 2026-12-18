@@ -15,7 +15,7 @@
 //   pnpm check --no-build      skip build tasks during fast local iteration
 //   pnpm check --no-shared-browser  disable shared Chromium server reuse
 //   ARCWARD_TURBO_CACHE_DIR=/abs/dir  opt-in shared cross-worktree Turbo cache
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +37,7 @@ import { stripNonImportCode } from './imports.ts';
 import { runPostBuildBundleBudget } from './ratchets/bundle-budget.ts';
 import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
 import { withRenderSlot } from './render-slot.ts';
+import { runStreaming } from './run-streaming.ts';
 import { type SharedBrowserHandle, startSharedBrowserServer } from './shared-browser.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -347,44 +348,6 @@ export function parseFileTimes(output: string): FileTime[] {
   return times;
 }
 
-function runStreaming(
-  label: string,
-  cmd: string,
-  args: readonly string[],
-  env: NodeJS.ProcessEnv = {},
-): Promise<{ ok: boolean; output: string; seconds: number }> {
-  const start = performance.now();
-  console.log(`\n▶ ${label}`);
-  return new Promise((resolve) => {
-    const chunks: string[] = [];
-    const child = spawn(cmd, args, {
-      cwd: ROOT,
-      env: { ...process.env, ...env },
-      stdio: ['inherit', 'pipe', 'pipe'],
-      shell: process.platform === 'win32',
-    });
-    child.stdout?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
-      chunks.push(text);
-      process.stdout.write(text);
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      process.stderr.write(chunk);
-    });
-    child.on('error', (err) => {
-      const seconds = (performance.now() - start) / 1000;
-      console.error(`  ${label}: FAILED to spawn (${err.message})`);
-      resolve({ ok: false, output: chunks.join(''), seconds });
-    });
-    child.on('close', (code) => {
-      const seconds = (performance.now() - start) / 1000;
-      const ok = code === 0;
-      console.log(`  ${label}: ${ok ? 'passed' : 'FAILED'} in ${seconds.toFixed(1)} s`);
-      resolve({ ok, output: chunks.join(''), seconds });
-    });
-  });
-}
-
 /** Serial browser commands share a launch until admission actually has to wait. */
 export function createBrowserSession(enabled: boolean, start = startSharedBrowserServer) {
   let launch: Promise<SharedBrowserHandle | null> | undefined;
@@ -521,8 +484,10 @@ async function main() {
     checkLease = null;
     lease?.release();
   };
+  const browserAbort = new AbortController();
   const onSignal = () => {
     cancelled = true;
+    browserAbort.abort();
     releaseCheckLease();
     void session.close().finally(() => process.exit(130));
   };
@@ -612,7 +577,13 @@ async function main() {
           for (const cmd of schedule.commands) {
             if (cancelled) break;
             const browserRes = await session.run(cmd.renderOnly, admission, (browserEnv) =>
-              runStreaming(cmd.label, cmd.cmd ?? 'pnpm', cmd.args, { ...phaseEnv, ...browserEnv }),
+              runStreaming(
+                cmd.label,
+                cmd.cmd ?? 'pnpm',
+                cmd.args,
+                { ...phaseEnv, ...browserEnv },
+                browserAbort.signal,
+              ),
             );
             ok = browserRes.ok && ok;
             outputs.push(browserRes.output);
