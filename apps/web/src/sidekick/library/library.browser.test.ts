@@ -7,19 +7,23 @@ const tower = { v: 1, footprintM: [2, 2], parts: [part], tags: ['not mine'] } as
 
 function setup() {
   const host = document.createElement('div');
-  const storage = { getItem: vi.fn((): string | null => null), setItem: vi.fn((_key: string, data: string) => {
-    storage.getItem.mockReturnValue(data);
-  }) };
+  const storage = {
+    getItem: vi.fn((): string | null => null),
+    setItem: vi.fn((_key: string, data: string) => {
+      storage.getItem.mockReturnValue(data);
+    }),
+  };
   const place = vi.fn(() => true);
   const lastJob = vi.fn((): unknown => tower);
   const mount = (ownerId = 'me', flags = ['sidekick', 'sidekick-build']) =>
     mountBlueprintLibrary(host, { flags, ownerId, storage, lastJob, place });
   function input(type: string, value: string) {
-    const field = host.querySelector<HTMLInputElement>(`input[type=${type}]`)!;
+    const field = host.querySelector<HTMLInputElement>(`input[type=${type}]`);
+    if (!field) throw new Error(`Missing ${type} field`);
     field.value = value;
     field.dispatchEvent(new Event('input'));
   }
-  const save = () => host.querySelector('button')!.click();
+  const save = () => host.querySelector('button')?.click();
   return { host, storage, place, lastJob, mount, input, save };
 }
 
@@ -62,8 +66,12 @@ it('reloads only my builds, filters by tags and count, places without tags or a 
   input('search', 'high');
   expect(host.querySelector('li')).toBeNull();
   input('number', '2');
-  host.querySelector<HTMLButtonElement>('li button')!.click();
-  expect(place).toHaveBeenCalledWith({ v: 1, footprintM: [2, 2], parts: [part, { ...part, h: 1 }] });
+  host.querySelector<HTMLButtonElement>('li button')?.click();
+  expect(place).toHaveBeenCalledWith({
+    v: 1,
+    footprintM: [2, 2],
+    parts: [part, { ...part, h: 1 }],
+  });
 });
 
 it('refuses scripts, reports quota errors and preserves damaged data', () => {
@@ -72,7 +80,9 @@ it('refuses scripts, reports quota errors and preserves damaged data', () => {
   lastJob.mockReturnValueOnce({ ...tower, source: 'script' });
   save();
   expect(storage.setItem).not.toHaveBeenCalled();
-  storage.setItem.mockImplementationOnce(() => { throw new Error('quota'); });
+  storage.setItem.mockImplementationOnce(() => {
+    throw new Error('quota');
+  });
   save();
   expect(host.querySelector('li')).toBeNull();
   expect(host.querySelector('[role=status]')?.textContent).toMatch(/could not save/i);
