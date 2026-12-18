@@ -63,6 +63,23 @@ describe('@selected', () => {
     expect(selection.resolve(world, builds, 20)).toBeUndefined();
   });
 
+  it('breaks equal-distance ties by handle and reads live geometry after edits', () => {
+    const world = fixture();
+    const selection = new BuildSelection();
+    const builds = new Map([
+      [8, [wall(1)]],
+      [0, [wall(1)]],
+    ]);
+    expect(selection.resolve(world, builds, 20)?.instanceId).toBe(0);
+    selection.select(world, 0);
+    builds.set(0, [wall(1), wall(3)]);
+    expect(selection.resolve(world, builds, 0)).toMatchObject({
+      instanceId: 0,
+      partCount: 2,
+      bounds: { sizeS: 4 },
+    });
+  });
+
   it('clears selection explicitly and does not carry a selection to another ring', () => {
     const world = fixture();
     const selection = new BuildSelection();
