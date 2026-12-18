@@ -1,8 +1,5 @@
-// Main-thread coordinator for `?flags=models` (task `models-integration`, #1116).
-// Loads `/assets/models/manifest.json`, offloads worldgen `modelSitesFor` tile sweeps to a
-// dedicated Web Worker (`site-worker.ts`, falling back cleanly when `Worker` is unavailable or
-// a custom `queryModelSites` is injected), packs camera-relative instances into a reused
-// `Float32Array`, appends mounted craft instances, and forwards batches to the render worker.
+// `?flags=models` (#1116): offload site sweeps to site-worker.ts when possible,
+// pack nearby sites, surveyed fixtures and mounted craft into one reused buffer.
 import {
   type CraftTier,
   MODEL_INSTANCE_STRIDE,
@@ -20,6 +17,7 @@ import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import { currentPlatform, onPlatformMotion } from '../transit/relay-bridge.ts';
+import { berthSource } from './berth-source.ts';
 import { harborSites } from './harbor.ts';
 import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
 import {
@@ -180,7 +178,8 @@ async function defaultFetchManifest(baseUrl: string): Promise<ModelManifest | nu
  * Attaches the `?flags=models` world-site & craft-model instance feeder to a running `App`.
  */
 export function attachModels(
-  app: Pick<App, 'spec' | 'sim' | 'address' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'sim' | 'address' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> &
+    Partial<Pick<App, 'flags'>>,
   opts: AttachModelsOptions = {},
 ): ModelsController {
   const safeOpts: AttachModelsOptions =
@@ -422,7 +421,8 @@ export function attachModels(
         fixtures: passengerTrain(
           activeSpec,
           cam.pos,
-          harborSites(activeRingKey, safeOpts.renderWater === true),
+          berths?.fixtures(cam.pos, activeCraft) ??
+            harborSites(activeRingKey, safeOpts.renderWater === true),
           currentPlatform(app, activeSpec),
           repack,
         ),
@@ -447,6 +447,8 @@ export function attachModels(
     sender?.sendInstances(activeRingKey, packedScratch, count);
     return count;
   };
+
+  const berths = berthSource(app, refresh);
 
   let manifestRequest: Promise<void> | null = null;
   const updateCraft = (tier: CraftTier, mounted: boolean): void => {
@@ -484,6 +486,7 @@ export function attachModels(
     offRingChange = app?.onRingChange?.((next) => {
       if (stopped || !next?.spec) return;
       const prevRingKey = activeRingKey;
+      berths?.clear();
       activeCraft = null;
       craftView.reset();
       activeSpec = next.spec;

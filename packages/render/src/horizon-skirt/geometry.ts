@@ -84,8 +84,8 @@ export const SKIRT_VERTEX_COUNT = SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6;
 export const SKIRT_INDEX_COUNT = SKIRT_VERTEX_COUNT;
 /** Unique vertices in the shared `(ANGULAR_SEGS + 1) x (RADIAL_RINGS + 1)` polar grid (`5,313`). */
 export const SKIRT_UNIQUE_VERTEX_COUNT = (SKIRT_ANGULAR_SEGS + 1) * (SKIRT_RADIAL_RINGS + 1);
-/** Uniform buffer layout size in float32 lanes (7 × vec4<f32> = 112 bytes). */
-export const SKIRT_UNIFORM_FLOATS = 28;
+/** Uniform buffer layout size in float32 lanes (8 × vec4<f32> = 128 bytes). */
+export const SKIRT_UNIFORM_FLOATS = 32;
 export const SKIRT_UNIFORM_BYTES = SKIRT_UNIFORM_FLOATS * 4;
 
 /** Default inner radius (metres) around the camera where the fallback skirt starts. */
@@ -169,6 +169,7 @@ export function packSkirtUniforms(
     readonly biasSlope?: number;
     readonly terrain?: SkirtTerrainOcclusion | null;
     readonly hasHifiSky?: boolean;
+    readonly hasOceanProbe?: boolean;
   },
 ): void {
   const circ = Math.max(
@@ -275,6 +276,11 @@ export function packSkirtUniforms(
   out[25] = range.outerM;
   out[26] = archStarLum;
   out[27] = hasHifiSky;
+  // ocean: x = hasOceanProbe (0 or 1), yzw = reserved
+  out[28] = options?.hasOceanProbe ? 1 : 0;
+  out[29] = 0;
+  out[30] = 0;
+  out[31] = 0;
 }
 
 const SKIRT_INDEX_TILE_COLS = 16;
