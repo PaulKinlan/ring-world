@@ -15,6 +15,7 @@ import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import { currentPlatform, onPlatformMotion } from '../transit/relay-bridge.ts';
+import { createAirTerminal } from './air-terminal.ts';
 import { berthSource } from './berth-source.ts';
 import {
   defaultFetchManifest,
@@ -125,6 +126,7 @@ export function attachModels(
   let stopped = false;
   let activeSpec: RingSpec | undefined = app?.spec;
   let activeRingKey = safeRingKey(activeSpec);
+  let airTerminal = createAirTerminal(activeRingKey, app);
   const passengerTrain = createPassengerTrain(app);
   let manifest: ModelManifest | null = null;
   let lastViewPos: RingPos | null = null;
@@ -334,7 +336,8 @@ export function attachModels(
         fixtures: passengerTrain(
           activeSpec,
           cam.pos,
-          berths?.fixtures(cam.pos, activeCraft) ??
+          airTerminal?.fixtures(activeSpec, cam.pos, repack) ??
+            berths?.fixtures(cam.pos, activeCraft) ??
             harborSites(activeRingKey, safeOpts.renderWater === true),
           currentPlatform(app, activeSpec),
           repack,
@@ -404,6 +407,8 @@ export function attachModels(
       craftView.reset();
       activeSpec = next.spec;
       activeRingKey = safeRingKey(next.spec);
+      airTerminal?.clear();
+      airTerminal = createAirTerminal(activeRingKey, app);
       if (isFinitePos(next.spawn)) {
         lastViewPos = next.spawn;
       }
@@ -493,6 +498,7 @@ export function attachModels(
     stop() {
       if (stopped) return;
       stopped = true;
+      airTerminal?.clear();
       onPlatformMotion(app);
       safeCall(offView);
       safeCall(offCraft);
