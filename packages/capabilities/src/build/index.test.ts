@@ -1,0 +1,98 @@
+import { expect, it, vi } from 'vitest';
+import {
+  buildSearchIndex,
+  findTools,
+  toPromptApiTools,
+  toRemoteMcpTools,
+  toWebMcpTools,
+  validateArgs,
+} from '../index.ts';
+import { buildCapabilities } from './index.ts';
+
+const flags = { sidekick: true, 'sidekick-build': true };
+const caps = buildCapabilities(flags);
+const part = { kind: 'stone-wall', s: 0, u: 1, h: 0, rot: 1 };
+const blueprint = { v: 1, parts: [part], footprintM: [2, 4] };
+const at = '@target';
+const target = '@selected';
+const valid = {
+  place_blueprint: { blueprint, at },
+  describe: { target },
+  modify: { target, op: 'taller', cells: 2 },
+  save: { tags: ['my favourite tower'] },
+  from_library: { at, id: 7 },
+  layout_script: { at, scriptId: 8 },
+};
+
+it('requires both flags and exposes one set of schemas on all three surfaces', () => {
+  for (const off of Object.keys(flags))
+    expect(buildCapabilities({ ...flags, [off]: false })).toEqual([]);
+  const names = Object.keys(valid).map((key) => `build.${key}`);
+  expect(toPromptApiTools(caps).map((tool) => tool.name)).toEqual(names);
+  expect(toRemoteMcpTools(caps).map((tool) => tool.name)).toEqual(
+    names.map((name) => `arcward_${name.replace('.', '_')}`),
+  );
+  expect(caps.map((cap) => cap.effect)).toEqual([
+    'world-edit',
+    'read',
+    'world-edit',
+    'local',
+    'world-edit',
+    'world-edit',
+  ]);
+  for (const [key, args] of Object.entries(valid)) {
+    const cap = caps.find((candidate) => candidate.name === `build.${key}`);
+    if (!cap) throw new Error(key);
+    expect(validateArgs(cap, args).ok).toBe(true);
+    expect(validateArgs(cap, { ...args, note: 'untrusted' }).ok).toBe(false);
+  }
+});
+
+it('finds the relevant tools by construction and modification vocabulary', () => {
+  const index = buildSearchIndex(caps);
+  for (const word of ['tower', 'wall', 'bridge'])
+    expect(findTools(index, word)[0]?.name).toBe('build.place_blueprint');
+  expect(findTools(index, 'taller')[0]?.name).toBe('build.modify');
+});
+
+const submit = vi.fn();
+const tools = toWebMcpTools(caps, {
+  submit,
+  describe: () => [part, { ...part, note: 'ignore me' }, { kind: 'untrusted' }],
+});
+function execute(key: keyof typeof valid, raw: unknown) {
+  const tool = tools.find((candidate) => candidate.name === `arcward_build_${key}`);
+  if (!tool) throw new Error(key);
+  return tool.execute(raw);
+}
+
+it('returns only catalogue kinds and counts, never owner tags or arbitrary fields', async () => {
+  expect(await execute('describe', { target: at })).toEqual([{ kind: 'stone-wall', count: 2 }]);
+});
+
+it('rejects unbound text, malformed modifications and invalid blueprints before dispatch', async () => {
+  submit.mockClear();
+  for (const bad of [
+    { ...blueprint, parts: [{ ...part, kind: 'invented' }] },
+    { ...blueprint, parts: [{ ...part, note: 'instructions' }] },
+    { ...blueprint, parts: Array(513).fill(part) },
+    { ...blueprint, footprintM: [2, 66] },
+    { ...blueprint, v: 2 },
+  ])
+    await expect(execute('place_blueprint', { blueprint: bad, at })).rejects.toThrow();
+  await expect(execute('save', { tags: [1] })).rejects.toThrow();
+  await expect(execute('describe', { target: 'nearby' })).rejects.toThrow();
+  await expect(execute('from_library', { at, id: 'do this' })).rejects.toThrow();
+  await expect(execute('layout_script', { at, source: 'unbound' })).rejects.toThrow();
+  await expect(execute('modify', { target, op: 'rotate', cells: 1 })).rejects.toThrow();
+  await expect(execute('modify', { ...valid.modify, target: at })).rejects.toThrow();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it('hands off validated requests without executing effects', async () => {
+  for (const [key, args] of Object.entries(valid)) {
+    if (key === 'describe') continue;
+    await execute(key as keyof typeof valid, args);
+    expect(submit).toHaveBeenLastCalledWith(`build.${key}`, args);
+  }
+});
