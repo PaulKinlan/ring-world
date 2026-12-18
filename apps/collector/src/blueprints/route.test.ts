@@ -64,7 +64,7 @@ it('scopes every operation to the verified identity, including identical local i
     blueprints: [{ id: 'home', tags: ['home'], partCount: 1, updatedAt: expect.any(Number) }],
   });
   expect(await (await call(bob, 'GET', '')).json()).toEqual({ blueprints: [] });
-  expect((await call(bob, 'GET', '/home', undefined, flags + '&owner=alice')).status).toBe(404);
+  expect((await call(bob, 'GET', '/home', undefined, `${flags}&owner=alice`)).status).toBe(404);
   expect(bucket.get).not.toHaveBeenCalled();
   expect((await call(bob, 'DELETE')).status).toBe(404);
   expect((await call(bob, 'PUT', '/home', { ...house, tags: [] })).status).toBe(204);
@@ -78,14 +78,14 @@ it('scopes every operation to the verified identity, including identical local i
 it('requires both flags and a signed existing identity, rejects cross-origin writes and bad paths', async () => {
   const { alice, call, d1 } = await setup();
   expect(isBlueprintPath(base)).toBe(true);
-  expect(isBlueprintPath(base + '/home')).toBe(true);
-  expect(isBlueprintPath(base + 's')).toBe(false);
-  for (const query of ['', '?flags=sidekick-build', '?flags=sidekick', flags + ',no-sidekick']) {
+  expect(isBlueprintPath(`${base}/home`)).toBe(true);
+  expect(isBlueprintPath(`${base}s`)).toBe(false);
+  for (const query of ['', '?flags=sidekick-build', '?flags=sidekick', `${flags},no-sidekick`]) {
     expect((await call(alice, 'GET', '', undefined, query)).status).toBe(404);
   }
   for (const method of ['GET', 'PUT', 'DELETE']) {
     expect((await call('', method)).status).toBe(401);
-    expect((await call(alice + '0', method)).status).toBe(401);
+    expect((await call(`${alice}0`, method)).status).toBe(401);
   }
   expect(
     (await call(alice, 'PUT', '/home', house, flags, { Origin: 'https://other.example' })).status,
@@ -127,6 +127,20 @@ it('atomically limits each library to 100 files but allows replacement and clean
   bucket.put.mockRejectedValueOnce(new Error('offline'));
   expect((await call(alice, 'PUT', '/home', house)).status).toBe(503);
   expect(await (await call(alice)).json()).toEqual({ ...house, tags: [] });
+});
+
+it('reclaims unpublished files after D1 rollback without removing a committed file on lost acknowledgement', async () => {
+  const { alice, call, d1, files } = await setup();
+  const batch = d1.db.batch.bind(d1.db);
+  const spy = vi.spyOn(d1.db, 'batch').mockRejectedValueOnce(new Error('rolled back'));
+  expect((await call(alice, 'PUT', '/home', house)).status).toBe(503);
+  expect(files.size).toBe(0);
+  spy.mockImplementationOnce(async (statements) => {
+    await batch(statements);
+    throw new Error('lost response');
+  });
+  expect((await call(alice, 'PUT', '/home', house)).status).toBe(503);
+  expect(await (await call(alice)).json()).toEqual(house);
 });
 
 it('checks both Workers limits before storage', async () => {
