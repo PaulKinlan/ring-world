@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -45,7 +53,13 @@ describe('frond card assets (#7178)', () => {
   });
 
   it('rejects provenance, malformed paths and traversal', () => {
-    for (const path of ['README.md', 'card/prompt.json', 'card/SOURCE.md', '%ZZ', '%2e%2e/a.at.png']) {
+    for (const path of [
+      'README.md',
+      'card/prompt.json',
+      'card/SOURCE.md',
+      '%ZZ',
+      '%2e%2e/a.at.png',
+    ]) {
       expect(resolveFrondAsset(root, prefix + path)).toBeNull();
     }
   });
