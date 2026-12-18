@@ -218,6 +218,7 @@ export function keyboardCatalog(state: CommandState = {}): KeyboardCommand[] {
   );
   add('craft', 'Cycle Craft Tiers', 'craft', ['KeyG'], 'Foot, Suit, Flycycle & Ship');
   add('deck', 'Flight Deck', 'flight-deck', ['Alt+Shift+KeyF']);
+  add('trials', 'Flight Trials', 'flight-trials', ['Alt+Shift+KeyT']);
   add(
     'soaring',
     'Soaring Flight HUD',
@@ -248,6 +249,7 @@ export function keyboardCatalog(state: CommandState = {}): KeyboardCommand[] {
     ['Alt+Shift+Digit3'],
     'Biome, atmosphere, Coriolis & O’Neill g(h) field cards',
   );
+  add('topopolis', 'Topopolis Systems Lab', 'topopolis-sim', ['Alt+Shift+PageUp']);
   add('explore', 'Explore Modes', 'living-explore', ['Alt+Shift+KeyL']);
   add('flags', 'Flag Hub', 'ui', ['Shift+KeyF']);
   add('edits', 'Shared World Edits', 'shared-edits', ['Alt+Shift+KeyX']);

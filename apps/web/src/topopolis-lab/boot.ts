@@ -1,6 +1,6 @@
 // Runtime boot bridge for `?flags=topopolis-sim`: mounts Clean-View-aware Topopolis Systems Lab,
 // synchronizes a coupled multi-segment TopopolisBiosphereState with app ring state, and handles
-// `Alt+Shift+T`, live fault/policy controls, time jumps, and 1-click "Switch to Topopolis".
+// `Alt+Shift+PgUp`, live fault/policy controls, time jumps, and 1-click "Switch to Topopolis".
 import { PROTOCOL_VERSION } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import {
@@ -145,7 +145,7 @@ export function attachTopopolisLab(
     const ke = ev as KeyboardEvent;
     if (ke.defaultPrevented || ke.repeat || ke.isComposing || ke.keyCode === 229) return;
     if (!ke.altKey || !ke.shiftKey || ke.ctrlKey || ke.metaKey) return;
-    if (ke.code !== 'KeyT' && ke.key !== 'T' && ke.key !== 't') return;
+    if (ke.code !== 'PageUp') return;
     if (isEditableKeyTarget(ke, doc) || hasOpenModalDialog(doc) || isCleanViewActive(doc)) return;
     ke.preventDefault();
     view.setOpen(!view.isOpen());
