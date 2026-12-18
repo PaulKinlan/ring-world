@@ -111,6 +111,9 @@ export interface InputHandle {
    * the value changes. No-op when stopped or not finite.
    */
   setExternalMove(x: number, y: number, timeMs?: number): void;
+  /** Hold forward until moveBack or releaseAll calls onCancel. Pass null to release manually.
+   * Returns false if stopped or if starting while already braking. */
+  setCruise(onCancel: (() => void) | null): boolean;
   /** Request pointer lock on the target element (no-op when stopped or unsupported). */
   requestPointerLock(): void;
   /**
@@ -287,6 +290,7 @@ export function startInput(
   /** Left stick after shaping, added to the keyboard axes. */
   let extMoveX = 0;
   let extMoveY = 0;
+  let cruise: (() => void) | null = null;
   let padMoveX = 0;
   let padMoveY = 0;
   /** Pad buttons down at the last poll, one bit per standard index. */
@@ -341,6 +345,12 @@ export function startInput(
   let keyLookLastMs = -1;
 
   const down = (i: number): boolean => (counts[i] ?? 0) > 0;
+
+  function cancelCruise(): void {
+    const notify = cruise;
+    cruise = null;
+    if (notify) safeCall(notify);
+  }
   const hasOpenDialog = (): boolean => {
     if (typeof doc?.querySelector !== 'function') return false;
     try {
@@ -425,12 +435,10 @@ export function startInput(
     for (let i = 0; i < BITS.length; i++) if (down(i)) buttons |= BITS[i] ?? 0;
     if (touchAutoSprinting || padSprintLatched) buttons |= INPUT_BUTTONS.run;
     state.buttons = buttons;
-    state.moveX = clamp1(
-      (down(IDX.right) ? 1 : 0) - (down(IDX.left) ? 1 : 0) + padMoveX + touchMoveX + extMoveX,
-    );
-    state.moveY = clamp1(
-      (down(IDX.fwd) ? 1 : 0) - (down(IDX.back) ? 1 : 0) + padMoveY + touchMoveY + extMoveY,
-    );
+    const digitalX = Number(down(IDX.right)) - Number(down(IDX.left));
+    const digitalY = Number(cruise !== null || down(IDX.fwd)) - Number(down(IDX.back));
+    state.moveX = clamp1(digitalX + padMoveX + touchMoveX + extMoveX);
+    state.moveY = clamp1(digitalY + padMoveY + touchMoveY + extMoveY);
     state.timeMs = Number.isFinite(timeMs) ? timeMs : performance.now();
     writeInput(views, state);
     if (onPublish) safeCall(onPublish);
@@ -566,6 +574,7 @@ export function startInput(
       if ((a === IDX.flyToggle || a === IDX.survey) && suppressToggle) continue;
       const prev = counts[a] ?? 0;
       counts[a] = prev + 1;
+      if (a === IDX.back) cancelCruise();
       if (prev === 0) {
         const bit = BITS[a] ?? 0;
         if (bit === INPUT_BUTTONS.jump) state.jumpPresses = (state.jumpPresses + 1) >>> 0;
@@ -665,6 +674,7 @@ export function startInput(
     // The outside source sets its move again on its next reading.
     extMoveX = 0;
     extMoveY = 0;
+    cancelCruise();
     padSprintLatched = false;
     padNeutralSinceMs = -1;
     lastPollMs = -1;
@@ -1197,6 +1207,13 @@ export function startInput(
       state.lookAccumX = addFinite(state.lookAccumX, dx);
       state.lookAccumY = addFinite(state.lookAccumY, dy);
       publish(timeMs !== undefined && Number.isFinite(timeMs) ? timeMs : performance.now());
+    },
+    setCruise(onCancel) {
+      if (stopped || (onCancel !== null && (typeof onCancel !== 'function' || down(IDX.back))))
+        return false;
+      cruise = onCancel;
+      publish(performance.now());
+      return true;
     },
     setExternalMove(x: number, y: number, timeMs?: number): void {
       if (stopped || !Number.isFinite(x) || !Number.isFinite(y)) return;

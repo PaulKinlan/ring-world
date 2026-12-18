@@ -3,7 +3,7 @@
 //    to toggle FPS Pointer Lock).
 // 2. Subtle persistent center aim dot while unlocked (hidden in pointer lock, Clean View, modals).
 // 3. Double-tap Space (<= 280 ms) to toggle Walk <-> Fly cleanly.
-// 4. Auto-Walk / Cruise toggle via `V` (or pill button), releasing cleanly on `S`, `V`, blur,
+// 4. Auto-Walk / Cruise toggle via `V` (or pill button), releasing cleanly on moveBack, `V`, blur,
 //    modal open, Clean View, or teardown.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
@@ -133,12 +133,7 @@ export function isCleanView(doc?: DocGuardSnapshot): boolean {
   return false;
 }
 
-export type InteractionV2KeyAction =
-  | 'ignore'
-  | 'toggle-cruise'
-  | 'cancel-cruise'
-  | 'toggle-lock'
-  | 'space-tap';
+export type InteractionV2KeyAction = 'ignore' | 'toggle-cruise' | 'toggle-lock' | 'space-tap';
 
 /**
  * Classifies a `keydown` event for `?flags=interaction-v2`, enforcing IME composition,
@@ -161,7 +156,6 @@ export function resolveInteractionV2Key(
     readonly keyCode?: number;
     readonly composedPath?: () => EventTarget[];
   },
-  cruising: boolean,
   doc?: DocGuardSnapshot,
 ): InteractionV2KeyAction {
   if (!ev || typeof ev !== 'object') return 'ignore';
@@ -190,14 +184,7 @@ export function resolveInteractionV2Key(
   }
   if (ev.shiftKey) return 'ignore';
 
-  // Brake-cruise (`S`/`ArrowDown`) and double-tap `Space` observe movement keys that `@arcward/input`
-  // itself marks `defaultPrevented = true` on `window`, so they intentionally run after `startInput`.
-  if (
-    cruising &&
-    (ev.code === 'KeyS' || ev.code === 'ArrowDown' || ev.key === 's' || ev.key === 'S')
-  ) {
-    return 'cancel-cruise';
-  }
+  // Observe Space even when input capture has consumed the jump action.
   if (ev.code === 'Space' || ev.key === ' ') {
     if (
       isInteractiveButtonTarget(ev.target) ||
@@ -360,22 +347,9 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
   let lockBtn: HTMLButtonElement | null = null;
   let shellObserver: MutationObserver | null = null;
   let offRing: (() => void) | undefined;
-  const syntheticEvents = new WeakSet<Event>();
 
   const isLocked = (): boolean =>
     typeof document !== 'undefined' && document.pointerLockElement != null;
-
-  const dispatchSyntheticW = (type: 'keydown' | 'keyup') => {
-    if (typeof window === 'undefined' || typeof KeyboardEvent === 'undefined') return;
-    const ev = new KeyboardEvent(type, {
-      code: 'KeyW',
-      key: 'w',
-      bubbles: false,
-      cancelable: true,
-    });
-    syntheticEvents.add(ev);
-    window.dispatchEvent(ev);
-  };
 
   const syncUi = () => {
     const locked = isLocked();
@@ -402,21 +376,21 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
     }
   };
 
-  const setCruise = (next: boolean) => {
-    if (disposed && next) return;
-    if (cruising === next) return;
+  const syncCruise = (next: boolean) => {
     cruising = next;
-    try {
-      dispatchSyntheticW(cruising ? 'keydown' : 'keyup');
-    } catch {
-      // Isolate synthetic dispatch failures.
-    }
     try {
       obs.event('interaction_v2.cruise', { active: cruising });
     } catch {
       // Isolate telemetry failures.
     }
     syncUi();
+  };
+
+  const setCruise = (next: boolean) => {
+    if ((disposed && next) || cruising === next) return;
+    // Capture sees the effective moveBack action even for priority preset keys.
+    const accepted = app.input?.setCruise(next ? () => syncCruise(false) : null);
+    if (accepted || !next) syncCruise(next);
   };
 
   const toggleMode = () => {
@@ -457,8 +431,8 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
   };
 
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (disposed || syntheticEvents.has(ev)) return;
-    const action = resolveInteractionV2Key(ev, cruising);
+    if (disposed) return;
+    const action = resolveInteractionV2Key(ev);
     if (action === 'ignore') {
       if (ev.code !== 'Space' && !ev.repeat) lastSpaceTapMs = -1;
       return;
@@ -467,11 +441,6 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
       lastSpaceTapMs = -1;
       ev.preventDefault();
       setCruise(!cruising);
-      return;
-    }
-    if (action === 'cancel-cruise') {
-      lastSpaceTapMs = -1;
-      setCruise(false);
       return;
     }
     if (action === 'toggle-lock') {
@@ -486,15 +455,6 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
       if (step.toggled) {
         toggleMode();
       }
-    }
-  };
-
-  const onKeyUp = (ev: KeyboardEvent) => {
-    if (disposed || syntheticEvents.has(ev)) return;
-    // If the player started cruising while physically holding W and now lifts their finger,
-    // keep the synthetic forward hold active instead of halting auto-walk.
-    if (cruising && ev.code === 'KeyW') {
-      ev.stopImmediatePropagation();
     }
   };
 
@@ -648,7 +608,6 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
       });
 
       window.addEventListener('keydown', onKeyDown, true);
-      window.addEventListener('keyup', onKeyUp, true);
       window.addEventListener('blur', onBlur);
       document.addEventListener('dblclick', onCanvasDblClick);
       document.addEventListener('visibilitychange', onVisibility);
@@ -685,7 +644,6 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
       () => {
         if (typeof window !== 'undefined') {
           window.removeEventListener('keydown', onKeyDown, true);
-          window.removeEventListener('keyup', onKeyUp, true);
           window.removeEventListener('blur', onBlur);
         }
       },
