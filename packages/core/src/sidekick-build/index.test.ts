@@ -6,7 +6,9 @@ import {
   BLUEPRINT_MAX_PARTS,
   BLUEPRINT_STEP_H_M,
   type Blueprint,
+  type BlueprintPart,
   type BuildJob,
+  type BuildJobPhase,
   type BuildStep,
   isBlueprint,
   isBuildJob,
@@ -17,7 +19,7 @@ import {
   type SidekickJobStopMessage,
 } from './index.ts';
 
-const part = { kind: 'stone-wall', s: -1, u: 0, h: 0, rot: 3, mat: 0 } as const;
+const part: BlueprintPart = { kind: 'stone-wall', s: -1, u: 0, h: 0, rot: 3, mat: 0 };
 const blueprint: Blueprint = { v: 1, parts: [part], footprintM: [2, 2], tags: ['mine'] };
 const job: BuildJob = {
   ownerId: 'owner',
@@ -62,7 +64,7 @@ describe('sidekick build contracts', () => {
   });
 
   it('narrows all phases and checks identity and progress', () => {
-    for (const phase of [
+    const phases = [
       'waiting',
       'thinking',
       'building',
@@ -71,7 +73,9 @@ describe('sidekick build contracts', () => {
       'partial',
       'failed',
       'stopped',
-    ]) {
+    ] as const;
+    expectTypeOf<(typeof phases)[number]>().toEqualTypeOf<BuildJobPhase>();
+    for (const phase of phases) {
       expect(isBuildJobPhase(phase)).toBe(true);
       expect(isBuildJob({ ...job, phase })).toBe(true);
     }
