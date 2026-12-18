@@ -11,6 +11,7 @@ describe('newPackage', () => {
     const dir = newPackage({ root, name: 'weather', layer: 4 });
     const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
     expect(pkg.name).toBe('@arcward/weather');
+    expect(pkg.scripts.test).toBe('node ../../tools/check/src/run-vitest.ts run --passWithNoTests');
     expect(pkg.exports).toEqual({ '.': './src/index.ts' });
     expect(pkg.arcward).toEqual({ layer: 4 });
     expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toContain('Layer:** 4');
