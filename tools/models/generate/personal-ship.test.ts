@@ -247,3 +247,17 @@ describe('buildPersonalShip (assets-model-personal-ship)', () => {
     expect(bytesEqual(a.indices, b.indices)).toBe(true);
   });
 });
+
+it('steps three wing fences down towards each tip, clear of the shoulder intakes', () => {
+  const { positions } = buildPersonalShip();
+  for (const side of [-1, 1]) {
+    const peaks = [0, 0, 0];
+    for (let i = 0; i < positions.length; i += 3) {
+      const span = side * num(positions, i + 2);
+      if (span < 1.55 || span > 2.35) continue;
+      const fence = Math.round((span - 1.63) / 0.3);
+      peaks[fence] = Math.max(peaks[fence] ?? 0, num(positions, i + 1));
+    }
+    expect(peaks.map((y) => Math.round(y * 1000))).toEqual([1360, 1325, 1290]);
+  }
+});

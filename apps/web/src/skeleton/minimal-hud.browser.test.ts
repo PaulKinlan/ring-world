@@ -436,6 +436,13 @@ describe('minimal default HUD on bare / (#5224)', () => {
         expect(visibleRect(back)).not.toBeNull();
         expect(visibleRect(report.trigger)).not.toBeNull();
         checkHud(`shared ${w}x${h}`);
+        if (w === 390) {
+          // Exercise a wrapped mode panel, independent of font metrics and lazy tools.
+          const mode = document.querySelector<HTMLElement>('.aw-top-right > .aw-p-mode');
+          assert(mode);
+          mode.style.minHeight = '160px';
+          checkHud('shared with expanded mode controls');
+        }
       }
       report.trigger.focus();
       report.trigger.click();

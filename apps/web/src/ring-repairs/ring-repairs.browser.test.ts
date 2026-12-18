@@ -164,9 +164,7 @@ describe('solo water-house producer (#6583)', () => {
     expect(updates()).toHaveLength(1);
     for (let step = 1; step <= 120 && updates().length === 1; step++) {
       document
-        .querySelector<HTMLButtonElement>(
-          '.aw-ring-repairs [data-role="site-prompt"] button[data-action="work"]',
-        )
+        .querySelector<HTMLButtonElement>('.aw-water-house button[data-action="wh-work"]')
         ?.click();
       h.emitView(doorPos, step * 20);
     }
