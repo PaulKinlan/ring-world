@@ -40,6 +40,9 @@ function setup() {
     quality: 'high' as const,
     preset: 'medium' as const,
     scene: () => ({
+      get buildEnabled() {
+        return flags.has('sidekick-build');
+      },
       solo: true,
       pathname: '/',
       aspect: 0.5,

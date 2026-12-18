@@ -24,6 +24,8 @@ interface Job {
 /** Bounding spheres in ring metres for this job's committed placements only. */
 type Part = Pick<ViewState, 'ts0' | 's' | 'u' | 'h'> & { radius: number };
 interface Scene {
+  /** Resolved ?flags=sidekick-build from the page's flag registry (#7205). */
+  buildEnabled: boolean;
   solo: boolean;
   pathname: string;
   aspect: number;
@@ -134,7 +136,7 @@ export function createBuildCapture(host: Host) {
     const scene = host.scene();
     if (
       !host.flags.has('sidekick') ||
-      !host.flags.has('sidekick-build') ||
+      scene.buildEnabled !== true ||
       scene.solo !== true ||
       !scene.pathname.startsWith('/') ||
       /^\/w(?:\/|$)/.test(scene.pathname) ||

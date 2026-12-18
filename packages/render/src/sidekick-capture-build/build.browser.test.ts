@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { expect, it } from 'vitest';
 import { buildBuildingBatchFromItems } from '../building/batch.ts';
 import { createBuildingPass, flag } from '../building/pass.ts';
@@ -34,12 +35,23 @@ it('renders the build off camera in both WebPs without moving the player', async
     const player = { ...renderer.view };
     for (const quality of ['low', 'high'] as const) {
       const samples: number[] = [];
-      let start = 0;
-      let drawMs = 0;
+      // Time dispatch only: do not charge GPU queue or async codec waits to the worker.
+      async function dispatch<T>(fn: () => Promise<T>, encode: boolean) {
+        let pending!: Promise<T>;
+        const budget = await measureBudget(
+          () => {
+            pending = fn();
+          },
+          { warmups: 0, rounds: 1 },
+        );
+        samples.push(budget.ms + (encode ? (samples.pop() ?? 0) : 0));
+        return pending;
+      }
       const capture = createBuildCapture({
         flags,
         quality,
         scene: () => ({
+          buildEnabled: flags.has('sidekick-build'),
           solo: true,
           pathname: '/',
           aspect: 640 / 360,
@@ -51,24 +63,12 @@ it('renders the build off camera in both WebPs without moving the player', async
           view: renderer.view,
           setSnapshots: renderer.setSnapshots.bind(renderer),
           captureOneShot(opts, guard) {
-            const pending = renderer.captureOneShot(opts, guard);
-            drawMs = performance.now() - start;
-            return pending;
+            return dispatch(() => renderer.captureOneShot(opts, guard), false);
           },
         },
-        async encodeWebp(...args) {
-          const encodeStart = performance.now();
-          const pending = encodeRgbaToWebp(...args);
-          samples.push(drawMs + (performance.now() - encodeStart));
-          const bytes = await pending;
-          start = performance.now();
-          return bytes;
-        },
+        encodeWebp: (...args) => dispatch(() => encodeRgbaToWebp(...args), true),
       });
-      const take = () => {
-        start = performance.now();
-        return capture({ phase: 'checking', partsPlaced: 2 }, parts);
-      };
+      const take = () => capture({ phase: 'checking', partsPlaced: 2 }, parts);
       await take(); // warm the capture targets and pipelines
       samples.length = 0;
       const pair = await take();
