@@ -33,6 +33,7 @@ import {
 import {
   applyRelaySpeedToRideS,
   defaultRelayStageForSpec,
+  publishPlatform,
   resolveStationLineClass,
   sampleWebTransitCorridorContextInto,
   sampleWebTransitTimetableInto,
@@ -122,6 +123,7 @@ export function createTransitDiscoveryHelpers(
 
   const dispatchPanel = (detail: TransitRidePanelDetail): void => {
     state.lastSnapshot = detail;
+    if (!detail.active) publishPlatform(app);
     if (typeof CustomEvent === 'function') {
       try {
         doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_EVENT, { detail }));
@@ -228,7 +230,13 @@ export function createTransitDiscoveryHelpers(
           }
         }
       }
-    } else if (nearestStation && state.discoveredIds.has(nearestStation.id)) {
+    }
+    // A starter trunk must not keep the old origin after walking to a new platform.
+    if (
+      nearestStation &&
+      state.discoveredIds.has(nearestStation.id) &&
+      (safeOpts.strictProximityOnly || nearestDistM <= SURFACE_DISCOVER_RADIUS_M)
+    ) {
       state.currentStationId = nearestStation.id;
     }
 
@@ -381,6 +389,21 @@ export function createTransitDiscoveryHelpers(
       };
     }
 
+    publishPlatform(
+      app,
+      originStation &&
+        originStation.kind !== 'buried-undercroft' &&
+        originStation.lineIds.length &&
+        state.discoveredIds.has(originStation.id)
+        ? {
+            spec,
+            station: originStation,
+            timetable: state.timetableScratch,
+            reducedMotion,
+            ride: rideHud,
+          }
+        : undefined,
+    );
     return {
       active: true,
       openDialog: state.openDialog,

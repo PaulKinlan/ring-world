@@ -1,9 +1,16 @@
 // GPU device initialization, buffer/layout/pipeline-module setup, bind groups, clipmap, and teardown.
-import { type Quality, type RingSpec, TILE_QUADS } from '@arcward/core';
+import { type FrameContext, type Quality, type RingSpec, TILE_QUADS } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { AmbientResources } from '../ambient/resources.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { TerrainClipmapAdapter } from '../terrain-clipmap/index.ts';
+import {
+  createFallbackOceanProbe,
+  findLiveOceanProbe,
+  terrainOceanAltFloorLift,
+  terrainOceanAltUnifiedWeight,
+} from '../water/ocean-surface.ts';
 import { GpuTileCache } from './cache.ts';
 import { createSurfaceLibrary, type SurfaceLibraryOptions } from './materials/index.ts';
 import { DEFAULT_TERRAIN_MATERIALS } from './materials.ts';
@@ -71,6 +78,10 @@ export async function initTerrainGpuResources(
     magFilter: 'linear',
     minFilter: 'linear',
   });
+  const fallbackProbe = createFallbackOceanProbe(device);
+  gpu.fallbackOceanProbeTex = fallbackProbe.texture;
+  gpu.fallbackOceanProbeView = fallbackProbe.view;
+  gpu.fallbackOceanProbeSampler = fallbackProbe.sampler;
 
   const bufVertexCopyDst =
     typeof GPUBufferUsage !== 'undefined'
@@ -165,6 +176,8 @@ export async function initTerrainGpuResources(
       },
       { binding: 6, visibility: stageFragment, sampler: { type: 'filtering' } },
       { binding: 7, visibility: stageFragment, buffer: { type: 'uniform' } },
+      { binding: 8, visibility: stageFragment, texture: { sampleType: 'float' } },
+      { binding: 9, visibility: stageFragment, sampler: { type: 'filtering' } },
     ],
   });
 
@@ -302,34 +315,46 @@ export function uploadTerrainParams(
   params.paramsData[3] = WATER_LEVEL_M;
   params.paramsData[10] = bandPairs;
   params.paramsData[11] = bandPairs > 0 && Number.isFinite(circ) && circ > 0 ? bandPairs / circ : 0;
+  params.paramsData[16] = 0;
+  params.paramsData[17] = 0;
+  params.paramsData[18] = 0;
+  params.paramsData[19] = ring.atmosphere.density > 0 ? 1 : 0;
   if (gpu.device) {
     flushTerrainParams(params, gpu.device, gpu.paramsBuffer);
   }
 }
 
-/** Ensures the group-0 bind group matches current frameUniforms and GpuTileCache views. */
+/** Ensures the group-0 bind group matches current frameUniforms, GpuTileCache, and ocean reflection probe. */
 export function ensureTerrainBindGroup(
   gpu: TerrainGpuState,
   digCutouts: TerrainDigCutoutState,
   device: GPUDevice,
   frameUniforms: GPUBuffer,
   cache: GpuTileCache,
-): void {
+  ctx?: FrameContext,
+): boolean {
+  const liveProbe = findLiveOceanProbe((ctx as HifiFrameContext | undefined)?.passes);
+  const probeView = liveProbe?.view ?? gpu.fallbackOceanProbeView;
+  const probeSampler = liveProbe?.sampler ?? gpu.fallbackOceanProbeSampler;
   if (
     gpu.bindGroup &&
     gpu.boundUniforms === frameUniforms &&
-    gpu.boundCacheGen === cache.generation
+    gpu.boundCacheGen === cache.generation &&
+    gpu.boundOceanProbeView === probeView &&
+    gpu.boundOceanProbeSampler === probeSampler
   ) {
-    return;
+    return liveProbe !== null;
   }
   if (
     !gpu.bindGroupLayout ||
     !gpu.paramsBuffer ||
     !digCutouts.buffer ||
     !gpu.instanceBuffer ||
-    !gpu.sampler
+    !gpu.sampler ||
+    !probeView ||
+    !probeSampler
   ) {
-    return;
+    return false;
   }
   gpu.bindGroup = device.createBindGroup({
     label: 'terrain',
@@ -343,10 +368,28 @@ export function ensureTerrainBindGroup(
       { binding: 5, resource: cache.materialView },
       { binding: 6, resource: gpu.sampler },
       { binding: 7, resource: { buffer: digCutouts.buffer } },
+      { binding: 8, resource: probeView },
+      { binding: 9, resource: probeSampler },
     ],
   });
   gpu.boundUniforms = frameUniforms;
   gpu.boundCacheGen = cache.generation;
+  gpu.boundOceanProbeView = probeView;
+  gpu.boundOceanProbeSampler = probeSampler;
+  return liveProbe !== null;
+}
+
+/** Packs unified ocean shading & altitude handoff words (`paramsData[16..19]`). */
+export function packTerrainOceanParams(
+  paramsData: Float32Array,
+  camAboveWaterM: number,
+  hasLiveProbe: boolean,
+  ring: RingSpec,
+): void {
+  paramsData[16] = hasLiveProbe ? 1 : 0;
+  paramsData[17] = terrainOceanAltUnifiedWeight(camAboveWaterM);
+  paramsData[18] = terrainOceanAltFloorLift(camAboveWaterM);
+  paramsData[19] = ring.atmosphere.density > 0 ? 1 : 0;
 }
 
 /** Starts RimEdgeRenderer GPU initialization lazily once visible near a cylinder rim edge. */
@@ -484,6 +527,12 @@ export function releaseTerrainGpuResources(
   gpu.surfaceStreamTier = null;
   gpu.boundUniforms = null;
   gpu.boundCacheGen = -1;
+  gpu.boundOceanProbeView = null;
+  gpu.boundOceanProbeSampler = null;
+  gpu.fallbackOceanProbeTex?.destroy();
+  gpu.fallbackOceanProbeTex = null;
+  gpu.fallbackOceanProbeView = null;
+  gpu.fallbackOceanProbeSampler = null;
   gpu.device = null;
 }
 

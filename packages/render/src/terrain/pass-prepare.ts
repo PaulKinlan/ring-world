@@ -20,7 +20,11 @@ import {
 } from './cache.ts';
 import { computeTerrainSnowAltitudeThresholdM, hasSeasonLyingSnow } from './materials/index.ts';
 import { type TerrainDigCutoutState, uploadTerrainDigCutouts } from './pass-cutouts.ts';
-import { ensureTerrainBindGroup, ensureTerrainRimEdge } from './pass-init.ts';
+import {
+  ensureTerrainBindGroup,
+  ensureTerrainRimEdge,
+  packTerrainOceanParams,
+} from './pass-init.ts';
 import { type TerrainLookaheadState, updateTerrainLookAhead } from './pass-lookahead.ts';
 import {
   resolveTerrainCacheConfig,
@@ -295,7 +299,14 @@ export function prepareTerrainDraws(
     onSetRing(ctx.ring);
   }
 
-  ensureTerrainBindGroup(gpu, digCutouts, device, ctx.frameUniforms, cache);
+  const hasLiveOceanProbe = ensureTerrainBindGroup(
+    gpu,
+    digCutouts,
+    device,
+    ctx.frameUniforms,
+    cache,
+    ctx,
+  );
 
   const C = ctx.ring.circumferenceM;
   const v = ctx.view;
@@ -387,6 +398,7 @@ export function prepareTerrainDraws(
     params.paramsData[3] = WATER_LEVEL_M;
     params.paramsData[10] = bandPairs;
     params.paramsData[11] = bandPerM;
+    packTerrainOceanParams(params.paramsData, cam.h - WATER_LEVEL_M, hasLiveOceanProbe, ctx.ring);
     flushTerrainParams(params, device, gpu.paramsBuffer);
   }
 

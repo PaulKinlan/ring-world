@@ -84,3 +84,18 @@ it('distinguishes disabled features, mode and building overrides, not display le
   expect(find('jump')?.available).toBe(false);
   expect(conflicts(commands)).toEqual([]);
 });
+
+it('offers rapid travel only in flight and detects a conflicting remap', () => {
+  const speeds = (mode: 'fly' | 'walk') =>
+    keyboardCatalog({ mode })
+      .filter((c) => c.available && ['flightFaster', 'flightSlower', 'flightReset'].includes(c.id))
+      .flatMap((c) => c.resolved);
+  expect(speeds('walk')).toEqual([]);
+  expect(speeds('fly')).toEqual(['PageUp', 'PageDown', 'Home']);
+  const bindings = { ...defaultBindings, speedUp: ['PageUp'] };
+  expect(conflicts(keyboardCatalog({ mode: 'fly', bindings }))).toContainEqual([
+    'PageUp',
+    'speedUp',
+    'flightFaster',
+  ]);
+});

@@ -27,7 +27,7 @@ const CSS = `
   overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
   color:#e4f1ff;background:rgb(255 255 255 / .06);border:1px solid rgb(156 202 255 / .24);overflow-wrap:anywhere}
 .aw-water-house [role="status"]{margin:0;min-height:1.3em;font-size:12px;color:#bfecc8;overflow-wrap:anywhere}
-.aw-water-house[hidden],.aw-water-house [hidden],
+.aw-water-house[hidden],.aw-water-house [hidden],.aw-ui .aw-water-house [hidden],
 html.aw-clean .aw-water-house,body.aw-clean .aw-water-house,
 body:has(.aw-ui.aw-clean) .aw-water-house,.aw-ui.aw-clean .aw-water-house,.aw-clean .aw-water-house{
   display:none}
@@ -184,6 +184,11 @@ export function mountWaterHouseUi(doc: Document, handlers: WaterHouseUiHandlers)
     root,
     update(snapshot) {
       if (destroyed) return;
+      if (!snapshot) {
+        scanExpanded = false;
+        lastStatus = '';
+        statusEl.textContent = '';
+      }
       if (!snapshot?.visible) {
         visible = false;
         root.hidden = true;
@@ -193,6 +198,10 @@ export function mountWaterHouseUi(doc: Document, handlers: WaterHouseUiHandlers)
       visible = true;
       root.hidden = false;
       root.dataset.phase = snapshot.phase;
+      if (snapshot.sharedMode) root.dataset.shared = 'true';
+      else delete root.dataset.shared;
+      if (snapshot.readOnly) root.dataset.readOnly = 'true';
+      else delete root.dataset.readOnly;
       if (titleEl.textContent !== snapshot.heading) titleEl.textContent = snapshot.heading;
       if (subEl.textContent !== snapshot.subtitle) subEl.textContent = snapshot.subtitle;
       if (scanReadoutEl.textContent !== snapshot.scanSummary) {

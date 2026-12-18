@@ -2,6 +2,7 @@
 export {
   type ActiveCockpitPanel,
   type CockpitScreenDesc,
+  type CockpitViewMode,
   type CockpitViewState,
   createWorldScreenCockpitController,
   type WorldScreenCockpitController,
@@ -29,6 +30,7 @@ export {
   COCKPIT_HEIGHT_PX,
   COCKPIT_STYLE_ID,
   COCKPIT_WIDTH_PX,
+  type CockpitPresentation,
   type CockpitView,
   createCockpitView,
 } from './view.ts';

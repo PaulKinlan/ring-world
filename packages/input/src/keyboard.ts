@@ -1,3 +1,34 @@
+interface EditableTargetLike {
+  isContentEditable?: unknown;
+  tagName?: unknown;
+  getAttribute?(name: string): unknown;
+}
+
+const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
+const EDITABLE_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+
+export function isEditable(t: EventTarget | null | undefined): boolean {
+  if (!t || typeof t !== 'object') return false;
+  const el = t as EditableTargetLike;
+  if (el.isContentEditable === true) return true;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (EDITABLE_TAGS.has(tag)) return true;
+  if (typeof el.getAttribute === 'function') {
+    try {
+      const ce = el.getAttribute('contenteditable');
+      if (typeof ce === 'string') {
+        const norm = ce.trim().toLowerCase();
+        if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
+      }
+      const role = el.getAttribute('role');
+      if (typeof role === 'string' && EDITABLE_ROLES.has(role.trim().toLowerCase())) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export const isMetaEvent = (e: KeyboardEvent): boolean =>
   e.key === 'Meta' || e.code === 'MetaLeft' || e.code === 'MetaRight';
 

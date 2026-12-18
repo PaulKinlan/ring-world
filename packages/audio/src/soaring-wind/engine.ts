@@ -202,6 +202,9 @@ export class SoaringWindEngine {
       this.#cloudEnv += (tgt.cloudFlutter - this.#cloudEnv) * blockAlpha;
 
       const bankAngle = (this.#bankPan + 1) * (Math.PI * 0.25);
+      // Keep the continuous air broad and low in the mix. Thermal and cloud cues
+      // use separate bands so crossing them still stands out.
+      const wingWeight = 0.42;
       const wPanL = Math.cos(bankAngle) * Math.SQRT2;
       const wPanR = Math.sin(bankAngle) * Math.SQRT2;
       const lfoHz = tgt.reducedMotion ? 0 : 0.16;
@@ -209,8 +212,8 @@ export class SoaringWindEngine {
 
       k.configureBand1(0, this.#sampleRate, {
         cutoffHz: this.#whistleHz,
-        q: 3.8,
-        bpW: 1,
+        q: 1.15,
+        bpW: wingWeight,
         targetEnv: tgt.wingWhistle,
         alpha,
         panL: wPanL,
@@ -218,8 +221,8 @@ export class SoaringWindEngine {
       });
       k.configureBand1(1, this.#sampleRate, {
         cutoffHz: this.#whistleHz,
-        q: 3.8,
-        bpW: 1,
+        q: 1.15,
+        bpW: wingWeight,
         targetEnv: tgt.wingWhistle,
         alpha,
         panL: 0,

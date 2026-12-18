@@ -115,6 +115,13 @@ export function createTransitRideActions(actx: TransitActionsContext): TransitRi
       return;
     }
 
+    // Keep the accessible boarding announcement, but skip the entire camera
+    // sweep on the following tick, including when the preference changes mid-ride.
+    const reducedMotion = isReducedMotionPreferred(win);
+    if (reducedMotion && state.ride.elapsedS > 0) {
+      completeRide(state.activeSpec, state.ride);
+      return;
+    }
     state.ride.elapsedS += safeDt;
     const progress = Math.min(1, Math.max(0, state.ride.elapsedS / state.ride.totalDurationS));
     if (progress >= 1) {
@@ -136,15 +143,15 @@ export function createTransitRideActions(actx: TransitActionsContext): TransitRi
       state.rideLookScratch,
       TRANSIT_DEFAULT_EYE_HEIGHT_M,
     );
-    app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
-    app.sim?.send({
-      v: PROTOCOL_VERSION,
-      type: 'teleport',
-      pos: state.ridePosScratch,
-      look: [state.rideLookScratch.yaw, state.rideLookScratch.pitch],
-    });
-
-    const reducedMotion = isReducedMotionPreferred(win);
+    if (!reducedMotion) {
+      app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
+      app.sim?.send({
+        v: PROTOCOL_VERSION,
+        type: 'teleport',
+        pos: state.ridePosScratch,
+        look: [state.rideLookScratch.yaw, state.rideLookScratch.pitch],
+      });
+    }
     const simDir = toSimDirection(state.ride.direction);
     const physicalSpeedMps = computePhysicalCarriageSpeedMps(
       state.activeSpec,

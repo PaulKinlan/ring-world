@@ -4,22 +4,22 @@
     {
       "id": "craft/catamaran-sailer",
       "kind": "craft",
-      "file": "craft/catamaran-sailer/catamaran-sailer.05a29466.glb",
-      "bytes": 67296,
-      "vertexCount": 3692,
+      "file": "craft/catamaran-sailer/catamaran-sailer.c12eab3f.glb",
+      "bytes": 73960,
+      "vertexCount": 4244,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 14874,
+          "indexCount": 16218,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 14874,
+          "firstIndex": 16218,
           "indexCount": 12000,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 26874,
+          "firstIndex": 28218,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
@@ -48,24 +48,69 @@
       ]
     },
     {
-      "id": "craft/flycycle",
+      "id": "craft/flight-rig",
       "kind": "craft",
-      "file": "craft/flycycle/flycycle.9092709c.glb",
-      "bytes": 130760,
-      "vertexCount": 8483,
+      "file": "craft/flight-rig/flight-rig.0d3bebef.glb",
+      "bytes": 58980,
+      "vertexCount": 3562,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 41676,
+          "indexCount": 9360,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 41676,
+          "firstIndex": 9360,
+          "indexCount": 9360,
+          "maxDistanceM": 220
+        },
+        {
+          "firstIndex": 18720,
+          "indexCount": 2400,
+          "maxDistanceM": 700
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -0.31200000643730164,
+          1.0190000534057617,
+          -0.3490000069141388
+        ],
+        "max": [
+          0.31200000643730164,
+          1.5740000009536743,
+          0.18299999833106995
+        ],
+        "radius": 1.622881293296814
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "glass"
+      ]
+    },
+    {
+      "id": "craft/flycycle",
+      "kind": "craft",
+      "file": "craft/flycycle/flycycle.f8081e4c.glb",
+      "bytes": 132696,
+      "vertexCount": 8683,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 42252,
+          "maxDistanceM": 60
+        },
+        {
+          "firstIndex": 42252,
           "indexCount": 12000,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 53676,
+          "firstIndex": 54252,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
@@ -95,22 +140,22 @@
     {
       "id": "craft/glider-wing",
       "kind": "craft",
-      "file": "craft/glider-wing/glider-wing.ed828daf.glb",
-      "bytes": 93924,
-      "vertexCount": 5631,
+      "file": "craft/glider-wing/glider-wing.c5e3854d.glb",
+      "bytes": 98624,
+      "vertexCount": 6111,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 19062,
+          "indexCount": 20214,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 19062,
+          "firstIndex": 20214,
           "indexCount": 12000,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 31062,
+          "firstIndex": 32214,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
@@ -140,22 +185,22 @@
     {
       "id": "craft/hydro-skiff",
       "kind": "craft",
-      "file": "craft/hydro-skiff/hydro-skiff.5f79c7d9.glb",
-      "bytes": 65524,
-      "vertexCount": 3277,
+      "file": "craft/hydro-skiff/hydro-skiff.5c6c6bf7.glb",
+      "bytes": 79720,
+      "vertexCount": 4252,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 12696,
+          "indexCount": 14568,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 12696,
+          "firstIndex": 14568,
           "indexCount": 12000,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 24696,
+          "firstIndex": 26568,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
@@ -185,22 +230,22 @@
     {
       "id": "craft/maglev-transit-car",
       "kind": "craft",
-      "file": "craft/maglev-transit-car/maglev-transit-car.291354bb.glb",
-      "bytes": 66636,
-      "vertexCount": 6422,
+      "file": "craft/maglev-transit-car/maglev-transit-car.335125f6.glb",
+      "bytes": 74480,
+      "vertexCount": 8286,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 15876,
+          "indexCount": 19092,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 15876,
+          "firstIndex": 19092,
           "indexCount": 12000,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 27876,
+          "firstIndex": 31092,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
@@ -231,22 +276,22 @@
     {
       "id": "craft/orbital-jump-ship",
       "kind": "craft",
-      "file": "craft/orbital-jump-ship/orbital-jump-ship.bd812d27.glb",
-      "bytes": 65400,
-      "vertexCount": 5753,
+      "file": "craft/orbital-jump-ship/orbital-jump-ship.24080700.glb",
+      "bytes": 77836,
+      "vertexCount": 6841,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 16680,
+          "indexCount": 19176,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 16680,
+          "firstIndex": 19176,
           "indexCount": 12000,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 28680,
+          "firstIndex": 31176,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
@@ -277,22 +322,22 @@
     {
       "id": "craft/orbital-shuttle",
       "kind": "craft",
-      "file": "craft/orbital-shuttle/orbital-shuttle.8e256d25.glb",
-      "bytes": 65560,
-      "vertexCount": 3666,
+      "file": "craft/orbital-shuttle/orbital-shuttle.d5bcfe0e.glb",
+      "bytes": 79236,
+      "vertexCount": 4866,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 13704,
+          "indexCount": 16008,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 13704,
+          "firstIndex": 16008,
           "indexCount": 12000,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 25704,
+          "firstIndex": 28008,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
@@ -323,22 +368,22 @@
     {
       "id": "craft/personal-ship",
       "kind": "craft",
-      "file": "craft/personal-ship/personal-ship.2116322a.glb",
-      "bytes": 65072,
-      "vertexCount": 3184,
+      "file": "craft/personal-ship/personal-ship.b0b87e41.glb",
+      "bytes": 70452,
+      "vertexCount": 3486,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 8556,
+          "indexCount": 9132,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 8556,
-          "indexCount": 8556,
+          "firstIndex": 9132,
+          "indexCount": 9132,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 17112,
+          "firstIndex": 18264,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
@@ -367,22 +412,22 @@
     {
       "id": "craft/sky-gondola",
       "kind": "craft",
-      "file": "craft/sky-gondola/sky-gondola.cd8f25cd.glb",
-      "bytes": 63480,
-      "vertexCount": 4323,
+      "file": "craft/sky-gondola/sky-gondola.26c76ee5.glb",
+      "bytes": 81716,
+      "vertexCount": 5463,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 14160,
+          "indexCount": 16944,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 14160,
+          "firstIndex": 16944,
           "indexCount": 12000,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 26160,
+          "firstIndex": 28944,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
@@ -413,22 +458,22 @@
     {
       "id": "craft/solar-dirigible",
       "kind": "craft",
-      "file": "craft/solar-dirigible/solar-dirigible.8b4b95e5.glb",
-      "bytes": 91552,
-      "vertexCount": 4983,
+      "file": "craft/solar-dirigible/solar-dirigible.f23d779a.glb",
+      "bytes": 104620,
+      "vertexCount": 6049,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 16440,
+          "indexCount": 19224,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 16440,
+          "firstIndex": 19224,
           "indexCount": 12000,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 28440,
+          "firstIndex": 31224,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
@@ -3364,22 +3409,22 @@
     {
       "id": "station/alpine-fjord-cable-terminal",
       "kind": "station",
-      "file": "station/alpine-fjord-cable-terminal/alpine-fjord-cable-terminal.2bc8ca13.glb",
-      "bytes": 59480,
-      "vertexCount": 4054,
+      "file": "station/alpine-fjord-cable-terminal/alpine-fjord-cable-terminal.c3a7bc2d.glb",
+      "bytes": 65604,
+      "vertexCount": 4698,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 16548,
+          "indexCount": 17688,
           "maxDistanceM": 150
         },
         {
-          "firstIndex": 16548,
+          "firstIndex": 17688,
           "indexCount": 15000,
           "maxDistanceM": 500
         },
         {
-          "firstIndex": 31548,
+          "firstIndex": 32688,
           "indexCount": 3000,
           "maxDistanceM": 1600
         }
@@ -3393,9 +3438,9 @@
         "max": [
           7.739999771118164,
           14.800000190734863,
-          9.550000190734863
+          50.739105224609375
         ],
-        "radius": 14.827354431152344
+        "radius": 51.394752502441406
       },
       "materials": [
         "primary",

@@ -8,10 +8,12 @@ import {
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
+import { attachModels } from '../models/boot.ts';
 import {
   attachModelsRenderBridge,
   type CraftExternalModelPassTaker,
   type ModelsPassTaker,
+  type ModelsPortPayload,
 } from '../models/render-bridge.ts';
 import { publishCraftTelemetry } from './bridge.ts';
 import { attachCraftModels, filterCraftManifest } from './craft-models.ts';
@@ -37,6 +39,86 @@ describe('craft/craft-models lazy craft GLB loader (#4854)', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['craft-only', 'full'])(
+    '%s retries on a new mount, not every tick, and clears on ring change',
+    async (path) => {
+      const spec = ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec;
+      const handlers = new Map<string, (m: unknown) => void>();
+      const app = {
+        spec,
+        readLiveView: () => ({ pos: { ts0: 0, s: 0, u: 0, h: 4 }, look: [1, 0] }),
+        sim: {
+          on: (type: string, cb: (m: unknown) => void) => {
+            handlers.set(type, cb);
+          },
+        },
+        onRingChange: (cb: (m: unknown) => void) => {
+          handlers.set('ring', cb);
+        },
+      } as unknown as App;
+      let ids: string[] = [];
+      let instance: string | undefined;
+      const renderPort = {
+        postMessage(payload: ModelsPortPayload) {
+          if (payload.type === 'setManifest') ids = payload.manifest.models.map((m) => m.id);
+          if (payload.type === 'setInstances') {
+            instance = ids[payload.packed[MODEL_INSTANCE_FIELD.modelIndex] ?? -1];
+          }
+        },
+        close() {},
+      } as unknown as MessagePort;
+      const fetchManifest = vi
+        .fn(async (): Promise<ModelManifest | null> => parseRepoManifest())
+        .mockResolvedValueOnce(null);
+      const opts = { renderPort, fetchManifest };
+      const ctrl =
+        path === 'full'
+          ? attachModels(app, {
+              ...opts,
+              maxInstances: 1,
+              radiusM: 256,
+              queryModelSites: (_ctx, key) => ({
+                key,
+                sites: [
+                  {
+                    modelKind: 'ruin',
+                    pos: { ts0: 0, s: 25, u: 0, h: 4 },
+                    yawRad: 0,
+                    scale: 1,
+                    seed: 5,
+                  },
+                ],
+              }),
+            })
+          : attachCraftModels(app, opts);
+      stops.push(() => ctrl.stop());
+      const mount = () => handlers.get('craft')?.({ tier: 'ship', mounted: true });
+      if (path === 'craft-only') mount();
+      await ctrl.ready;
+      if (path === 'craft-only') {
+        mount();
+        await Promise.resolve();
+        expect(fetchManifest).toHaveBeenCalledTimes(1);
+        handlers.get('craft')?.({ tier: 'none', mounted: false });
+      }
+      mount();
+      await vi.waitFor(() => expect(ctrl.refresh()).toBe(1));
+      expect(fetchManifest).toHaveBeenCalledTimes(2);
+      expect(instance).toBe('craft/personal-ship'); // Hull wins even at full capacity.
+      const pos = { ts0: 0, s: 0, u: 0, h: 4 };
+      handlers.get('view')?.({ mode: 'fly', pos });
+      mount(); // Paused sim telemetry still reports the equipped tier.
+      expect(ctrl.refresh()).toBe(path === 'full' ? 1 : 0);
+      expect(instance).not.toBe('craft/personal-ship');
+      handlers.get('view')?.({ mode: 'walk', pos });
+      expect(instance).toBe('craft/personal-ship');
+      handlers.get('ring')?.({ spec: ringSpecFromName('blue-moon').spec });
+      expect(instance).not.toBe('craft/personal-ship');
+      mount();
+      expect(instance).toBe('craft/personal-ship');
+    },
+  );
+
   it('ships valid Lancer (flycycle) & Swept Delta Cruiser (personal-ship) entries in manifest.json and strips ruins/stations in filterCraftManifest', () => {
     expect(RAW_MANIFEST.length).toBeGreaterThan(100);
     const manifestJson = parseRepoManifest();
@@ -50,9 +132,9 @@ describe('craft/craft-models lazy craft GLB loader (#4854)', () => {
     const flycycle = craftOnly.models.find((m) => m.id === 'craft/flycycle');
     const ship = craftOnly.models.find((m) => m.id === 'craft/personal-ship');
     expect(flycycle?.file).toMatch(/^craft\/flycycle\/flycycle\.[0-9a-f]+\.glb$/);
-    expect(flycycle?.vertexCount).toBe(8483);
+    expect(flycycle?.vertexCount).toBe(8683);
     expect(ship?.file).toMatch(/^craft\/personal-ship\/personal-ship\.[0-9a-f]+\.glb$/);
-    expect(ship?.vertexCount).toBe(3184);
+    expect(ship?.vertexCount).toBe(3486);
     expect(craftOnly.models.some((m) => m.kind === 'ruin' || m.kind === 'station')).toBe(false);
     expect(filterCraftManifest(null)).toBeNull();
   });

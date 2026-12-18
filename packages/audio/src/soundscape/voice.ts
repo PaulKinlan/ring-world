@@ -395,8 +395,8 @@ export class SoundscapeVoice {
       this.#nextChorusSamples = -1;
       return;
     }
-    const minS = 0.09 + 0.45 * (1 - rate);
-    const maxS = 0.38 + 1.65 * (1 - rate);
+    const minS = 1.1 + 2.8 * (1 - rate);
+    const maxS = 2.15 + 7 * (1 - rate);
     const intervalS = minS + (maxS - minS) * this.#chorusRng.nextUnit();
     this.#nextChorusSamples = Math.max(128, Math.round(intervalS * this.sampleRate));
   }
@@ -421,16 +421,16 @@ export class SoundscapeVoice {
     }
     if (slot < 0) slot = quietest;
 
-    const baseHz = 2150 + 2450 * this.#chorusRng.nextUnit();
-    const sweepRatio = 0.86 + 0.32 * this.#chorusRng.nextUnit();
-    const durS = 0.042 + 0.055 * this.#chorusRng.nextUnit();
+    const baseHz = 1450 + 1150 * this.#chorusRng.nextUnit();
+    const sweepRatio = 0.91 + 0.16 * this.#chorusRng.nextUnit();
+    const durS = 0.075 + 0.065 * this.#chorusRng.nextUnit();
     const attackS = 0.008 + 0.008 * this.#chorusRng.nextUnit();
-    const pan = (this.#chorusRng.nextUnit() * 2 - 1) * 0.88;
+    const pan = (this.#chorusRng.nextUnit() * 2 - 1) * 0.48;
     writeConstantPowerPan(pan, mono, this.#chPanScratch, 0);
     const endHz = Math.min(this.sampleRate * 0.4, Math.max(1200, baseHz * sweepRatio));
     const modRatio = this.#chorusRng.nextUnit() < 0.5 ? 1.5 : 2.0;
     const atkLen = Math.max(16, Math.round(attackS * this.sampleRate));
-    const env = 0.16 + 0.16 * this.#chorusRng.nextUnit();
+    const env = 0.08 + 0.08 * this.#chorusRng.nextUnit();
     const decay = Math.exp(-4.2 / (durS * this.sampleRate));
     const gL = this.#chPanScratch[0] ?? Math.SQRT1_2;
     const gR = this.#chPanScratch[1] ?? Math.SQRT1_2;

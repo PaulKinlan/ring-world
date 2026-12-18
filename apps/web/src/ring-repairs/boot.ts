@@ -16,14 +16,21 @@ import {
   repairReasonText,
   repairSegmentIndices,
 } from './model.ts';
+import {
+  createSharedRepairBridge,
+  type SharedRepairBridge,
+  type SharedRepairBridgeOptions,
+} from './shared-bridge.ts';
 import { mountRingRepairsUi, RING_REPAIRS_STYLE_ID } from './ui.ts';
 import {
   computeWaterHouseProximity,
   createWaterHouseEncounter,
+  isSharedWorldPathname,
   isWaterHousePreviewClock,
   matchWaterHouseSite,
   WATER_HOUSE_SITE_TITLE,
   type WaterHouseEncounter,
+  type WaterHouseSharedViewState,
 } from './water-house.ts';
 import { createWaterHouseAudioBridge, type WaterHouseAudioBridge } from './water-house-audio.ts';
 import { mountWaterHouseUi, WATER_HOUSE_STYLE_ID, type WaterHouseUi } from './water-house-ui.ts';
@@ -37,6 +44,7 @@ export interface AttachRingRepairsOptions {
   readonly storage?: RingRepairStorage | null;
   readonly contextFor?: (spec: RingSpec) => RingContext;
   readonly doc?: Document;
+  readonly sharedBridgeOptions?: Omit<SharedRepairBridgeOptions, 'contextFor' | 'onStateChange'>;
 }
 
 export interface RingRepairsHandle {
@@ -68,10 +76,12 @@ export function attachRingRepairs(
   const storage = options.storage === undefined ? defaultStorageOrNull() : options.storage;
   let stopped = false;
   let controller: RingRepairsController | null = null;
+  let sharedBridge: SharedRepairBridge | null = null;
   let waterHouse: WaterHouseEncounter | null = null;
   let whUi: WaterHouseUi | null = null;
   let whAudio: WaterHouseAudioBridge | null = null;
   let clearSite: (() => void) | undefined;
+  let ringEpoch = 0;
 
   const currentPathname = (): string | null => {
     try {
@@ -82,11 +92,12 @@ export function attachRingRepairs(
   };
 
   // #6497 primary solo fixture only. Never infer a repair from the combined sky mask.
-  const bindSite = (ctrl: RingRepairsController) => {
+  const bindSite = (ctrl: RingRepairsController, authoritativeShared = false) => {
     const matched = matchWaterHouseSite(ctrl, {
       flags: app.flags,
       shared: app.address.shared,
       pathname: currentPathname(),
+      authoritativeShared,
     });
     if (!matched) return;
     const { faultId, sitePos: pos } = matched;
@@ -162,9 +173,10 @@ export function attachRingRepairs(
   const handleWorkStep = (faultId: RingFaultId): void => {
     if (stopped || !controller) return;
     syncCurrentView();
+    const encounter = waterHouse?.site.faultId === faultId ? waterHouse : null;
     const previewBlocked = isPreviewBlocked();
-    if (waterHouse && faultId === waterHouse.site.faultId && previewBlocked) {
-      const msg = waterHouse.noteWorkOutcome(
+    if (encounter && previewBlocked) {
+      encounter.noteWorkOutcome(
         {
           faultId,
           ok: false,
@@ -176,8 +188,6 @@ export function attachRingRepairs(
         },
         true,
       );
-      ui.say(msg);
-      whUi?.say(msg);
       obs.event('ring-repairs.step', {
         faultId,
         ok: false,
@@ -186,14 +196,8 @@ export function attachRingRepairs(
       refresh();
       return;
     }
-    if (
-      waterHouse &&
-      faultId === waterHouse.site.faultId &&
-      computeWaterHouseProximity(curPos, curLook[0], waterHouse.site).insideWalls
-    ) {
-      const msg = waterHouse.noteInsideWallsBlocked();
-      ui.say(msg);
-      whUi?.say(msg);
+    if (encounter && computeWaterHouseProximity(curPos, curLook[0], encounter.site).insideWalls) {
+      encounter.noteInsideWallsBlocked();
       obs.event('ring-repairs.step', {
         faultId,
         ok: false,
@@ -202,23 +206,66 @@ export function attachRingRepairs(
       refresh();
       return;
     }
-    const outcome = controller.performWorkStep(faultId, curPos, curTimeS);
-    if (waterHouse && faultId === waterHouse.site.faultId) {
-      const whMsg = waterHouse.noteWorkOutcome(outcome, false);
-      whUi?.say(whMsg);
+    if (sharedBridge) {
+      const activeBridge = sharedBridge;
+      const myEpoch = ringEpoch;
+      if (!activeBridge.isConnected()) {
+        const msg =
+          activeBridge.statusMessage() ??
+          'Shared ring repairs unavailable — local edits disabled on /w/.';
+        if (encounter) whUi?.say(msg);
+        else ui.say(msg);
+        obs.event('ring-repairs.step', { faultId, ok: false, shared: true, reason: 'offline' });
+        refresh();
+        return;
+      }
+      if (activeBridge.isReadOnly()) {
+        const msg =
+          waterHouse && faultId === waterHouse.site.faultId
+            ? waterHouse.noteReadOnlyBlocked()
+            : 'Read-only shared visit — repair membership required to submit steps.';
+        if (!encounter) ui.say(msg);
+        obs.event('ring-repairs.step', { faultId, ok: false, shared: true, reason: 'read_only' });
+        refresh();
+        return;
+      }
+      if (activeBridge.isWorkInFlight(faultId)) {
+        return;
+      }
+      void activeBridge.submitWorkStep(faultId, curPos).then((outcome) => {
+        if (stopped || myEpoch !== ringEpoch || sharedBridge !== activeBridge) return;
+        if (waterHouse && faultId === waterHouse.site.faultId) {
+          if (!outcome.completed) waterHouse.noteSharedSyncOutcome(outcome, false);
+        } else {
+          ui.say(outcome.message);
+        }
+        obs.event('ring-repairs.step', {
+          faultId,
+          ok: outcome.ok,
+          shared: true,
+          code: outcome.code,
+          completed: outcome.completed,
+        });
+        refresh();
+      });
+      refresh();
+      return;
     }
+    const outcome = controller.performWorkStep(faultId, curPos, curTimeS);
+    // Refresh announces completion after the controller callback. Only one live region owns each step.
+    if (encounter && !outcome.completed) encounter.noteWorkOutcome(outcome, false);
     if (outcome.ok) {
       const label = outcome.completed
         ? 'Fault repair complete!'
         : `${Math.round(outcome.workDone)}/${Math.round(outcome.workNeeded)} work completed.`;
-      ui.say(label);
+      if (!encounter) ui.say(label);
       obs.event('ring-repairs.step', {
         faultId,
         ok: true,
         completed: outcome.completed,
       });
     } else {
-      ui.say(repairReasonText(outcome.reason, outcome.cooldownLeftS));
+      if (!encounter) ui.say(repairReasonText(outcome.reason, outcome.cooldownLeftS));
       obs.event('ring-repairs.step', {
         faultId,
         ok: false,
@@ -228,6 +275,15 @@ export function attachRingRepairs(
     refresh();
   };
 
+  const currentSharedView = (faultId: RingFaultId): WaterHouseSharedViewState | undefined =>
+    sharedBridge
+      ? {
+          sharedMode: true,
+          readOnly: sharedBridge.isReadOnly(),
+          workInFlight: sharedBridge.isWorkInFlight(faultId),
+        }
+      : undefined;
+
   const ensureWaterHouseUi = (): WaterHouseUi => {
     if (whUi) return whUi;
     whUi = mountWaterHouseUi(doc, {
@@ -235,7 +291,13 @@ export function attachRingRepairs(
         if (stopped || !controller || !waterHouse) return;
         syncCurrentView();
         const ctrlSnap = controller.snapshot(curPos, curTimeS);
-        const snap = waterHouse.scan(ctrlSnap, curPos, curLook[0], isPreviewBlocked());
+        const snap = waterHouse.scan(
+          ctrlSnap,
+          curPos,
+          curLook[0],
+          isPreviewBlocked(),
+          currentSharedView(waterHouse.site.faultId),
+        );
         whUi?.update(snap);
         const msg = waterHouse.consumePendingStatus();
         if (msg) whUi?.say(msg);
@@ -288,10 +350,23 @@ export function attachRingRepairs(
     if (stopped || !controller) return;
     syncCurrentView();
     const ctrlSnap = controller.snapshot(curPos, curTimeS);
-    ui.update(ctrlSnap);
+    // Keep all Atlas rows, but let the encounter own the nearby work prompt.
+    ui.update(
+      waterHouse && ctrlSnap.sitePrompt?.faultId === waterHouse.site.faultId
+        ? { ...ctrlSnap, sitePrompt: null }
+        : ctrlSnap,
+    );
     if (waterHouse) {
       const mountedWhUi = ensureWaterHouseUi();
-      mountedWhUi.update(waterHouse.snapshot(ctrlSnap, curPos, curLook[0], isPreviewBlocked()));
+      mountedWhUi.update(
+        waterHouse.snapshot(
+          ctrlSnap,
+          curPos,
+          curLook[0],
+          isPreviewBlocked(),
+          currentSharedView(waterHouse.site.faultId),
+        ),
+      );
       const pending = waterHouse.consumePendingStatus();
       if (pending) mountedWhUi.say(pending);
     } else {
@@ -300,6 +375,8 @@ export function attachRingRepairs(
   };
 
   const useRing = (nextSpec: RingSpec | undefined): void => {
+    ringEpoch += 1;
+    const myEpoch = ringEpoch;
     clearSite?.();
     clearSite = undefined;
     waterHouse = null;
@@ -308,49 +385,49 @@ export function attachRingRepairs(
     whAudio = null;
     offComplete?.();
     offComplete = undefined;
+    sharedBridge?.destroy();
+    sharedBridge = null;
     controller?.destroy();
     controller = null;
     simArtificialMask = 0;
 
     if (!nextSpec) return;
-    const nextCtrl = createRingRepairsController(nextSpec, {
-      storage,
-      ...(options.contextFor ? { contextFor: options.contextFor } : {}),
-    });
-    controller = nextCtrl;
-    const bound = bindSite(nextCtrl);
-    if (bound) {
-      const initRow = nextCtrl.snapshot().rows.find((r) => r.fault.id === bound.matched.faultId);
-      waterHouse = createWaterHouseEncounter(bound.matched, initRow?.completed === true, storage);
-      whAudio = createWaterHouseAudioBridge(doc);
-      ensureWaterHouseUi();
-    }
 
-    offComplete = nextCtrl.onComplete((notice) => {
-      if (stopped) return;
-      for (const segmentIndex of notice.segmentIndices) {
-        app.sim?.send({
-          v: PROTOCOL_VERSION,
-          type: 'repairArtificialSegment',
-          segmentIndex,
-        });
-      }
-      if (bound && notice.fault.id === bound.matched.faultId) bound.sync();
-      emitArtificialMask(notice.artificialMask);
-      const title = formatFaultTitle(notice.fault);
-      ui.showCompletion(notice.fault.id, title);
-      ui.say(`Repaired ${title} — overhead sky segment lit.`);
-      if (waterHouse && notice.fault.id === waterHouse.site.faultId) {
-        const { fireAudioCue, announcement } = waterHouse.handleCompletion();
-        whUi?.say(announcement);
-        if (fireAudioCue) whAudio?.playCompletionCue();
-      } else {
-        nudgeCameraToArch(notice.fault.id);
-      }
-    });
+    const sharedMode = app.address.shared === true || isSharedWorldPathname(currentPathname());
 
-    const restoredMask = nextCtrl.artificialMask();
-    if (restoredMask !== 0) {
+    const wireControllerEvents = (
+      nextCtrl: RingRepairsController,
+      getBound: () => ReturnType<typeof bindSite> | undefined,
+    ) => {
+      offComplete = nextCtrl.onComplete((notice) => {
+        if (stopped || myEpoch !== ringEpoch) return;
+        for (const segmentIndex of notice.segmentIndices) {
+          app.sim?.send({
+            v: PROTOCOL_VERSION,
+            type: 'repairArtificialSegment',
+            segmentIndex,
+          });
+        }
+        const activeBound = getBound();
+        if (activeBound && notice.fault.id === activeBound.matched.faultId) {
+          activeBound.sync();
+        }
+        emitArtificialMask(notice.artificialMask);
+        if (waterHouse && notice.fault.id === waterHouse.site.faultId) {
+          const { fireAudioCue } = waterHouse.handleCompletion();
+          if (fireAudioCue) whAudio?.playCompletionCue();
+        } else {
+          const title = formatFaultTitle(notice.fault);
+          ui.showCompletion(notice.fault.id, title);
+          ui.say(`Repaired ${title} — overhead sky segment lit.`);
+          nudgeCameraToArch(notice.fault.id);
+        }
+      });
+    };
+
+    const restoreCompletedState = (nextCtrl: RingRepairsController) => {
+      const restoredMask = nextCtrl.artificialMask();
+      if (restoredMask === 0) return;
       emitArtificialMask(restoredMask);
       for (const detail of nextCtrl.details) {
         const st = nextCtrl.snapshot().rows.find((r) => r.fault.id === detail.fault.id);
@@ -364,7 +441,62 @@ export function attachRingRepairs(
           }
         }
       }
+    };
+
+    if (sharedMode) {
+      const bridge = createSharedRepairBridge(nextSpec, {
+        ...(options.contextFor ? { contextFor: options.contextFor } : {}),
+        ...options.sharedBridgeOptions,
+        onStateChange: () => {
+          if (!stopped && myEpoch === ringEpoch) refresh();
+        },
+      });
+      sharedBridge = bridge;
+      const nextCtrl = bridge.controller;
+      controller = nextCtrl;
+      let bound: ReturnType<typeof bindSite> | undefined;
+      wireControllerEvents(nextCtrl, () => bound);
+      refresh();
+
+      void bridge.connect().then((ok) => {
+        if (stopped || myEpoch !== ringEpoch || sharedBridge !== bridge) return;
+        if (!ok) {
+          const msg =
+            bridge.statusMessage() ??
+            'Shared ring repairs unavailable — local writes disabled on /w/.';
+          ui.say(msg);
+          refresh();
+          return;
+        }
+        bound = bindSite(nextCtrl, true);
+        if (bound) {
+          const initRow = nextCtrl
+            .snapshot()
+            .rows.find((r) => r.fault.id === bound?.matched.faultId);
+          waterHouse = createWaterHouseEncounter(bound.matched, initRow?.completed === true, null);
+          whAudio = createWaterHouseAudioBridge(doc);
+          ensureWaterHouseUi();
+        }
+        restoreCompletedState(nextCtrl);
+        refresh();
+      });
+      return;
     }
+
+    const nextCtrl = createRingRepairsController(nextSpec, {
+      storage,
+      ...(options.contextFor ? { contextFor: options.contextFor } : {}),
+    });
+    controller = nextCtrl;
+    const bound = bindSite(nextCtrl, false);
+    if (bound) {
+      const initRow = nextCtrl.snapshot().rows.find((r) => r.fault.id === bound.matched.faultId);
+      waterHouse = createWaterHouseEncounter(bound.matched, initRow?.completed === true, storage);
+      whAudio = createWaterHouseAudioBridge(doc);
+      ensureWaterHouseUi();
+    }
+    wireControllerEvents(nextCtrl, () => bound);
+    restoreCompletedState(nextCtrl);
     refresh();
   };
 
@@ -427,6 +559,8 @@ export function attachRingRepairs(
       offSimArtificial?.();
       offRing?.();
       offComplete?.();
+      sharedBridge?.destroy();
+      sharedBridge = null;
       controller?.destroy();
       controller = null;
       waterHouse = null;
