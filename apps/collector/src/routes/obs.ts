@@ -1,6 +1,7 @@
 import { OBS_MAX_BATCH_BYTES, type ObsBatch } from '@arcward/core';
 import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
+import { hasAnalyticsEngineConfig } from '../lib/analytics-sql.ts';
 import {
   json,
   methodNotAllowed,
@@ -155,6 +156,8 @@ export interface BatchPlan {
 
 export interface PlanBatchOptions {
   readonly automated?: boolean;
+  /** Index of the histogram to retain for tokenless production reads (#7119). */
+  readonly d1HistIndex?: number;
 }
 
 type SpanRecord = Extract<ObsBatch['records'][number], { k: 'span' }>;
@@ -266,27 +269,27 @@ export async function planBatch(
             doubles: [r.p50, r.p95, r.p99, r.max, r.count],
             indexes: [isShortAsciiIndex(r.n) ? r.n : await analyticsIndex(r.n)],
           });
-        } else {
-          rows.push({
-            table: 'hists',
-            values: {
-              id: crypto.randomUUID(),
-              received_at: now,
-              session,
-              build,
-              address,
-              gpu: ctx.gpu,
-              thread: r.th,
-              name: r.n,
-              t: r.t,
-              count: r.count,
-              p50: r.p50,
-              p95: r.p95,
-              p99: r.p99,
-              max: r.max,
-            },
-          });
+          if (i !== opts.d1HistIndex) break;
         }
+        rows.push({
+          table: 'hists',
+          values: {
+            id: crypto.randomUUID(),
+            received_at: now,
+            session,
+            build,
+            address,
+            gpu: ctx.gpu,
+            thread: r.th,
+            name: r.n,
+            t: r.t,
+            count: r.count,
+            p50: r.p50,
+            p95: r.p95,
+            p99: r.p99,
+            max: r.max,
+          },
+        });
         break;
       case 'count':
         if (isProd && analytics.length < MAX_ANALYTICS_RECORDS) {
@@ -540,6 +543,12 @@ export async function handleObs(
   });
   if (!rl.allowed) return json({ error: 'rate limited' }, 429);
 
+  // Without AE read credentials, overflow alone can leave /frames empty for days.
+  // Reservoir-sample one histogram in the existing scan, so stable record order
+  // doesn't starve later GPU passes. Overflow rows are still inserted only once.
+  const sampleHist = env.ENV === 'prod' && !hasAnalyticsEngineConfig(env);
+  let histCount = 0;
+  let d1HistIndex = -1;
   let hasStackError = false;
   let automated =
     automatedSessions.has(sessionKey) ||
@@ -550,7 +559,11 @@ export async function handleObs(
     if (!r) continue;
     if (!hasStackError && r.k === 'error' && r.stack !== undefined) hasStackError = true;
     if (!automated && r.k === 'event' && isAutomatedEventRecord(r)) automated = true;
-    if (hasStackError && automated) break;
+    if (sampleHist && r.k === 'hist') {
+      histCount++;
+      if (histCount === 1 || Math.random() < 1 / histCount) d1HistIndex = i;
+    }
+    if (!sampleHist && hasStackError && automated) break;
   }
   const reqOrigin = hasStackError && env.ASSETS ? parseRequestUrl(request)?.origin : undefined;
   const mapStore =
@@ -558,7 +571,7 @@ export async function handleObs(
   if (automated) {
     rememberAutomatedSession(sessionKey);
   }
-  const plan = await planBatch(batch, env.ENV, now, mapStore, { automated });
+  const plan = await planBatch(batch, env.ENV, now, mapStore, { automated, d1HistIndex });
   if (plan.rows.length > 0) {
     const db = telemetryDb(env);
     const stmts = new Array<D1PreparedStatement>(plan.rows.length);
