@@ -449,6 +449,16 @@ function isSeparated(
   return true;
 }
 
+// Open probes rank solely by nearness, then row-major order (+s first).
+// Keep the original index for blocked ties, which can span different distances.
+const SIDE = 2 * CELLS + 1;
+const SQUARE = Array.from({ length: SIDE * SIDE }, (_, index) => {
+  const i = Math.floor(index / SIDE) - CELLS;
+  const j = (index % SIDE) - CELLS;
+  return { i, j, index, nearness: (Math.hypot(i, j) / CELLS) * DEG };
+});
+const NEAREST_FIRST = [...SQUARE].sort((a, b) => a.nearness - b.nearness);
+
 function* scanSquareCells(
   env: SearchEnv,
   s0: number,
@@ -457,8 +467,7 @@ function* scanSquareCells(
   mul: number,
   k: number,
   maxSquares: number,
-  nextOrder: () => number,
-  openCandidates: ProbeCandidate[],
+  onOpen: ProbeCandidate[] | ((candidate: ProbeCandidate) => boolean),
   deferredBlocked: DeferredBlocked[],
   directLimit: () => number,
   onDirectHorizon: (
@@ -472,36 +481,33 @@ function* scanSquareCells(
     cell: CachedCell | undefined,
   ) => void,
 ): Generator<void, void, void> {
-  for (let i = -CELLS; i <= CELLS; i++) {
-    for (let j = -CELLS; j <= CELLS; j++) {
-      yield;
-      const s = s0 + i * step;
-      const u = u0 + j * step;
-      const spotKey = `${i * mul}:${j * mul}`;
-      const probed = readOrProbeCell(
-        env,
-        spotKey,
-        canRepeatInOuterSquare(k, maxSquares, i, j),
-        s,
-        u,
-      );
-      if (!probed) continue;
-      const { h, cell } = probed;
-      const eye = h + EYE_M;
-      const nearness = (Math.hypot(i, j) / CELLS) * DEG;
-      for (const dir of [1, -1] as const) {
-        const at = env.hasProbe ? env.probeAt : env.groundAt;
-        const limit = env.hasProbe ? OPEN_SCORE_LIMIT : directLimit();
-        const horizon = scanCachedHorizon(at, cell, dir, s, u, eye, nearness, limit);
-        if (!env.hasProbe) {
-          onDirectHorizon(s, u, h, dir, nearness, horizon, spotKey, cell);
-        } else if (horizon <= OPEN_RAD) {
-          openCandidates.push(
-            makeProbeCandidate(s, u, dir, nearness, horizon, nextOrder(), spotKey),
-          );
+  const cells = env.hasProbe && typeof onOpen === 'function' ? NEAREST_FIRST : SQUARE;
+  for (const { i, j, index, nearness } of cells) {
+    yield;
+    const s = s0 + i * step;
+    const u = u0 + j * step;
+    const spotKey = `${i * mul}:${j * mul}`;
+    const probed = readOrProbeCell(env, spotKey, canRepeatInOuterSquare(k, maxSquares, i, j), s, u);
+    if (!probed) continue;
+    const { h, cell } = probed;
+    const eye = h + EYE_M;
+    for (const dir of [1, -1] as const) {
+      const order = (k * SQUARE.length + index) * 2 + (dir > 0 ? 0 : 1);
+      const at = env.hasProbe ? env.probeAt : env.groundAt;
+      const limit = env.hasProbe ? OPEN_SCORE_LIMIT : directLimit();
+      const horizon = scanCachedHorizon(at, cell, dir, s, u, eye, nearness, limit);
+      if (!env.hasProbe) {
+        onDirectHorizon(s, u, h, dir, nearness, horizon, spotKey, cell);
+      } else if (horizon <= OPEN_RAD) {
+        const candidate = makeProbeCandidate(s, u, dir, nearness, horizon, order, spotKey);
+        if (typeof onOpen === 'function') {
+          yield;
+          if (onOpen(candidate)) return;
         } else {
-          deferredBlocked.push(makeDeferred(s, u, h, dir, nearness, nextOrder(), spotKey, cell));
+          onOpen.push(candidate);
         }
+      } else {
+        deferredBlocked.push(makeDeferred(s, u, h, dir, nearness, order, spotKey, cell));
       }
     }
   }
@@ -552,39 +558,24 @@ export function* openStartSteps(
   const found: { best?: Best } = {};
   const blocked: ProbeCandidate[] = [];
   const deferredBlocked: DeferredBlocked[] = [];
-  let order = 0;
 
-  function* verifyCandidates(
-    candidates: ProbeCandidate[],
-    orderedByNearness: boolean,
-    maxAfterHit?: number,
-  ): Generator<void, void, void> {
-    candidates.sort(compareCandidates);
-    let verified = 0;
-    for (const cand of candidates) {
-      if (found.best && found.best.horizon <= OPEN_RAD && cand.nearness >= found.best.score) {
-        if (orderedByNearness) break;
-        continue;
-      }
-      if (found.best && maxAfterHit !== undefined && verified >= maxAfterHit) break;
-      yield;
-      verified++;
-      const h = env.groundAt(cand.s, cand.u);
-      if (h <= env.safeWaterM + 1 || exceedsSlope(env.groundAt, cand.s, cand.u, h)) continue;
-      const limit = found.best?.score ?? Number.POSITIVE_INFINITY;
-      const horizon = scanHorizon(
-        env.groundAt,
-        cand.s,
-        cand.u,
-        h + EYE_M,
-        cand.dir,
-        cand.nearness,
-        limit,
-      );
-      found.best = pickBest(found.best, cand.s, cand.u, h, cand.dir, horizon, cand.nearness, () =>
-        env.standsExactly(cand.s, cand.u),
-      );
-    }
+  function verifyCandidate(cand: ProbeCandidate): boolean {
+    const h = env.groundAt(cand.s, cand.u);
+    if (h <= env.safeWaterM + 1 || exceedsSlope(env.groundAt, cand.s, cand.u, h)) return false;
+    const limit = found.best?.score ?? Number.POSITIVE_INFINITY;
+    const horizon = scanHorizon(
+      env.groundAt,
+      cand.s,
+      cand.u,
+      h + EYE_M,
+      cand.dir,
+      cand.nearness,
+      limit,
+    );
+    found.best = pickBest(found.best, cand.s, cand.u, h, cand.dir, horizon, cand.nearness, () =>
+      env.standsExactly(cand.s, cand.u),
+    );
+    return !!found.best && found.best.horizon <= OPEN_RAD;
   }
 
   for (
@@ -592,7 +583,6 @@ export function* openStartSteps(
     k < MAX_SQUARES;
     k++, mul *= SQUARE_GROWTH, half *= SQUARE_GROWTH
   ) {
-    const openCandidates: ProbeCandidate[] = [];
     yield* scanSquareCells(
       env,
       s0,
@@ -601,8 +591,7 @@ export function* openStartSteps(
       mul,
       k,
       MAX_SQUARES,
-      () => order++,
-      openCandidates,
+      verifyCandidate,
       deferredBlocked,
       () => found.best?.score ?? Number.POSITIVE_INFINITY,
       (s, u, h, dir, nearness, horizon, _spotKey, cell) => {
@@ -612,14 +601,23 @@ export function* openStartSteps(
       },
     );
     if (env.hasProbe) {
-      if (openCandidates.length > 0) yield* verifyCandidates(openCandidates, true);
       if (
         (!found.best || found.best.horizon > OPEN_RAD) &&
         (half > spec.widthM || k === MAX_SQUARES - 1) &&
         (deferredBlocked.length > 0 || blocked.length > 0)
       ) {
         yield* hydrateDeferredBlocked(env, deferredBlocked, blocked);
-        yield* verifyCandidates(blocked, false, MAX_BLOCKED_VERIFY);
+        // Blocked probes rank by horizon too, so carving can still reveal a nearer open view.
+        blocked.sort(compareCandidates);
+        let verified = 0;
+        for (const cand of blocked) {
+          if (found.best && found.best.horizon <= OPEN_RAD && cand.nearness >= found.best.score)
+            continue;
+          if (found.best && verified >= MAX_BLOCKED_VERIFY) break;
+          yield;
+          verified++;
+          verifyCandidate(cand);
+        }
         blocked.length = 0;
       }
     }
@@ -764,7 +762,6 @@ export function* collectOverlooksSteps(
       mul,
       k,
       maxSquares,
-      () => order++,
       openCandidates,
       deferredBlocked,
       () =>
