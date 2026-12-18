@@ -2,6 +2,19 @@
 import { buildCloudMarchPreludeWgsl } from './pass-shader-march-sample.ts';
 
 const CLOUD_MARCH_MAIN_WGSL = /* wgsl */ `
+// Along-ray jitter alone always sees the same quarter-pixel centre. Above the
+// deck, integrate the footprint instead: one quadrant per frame, all 4x4
+// subcells in 16 frames. Scramble the phase so neighbouring rays don't sway
+// together. History stays centred on the pixel whose mean we are estimating.
+fn cloudRayOffset(px: vec2<u32>, slot: u32, aboveTopM: f32, enabled: bool) -> vec2<f32> {
+  if (!enabled || aboveTopM <= 0.0) { return vec2<f32>(0.0); }
+  let phase = slot ^ (px.x * 5u + px.y * 11u);
+  let quadrant = vec2<u32>(phase, phase >> 1u) & vec2<u32>(1u);
+  let fine = (vec2<u32>(phase >> 2u, phase >> 3u) & vec2<u32>(1u)) ^ quadrant.yx;
+  let cell = quadrant * 2u + fine;
+  return (vec2<f32>(cell) - 1.5) * (0.25 * smoothstep(0.0, 500.0, aboveTopM));
+}
+
 @compute @workgroup_size(16, 2, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let qW = u32(cu.sizes.z);
@@ -9,7 +22,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= qW || gid.y >= qH) {
     return;
   }
-  let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * cu.invSizes.zw;
+  let offset = cloudRayOffset(gid.xy, u32(cu.temporal.w), cu.shell0.x - cu.layer.y,
+    cu.controls.z > 0.5 && cu.temporal.x > 1.0);
+  let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5) + offset) * cu.invSizes.zw;
   let nearRay = unjitteredNearRay(uv);
   let nearLen = length(nearRay);
   let dir = nearRay / max(nearLen, 1e-12);

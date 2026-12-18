@@ -13,9 +13,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
-    "test": "vitest run --passWithNoTests",
-    "test:node": "vitest run --passWithNoTests --exclude src/record.test.ts",
-    "test:browser": "vitest run src/record.test.ts",
+    "test": "node ../../tools/check/src/run-vitest.ts run --passWithNoTests",
+    "test:node": "node ../../tools/check/src/run-vitest.ts run --passWithNoTests --exclude src/record.test.ts",
+    "test:browser": "node ../../tools/check/src/run-vitest.ts run src/record.test.ts",
     "trace": "node src/cli.ts"
   }
 }

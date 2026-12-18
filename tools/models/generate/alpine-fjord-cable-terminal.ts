@@ -1,7 +1,7 @@
 // Procedural M3/M5 Alpine Fjord Cable Terminal (`ModelKind = 'station'`).
 //
 // Steep Stone-and-Alloy Mountain Tramway Summit Station (~15.2 m wide x 14.8 m tall x 15.6 m
-// deep), designed for `alpine-peaks-v1` / `fjord-coast-v1` sheer cliffside tramway overlooks:
+// deep) with a paired 50.9 m approach span, designed for `alpine-peaks-v1` / `fjord-coast-v1` sheer cliffside tramway overlooks:
 //   - Grounded granite summit plinth (`y = 0.000 m`) with splayed rock-anchor buttresses and a
 //     cantilevered `+z` tramway arrival ramp & twin glowing docking beacons (`maxZ > |minZ|`)
 //   - Elevated circular concourse deck (`y = 3.40 m`) encircled by dual alloy guardrail tori,
@@ -56,7 +56,7 @@ export type AlpineFjordCableTerminalMaterialId =
 export const ALPINE_FJORD_CABLE_TERMINAL_SIZE = {
   widthM: 15.2,
   heightM: 14.8,
-  depthM: 15.6,
+  depthM: 56.9,
 } as const;
 
 export interface AlpineFjordCableTerminalModel {
@@ -125,10 +125,6 @@ function add3(a: Vec3, b: Vec3): Vec3 {
 
 function scale3(a: Vec3, s: number): Vec3 {
   return [a[0] * s, a[1] * s, a[2] * s];
-}
-
-function dot3(a: Vec3, b: Vec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
 function emitClosedSolid(
@@ -526,21 +522,14 @@ function addStrut(
   const verts: Vec3[] = [pt(p0[0], p0[1], p0[2]), pt(p1[0], p1[1], p1[2])];
   const s0 = 2;
   const s1 = 2 + sides;
-  for (let i = 0; i < sides; i++) {
-    const a = (i / sides) * TAU;
-    const off = add3(scale3(u, Math.cos(a) * radius), scale3(v, Math.sin(a) * radius));
-    const q = add3(p0, off);
-    verts.push(pt(q[0], q[1], q[2]));
+  // u × v points along dir, so both rings wind CCW viewed from p1.
+  for (const centre of [p0, p1]) {
+    for (let i = 0; i < sides; i++) {
+      const a = (i / sides) * TAU;
+      const off = add3(scale3(u, Math.cos(a) * radius), scale3(v, Math.sin(a) * radius));
+      verts.push(pt(...add3(centre, off)));
+    }
   }
-  for (let i = 0; i < sides; i++) {
-    const a = (i / sides) * TAU;
-    const off = add3(scale3(u, Math.cos(a) * radius), scale3(v, Math.sin(a) * radius));
-    const q = add3(p1, off);
-    verts.push(pt(q[0], q[1], q[2]));
-  }
-
-  const testCross = cross3(sub3(at(verts, s0 + 1), p0), sub3(at(verts, s0), p0));
-  const flip = dot3(testCross, dir) > 0;
 
   const tris: TriSpec[] = [];
   for (let i = 0; i < sides; i++) {
@@ -551,15 +540,9 @@ function addStrut(
     const b1 = s1 + next;
     const u0 = i / sides;
     const u1 = (i + 1) / sides;
-    if (!flip) {
-      addQuad(tris, a0, a1, b1, b0, mat, [u0, 0], [u1, 0], [u1, 1], [u0, 1]);
-      tris.push({ a: 0, b: a1, c: a0, uvA: [0.5, 0.5], uvB: [u1, 0], uvC: [u0, 0], mat });
-      tris.push({ a: 1, b: b0, c: b1, uvA: [0.5, 0.5], uvB: [u0, 1], uvC: [u1, 1], mat });
-    } else {
-      addQuad(tris, a0, b0, b1, a1, mat, [u0, 0], [u0, 1], [u1, 1], [u1, 0]);
-      tris.push({ a: 0, b: a0, c: a1, uvA: [0.5, 0.5], uvB: [u0, 0], uvC: [u1, 0], mat });
-      tris.push({ a: 1, b: b1, c: b0, uvA: [0.5, 0.5], uvB: [u1, 1], uvC: [u0, 1], mat });
-    }
+    addQuad(tris, a0, a1, b1, b0, mat, [u0, 0], [u1, 0], [u1, 1], [u0, 1]);
+    tris.push({ a: 0, b: a1, c: a0, uvA: [0.5, 0.5], uvB: [u1, 0], uvC: [u0, 0], mat });
+    tris.push({ a: 1, b: b0, c: b1, uvA: [0.5, 0.5], uvB: [u0, 1], uvC: [u1, 1], mat });
   }
   emitClosedSolid(acc, verts, tris, false);
 }
@@ -617,13 +600,27 @@ export function buildAlpineFjordCableTerminalModel(): AlpineFjordCableTerminalMo
   addFrustum(acc, 0, 11.65, cz, 0.94, 0.44, 0.92, 8, M.metal, octPhase, true);
   addCone(acc, 0, 12.55, cz, 0.28, 2.25, 8, M.accent, octPhase);
 
-  // --- 4. Twin bilaterally symmetric cable-sheave gantry towers (`+/-x = +/-6.45 m`) ---
+  // --- 4. Terminal and approach share one transform and LOD chain. ---
+  // The central support leaves both cabin paths clear, beyond the last trolley
+  // position (+46.5 m) plus the half-length of the cabin (2.7 m).
+  const endZ = 50;
+  const lineY = 8.45;
+  addFrustum(acc, 0, 0, endZ, 0.8, 0.62, 1.25, 8, M.stone, octPhase, false);
+  addFrustum(acc, 0, 1.22, endZ, 0.44, 0.28, 7.3, 8, M.primary, octPhase, true);
+  addBox(acc, 0, lineY - 0.18, endZ, 6.7, 0.36, 0.22, M.metal);
   for (const sign of [-1, 1] as const) {
     const gx = sign * 6.45;
     addFrustum(acc, gx, 0.0, cz, 1.08, 0.82, 1.65, 8, M.stone, octPhase, false);
     addFrustum(acc, gx, 1.62, cz, 0.62, 0.46, 5.85, 8, M.primary, octPhase, true);
     // Vertical XY-plane cable bullwheel sheave torus facing `+z`
-    addVerticalTorus(acc, gx, 8.45, cz, 1.15, 0.14, 32, 10, M.metal);
+    addVerticalTorus(acc, gx, lineY, cz, 1.15, 0.14, 32, 10, M.metal);
+    // Spokes seat the cable socket in the otherwise empty centre of the wheel.
+    addStrut(acc, [gx - 1.15, lineY, cz], [gx + 1.15, lineY, cz], 0.085, 6, M.metal);
+    addStrut(acc, [gx, lineY - 1.15, cz], [gx, lineY + 1.15, cz], 0.085, 6, M.metal);
+    addStrut(acc, [gx, lineY, cz - 0.17], [gx, lineY, cz + 0.23], 0.22, 8, M.trim);
+    addStrut(acc, [gx, lineY, cz], [gx, lineY, endZ], 0.07, 8, M.metal);
+    addStrut(acc, [sign * 0.18, 6.4, endZ], [sign * 5.6, lineY, endZ], 0.13, 6, M.metal);
+    addCone(acc, gx, lineY + 0.16, endZ, 0.16, 0.45, 8, M.accent, 0);
     addCone(acc, gx, 9.55, cz, 0.24, 0.95, 8, M.accent, 0);
     // Twin diagonal alloy gantry truss ties into the main summit cabin
     addStrut(acc, [sign * 6.05, 3.55, cz], [sign * 4.75, 3.55, cz], 0.16, 6, M.metal);

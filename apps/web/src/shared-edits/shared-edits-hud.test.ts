@@ -3,6 +3,7 @@
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
+import { regionRefresh } from '../shared-world/region-refresh.ts';
 import { attachSharedEdits, SHARED_EDITS_HUD_CSS } from './boot.ts';
 import { createSharedEditsClient } from './client.ts';
 import { createLocalHistoryHider, resolveDrawerHistoryUiState } from './drawer-history.ts';
@@ -176,6 +177,45 @@ function makeStubDom() {
     },
   };
 }
+
+it('targets peer notices at the spawn snapshot before the first live tick (#7110)', () => {
+  const dom = makeStubDom();
+  const urls: string[] = [];
+  const app: App = {
+    ...makeStubApp(),
+    spec: ringSpecFromName('amber-hollow').spec,
+    readLiveView: () => null,
+    readCurrentView: () => ({
+      pos: { ts0: 0, s: 3072, u: 1024, h: 12 },
+      look: [0, 0],
+      timeS: 0,
+      mode: 'walk',
+    }),
+  };
+  const ctrl = attachSharedEdits(app, {
+    doc: dom.doc as unknown as Document,
+    win: dom.win as unknown as Window,
+    pathname: '/w/amber-hollow',
+    origin: 'https://arcward.app',
+    fetchFn: async (url) => {
+      urls.push(new URL(String(url)).pathname);
+      return Response.json({ ops: [], nextSeq: 0 });
+    },
+  });
+  try {
+    regionRefresh.receive({
+      type: 'region_changed',
+      ringKey: ctrl.client.status().ringKey,
+      rs: 1,
+      ru: 0,
+      stores: ['edits'],
+      seq: 1,
+    });
+    expect(urls.some((url) => url.endsWith('/edits/region/1/0'))).toBe(true);
+  } finally {
+    ctrl.stop();
+  }
+});
 
 describe('shared-edits HUD hotkey, Escape, ARIA modal & Clean View guards (#2654)', () => {
   it('enforces html.aw-clean, .aw-ui.aw-clean, doc.activeElement, and [aria-modal] in shouldToggleSharedEditsHud', () => {

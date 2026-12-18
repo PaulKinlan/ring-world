@@ -1363,7 +1363,7 @@ describe('TerrainPass (WebGPU)', () => {
     if (!(await hasWebGpu())) return t.skip();
     const ring = debugRing(2 * Math.PI * 1e10);
     const seabedDepthM = -800;
-    const suppressBeforeM = 960;
+    const suppressBeforeM = 910;
     const fadeEndM = suppressBeforeM * 1.15;
     const cam = { ts0: 0, s: 0, u: 136, h: 300 };
 
@@ -1373,8 +1373,8 @@ describe('TerrainPass (WebGPU)', () => {
     };
     const cornerHeight = (s: number, u: number): number => {
       const d = Math.hypot(s - cam.s, u - cam.u);
-      const sw =
-        d <= suppressBeforeM ? 1 : d >= fadeEndM ? 0 : 1 - smoothstep(suppressBeforeM, fadeEndM, d);
+      const rampStartM = suppressBeforeM * 1.09;
+      const sw = d <= rampStartM ? 1 : d >= fadeEndM ? 0 : 1 - smoothstep(rampStartM, fadeEndM, d);
       return seabedDepthM * sw;
     };
     const expectedCoarseHeight = (s: number, u: number): number => {
@@ -1432,12 +1432,14 @@ describe('TerrainPass (WebGPU)', () => {
       let sawFadeCoarse = false;
       for (const s of samples) {
         if (!s.hit) continue;
+        // The #7162 ramp (1.09..1.15x) is ~2.6x steeper than the old 1.0..1.15x one (up to
+        // ~22 m of height per metre of ds), so probe placement error alone reaches ~3 m.
         if (s.ds >= 960 && s.ds <= 1024) {
           sawFadeFine = true;
-          expect(Math.abs(s.drawnH - expectedCoarseHeight(s.ds, cam.u))).toBeLessThan(2.0);
+          expect(Math.abs(s.drawnH - expectedCoarseHeight(s.ds, cam.u))).toBeLessThan(5.0);
         } else if (s.ds > 1024 && s.ds <= 1120) {
           sawFadeCoarse = true;
-          expect(Math.abs(s.drawnH - expectedCoarseHeight(s.ds, cam.u))).toBeLessThan(2.0);
+          expect(Math.abs(s.drawnH - expectedCoarseHeight(s.ds, cam.u))).toBeLessThan(5.0);
         }
       }
       expect(sawFadeFine, `includeLevel2=${includeLevel2} hits=[${hitSummary}]`).toBe(true);

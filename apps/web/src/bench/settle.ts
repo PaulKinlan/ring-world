@@ -141,6 +141,8 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
   let lastResident = 0;
   let lastQueued = 0;
   let lastUploaded = 0;
+  // Receipt time of any render telemetry, diagnostic only. Only resident samples count as flushes.
+  let lastRenderMs: number | null = null;
   let flushes = 0;
   let lastProgressMs: number | null = null;
   let lastFlushMs: number | null = null;
@@ -175,7 +177,9 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
           sawError = true;
           continue;
         }
-        if (r.th !== 'render' || r.k !== 'count' || !Number.isFinite(r.v)) continue;
+        if (r.th !== 'render') continue;
+        if (Number.isFinite(nowMs)) lastRenderMs = nowMs;
+        if (r.k !== 'count' || !Number.isFinite(r.v)) continue;
         if (r.n === RESIDENT_METRIC) {
           sawResident = true;
           resident = Math.max(0, r.v);
@@ -237,10 +241,12 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
         return { timedOut: false, retryInMs: progressGraceMs };
       }
       const reportedMs = Math.max(baseTimeoutMs, Math.round(elapsedMs));
+      const lastRenderAgeMs =
+        lastRenderMs === null ? 'none' : Math.max(0, Math.round(safeNow - lastRenderMs));
       return {
         timedOut: true,
         retryInMs: 0,
-        message: `terrain tiles did not finish streaming within ${reportedMs} ms (flushes=${flushes}, resident=${lastResident}, queued=${lastQueued}, uploaded=${lastUploaded}, totalUploaded=${totalUploaded})`,
+        message: `terrain tiles did not finish streaming within ${reportedMs} ms (flushes=${flushes}, resident=${lastResident}, queued=${lastQueued}, uploaded=${lastUploaded}, totalUploaded=${totalUploaded}, lastRenderAgeMs=${lastRenderAgeMs})`,
       };
     },
 

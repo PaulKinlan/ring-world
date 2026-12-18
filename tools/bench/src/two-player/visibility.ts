@@ -82,6 +82,31 @@ async function pollSnapshot(
   return { ready: accept(latest), snapshot: latest };
 }
 
+/** Wait through hydration without clicking: only an enabled public toggle proves a mismatch. */
+export async function waitForReloadStealth(
+  read: VisibilityController['readState'],
+  opts: Pick<EnsureVisibilityOptions, 'deadlineMs' | 'now' | 'sleep'>,
+): Promise<void> {
+  const { ready, snapshot } = await pollSnapshot(
+    opts.deadlineMs,
+    DEFAULT_POLL_INTERVAL_MS,
+    opts.now ?? Date.now,
+    opts.sleep ?? defaultSleep,
+    read,
+    (button) => button?.state === 'stealth' && !button.disabled,
+  );
+  if (ready) return;
+  if (snapshot?.state === 'public' && !snapshot.disabled) {
+    throw new Error('B lost stealth preference on reload: toggle shows public');
+  }
+  const reason = !snapshot
+    ? 'toggle missing or unreadable'
+    : snapshot.disabled
+      ? `toggle disabled (state: ${snapshot.state ?? 'unknown'})`
+      : 'unknown toggle label';
+  throw new Error(`B visibility UI timeout on reload: ${reason}`);
+}
+
 /**
  * Ensures a player is in `public` visibility, clicking the toggle only when the button
  * explicitly shows `'Go Public'` (`stealth`). Never clicks on `'public'` (`'Hide me'`) or

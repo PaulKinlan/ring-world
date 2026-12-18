@@ -5,6 +5,7 @@ import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
 import { AMBIENT_BIND_GROUP, ambientSampleWgsl } from '../ambient/resources.ts';
 import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
+import { OCEAN_SURFACE_WGSL } from '../water/ocean-surface.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { DEFAULT_SURFACE_BIND_GROUP, terrainMaterialWgsl } from './materials/index.ts';
 import TERRAIN_PREPASS_WGSL from './prepass.wgsl?raw';
@@ -356,6 +357,7 @@ export function buildTerrainShaderWgsl(useShaderF16 = false): string {
     FRAME_UNIFORMS_WGSL,
     SEASON_LOOK_WGSL,
     OCTAHEDRAL_WGSL,
+    OCEAN_SURFACE_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
     shadowAtWgsl(1, useShaderF16),
     hookedMaterialWgsl,
