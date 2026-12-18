@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   BLUEPRINT_GRID_M,
   BLUEPRINT_MAX_FOOTPRINT_M,
@@ -12,6 +12,9 @@ import {
   isBuildJob,
   isBuildJobPhase,
   isBuildStep,
+  type SidekickBuildJobMessage,
+  type SidekickJobStateMessage,
+  type SidekickJobStopMessage,
 } from './index.ts';
 
 const part = { kind: 'stone-wall', s: -1, u: 0, h: 0, rot: 3, mat: 0 } as const;
@@ -82,10 +85,19 @@ describe('sidekick build contracts', () => {
     }
   });
 
+  it('keeps requests local and sends only world edits to the sim', () => {
+    expectTypeOf<SidekickBuildJobMessage['step']['kind']>().toEqualTypeOf<'place' | 'modify'>();
+    expectTypeOf<SidekickJobStateMessage>().not.toHaveProperty('request');
+    expectTypeOf<SidekickJobStopMessage['jobId']>().toEqualTypeOf<BuildJob['id']>();
+  });
+
   it('checks streamed steps by discriminant', () => {
     const steps: BuildStep[] = [
       { kind: 'place', blueprint, at: '@target' },
       { kind: 'modify', target: '@selected', op: 'taller', cells: 1 },
+      { kind: 'modify', target: '@selected', op: 'rotate', turns: 3 },
+      { kind: 'modify', target: '@selected', op: 'swap_material', mat: 0 },
+      { kind: 'modify', target: '@selected', op: 'remove_group', group: 'roof-slate' },
       { kind: 'layout_script', at: '@player', source: 'return {}' },
       { kind: 'save', tags: ['tower'] },
     ];
@@ -94,6 +106,8 @@ describe('sidekick build contracts', () => {
       null,
       { kind: 'place', blueprint, at: 'over there' },
       { kind: 'modify', target: '@selected', op: 'taller' },
+      { kind: 'modify', target: '@selected', op: 'rotate', turns: 4 },
+      { kind: 'modify', target: '@target', op: 'taller', cells: 1 },
       { kind: 'save', tags: [false] },
       { kind: 'layout_script', at: '@player', source: 1 },
       { kind: 'eval' },
