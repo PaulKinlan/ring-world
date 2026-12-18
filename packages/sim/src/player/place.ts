@@ -49,7 +49,7 @@ export interface SafePlacementOptions {
 export interface PlacementResult {
   /** Placed foot position on ground (`mode === 'walk'`) or flight altitude (`mode === 'fly'`). */
   pos: RingPos;
-  /** `'fly'` if `altM` was clear above ground and water; `'walk'` otherwise. */
+  /** `'fly'` for a clear requested altitude or when no supported walking spot was found. */
   mode: ViewMode;
   /** True if `target` itself was accepted without relocating or falling back from `altM`. */
   exact: boolean;
@@ -195,8 +195,9 @@ function evaluateGroundCandidate(
     };
   }
 
+  // Excavation can remove support without changing the sampled terrain height.
   return {
-    safe: true,
+    safe: false,
     pos: { ts0: cand.ts0, s: cand.s, u: cand.u, h },
     grad,
     heightM: h,
