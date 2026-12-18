@@ -3,6 +3,7 @@ import { floorMod, QUALITY_LEVEL_OF, TILE_BASE_M, TILE_QUADS, tileEdgeM } from '
 import { NEAR_M } from '../frame/camera.ts';
 import { deltaAlong, ringFraction } from '../frame/view.ts';
 import { isWaterSpanStrictlyInOneillWindow, packWaterLook } from './math.ts';
+import { WATER_ALT_FADE_END_M } from './ocean-surface.ts';
 import { ensureWaterMainBindGroup } from './pass-draw.ts';
 import { isWaterTileOccludedByTerrain } from './pass-occlusion.ts';
 import {
@@ -254,6 +255,14 @@ export function prepareWaterFrame(
     // Skip coarse parents superseded by all four finer (wet or confirmed dry) child quadrants
     // to eliminate multi-LOD alpha-blended water overdraw on both prepass and lit passes.
     if (slot.coveredByChildren) continue;
+    if (
+      hasView &&
+      hasCamH &&
+      Number.isFinite(slot.maxSurfaceM) &&
+      camH - slot.maxSurfaceM >= WATER_ALT_FADE_END_M
+    ) {
+      continue;
+    }
     const k = slot.key;
     if (k.level > 0 && cache.hasAllChildren(k, C)) continue;
     const edgeM = tileEdgeM(k.level);
@@ -511,7 +520,14 @@ export function prepareWaterFrame(
   p[28] = oneillBandPairs;
   p[29] = oneillBandPairs > 0 ? oneillBandPairs / C : 0;
   p[30] = oneillBandPairs > 0 ? floorMod(ringFraction(camTs0, camS, C) * oneillBandPairs, 1) : 0;
-  p[31] = 0;
+  const liveProbe =
+    ctx.reflectionProbeView ??
+    config.explicitProbeView ??
+    (reflPass?.probeView &&
+    (typeof reflPass.probeRebuildCount !== 'number' || reflPass.probeRebuildCount > 0)
+      ? reflPass.probeView
+      : null);
+  p[31] = liveProbe ? 1 : 0;
   let paramsDirty = !scratch.paramsUploaded;
   if (!paramsDirty) {
     for (let i = 0; i < WATER_PARAMS_FLOATS; i++) {

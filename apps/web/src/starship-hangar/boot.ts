@@ -13,6 +13,7 @@ import {
 } from '@arcward/ui';
 import type { App } from '../app.ts';
 import { readLatestCraftTelemetry, subscribeCraftTelemetry } from '../craft/bridge.ts';
+import { clearBerths } from '../starship-docks/berths.ts';
 import { createHangarActions, readViewAltM } from './boot/actions.ts';
 import {
   buildHangarDom,
@@ -124,6 +125,7 @@ export function attachStarshipHangar(
   const stop = (): void => {
     if (state.stopped) return;
     state.stopped = true;
+    clearBerths(app);
     if (pollTimer !== null && win && typeof win.clearInterval === 'function') {
       safeTeardown(() => win.clearInterval(pollTimer));
     }

@@ -11,6 +11,7 @@ import { TONEMAP_WGSL } from '../frame/tonemap.ts';
 import { SKY_SHADER_WGSL } from '../sky/pass.ts';
 import { GRID_VERTEX_STRIDE_BYTES } from '../terrain/mesh.ts';
 import terrainBodyWgsl from '../terrain/terrain.wgsl?raw';
+import { OCEAN_SURFACE_WGSL } from '../water/ocean-surface.ts';
 import {
   CYLINDER_MATH_WGSL,
   composeWgsl,
@@ -117,7 +118,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     const terrainMod = await assertModuleCompiles(
       device,
       'terrain',
-      composeWgsl(FRAME_UNIFORMS_WGSL, terrainBodyWgsl),
+      composeWgsl(FRAME_UNIFORMS_WGSL, OCTAHEDRAL_WGSL, OCEAN_SURFACE_WGSL, terrainBodyWgsl),
     );
     await device.createRenderPipelineAsync({
       label: 'terrain-smoke',
