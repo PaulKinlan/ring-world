@@ -46,11 +46,11 @@ import {
   isValidPersistedVirtualAgent,
   noStoreJson,
   noStoreMethodNotAllowed,
-  parseBoolParam,
   type ShardSocketAttachment,
   safeClose,
   safeSend,
-  socketAuthor,
+  shardSocketPair,
+  shardUpgrade,
   utf8ByteLength,
   type VirtualAgentSession,
 } from './shard-helpers.ts';
@@ -342,45 +342,17 @@ export class RegionShardDO {
       return noStoreJson({ error: 'expected WebSocket upgrade or /status' }, 426);
     }
 
-    const author = socketAuthor(request, url);
-    if (!author) {
+    const options = shardUpgrade(request, url);
+    if (!options) {
       return noStoreJson(
         { error: 'invalid authorId or actorKind (agents must use agent:<provider>:<slug>)' },
         400,
       );
     }
-    const hideAgents = parseBoolParam(url.searchParams.get('hideAgents'));
-    const readOnly = parseBoolParam(url.searchParams.get('readOnly') ?? url.searchParams.get('ro'));
-
-    let client: unknown;
-    let server: DoWebSocketLike;
-    if (this.#createSocketPair) {
-      const pair = this.#createSocketPair();
-      client = pair.client;
-      server = pair.server;
-    } else {
-      const PairCtor = (
-        globalThis as unknown as { WebSocketPair?: new () => Record<number, unknown> }
-      ).WebSocketPair;
-      if (typeof PairCtor !== 'function') {
-        return noStoreJson({ error: 'WebSocketPair unavailable in this runtime' }, 501);
-      }
-      const pair = new PairCtor();
-      client = pair[0];
-      server = pair[1] as DoWebSocketLike;
-    }
-
-    const attachment = this.attachSocket(server, {
-      authorId: author.authorId,
-      actorKind: author.actorKind,
-      authenticatedShard:
-        request.headers.get('x-arcward-author-id') === author.authorId &&
-        request.headers.get('x-arcward-actor-kind') === 'human'
-          ? request.headers.get('x-arcward-shard')
-          : null,
-      hideAgents,
-      readOnly,
-    });
+    const pair = this.#createSocketPair?.() ?? shardSocketPair();
+    if (!pair) return noStoreJson({ error: 'WebSocketPair unavailable in this runtime' }, 501);
+    const { client, server } = pair;
+    const attachment = this.attachSocket(server, options);
     if (!attachment) {
       safeClose(server, 1013, 'shard capacity reached');
       return noStoreJson({ error: 'shard capacity reached' }, 503);

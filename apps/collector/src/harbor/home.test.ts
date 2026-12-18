@@ -4,6 +4,7 @@ import { createWater, groundFor, ringContext } from '@arcward/worldgen';
 import { expect, it } from 'vitest';
 import { encodePosePacket, POSE_PACKET_VERSION } from '../presence-do/codec.ts';
 import { RegionShardDO } from '../presence-do/region-shard-do.ts';
+import { shardUpgrade } from '../presence-do/shard-helpers.ts';
 import { type DoStateLike, type DoWebSocketLike, regionShardDoId } from '../presence-do/types.ts';
 import { HarborHome } from './home.ts';
 
@@ -18,6 +19,15 @@ const water = createWater(ctx);
 const homeId = regionShardDoId(ringKey(ring), 1, 0, ring.circumferenceM);
 const authorId = `p_${'a'.repeat(32)}`;
 const skiff = 'umber-reach:30222';
+
+it('requires Worker identity headers even for a syntactically valid player in the query', () => {
+  const url = new URL(`https://region-shard.internal/ws?authorId=${authorId}`);
+  const headers = new Headers({ 'x-arcward-shard': homeId });
+  expect(shardUpgrade(new Request(url, { headers }), url)?.authenticatedShard).toBeNull();
+  headers.set('x-arcward-author-id', authorId);
+  headers.set('x-arcward-actor-kind', 'human');
+  expect(shardUpgrade(new Request(url, { headers }), url)?.authenticatedShard).toBe(homeId);
+});
 
 function rig() {
   const sockets = new Set<DoWebSocketLike>();
