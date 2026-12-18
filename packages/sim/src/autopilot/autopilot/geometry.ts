@@ -132,3 +132,97 @@ export function sampleHeightAtAbs(
     return 0;
   }
 }
+
+export interface AutopilotCorridorSample {
+  h0: number;
+  h30: number;
+  h90: number;
+  h220: number;
+  weightedSurfaceH: number;
+}
+
+/**
+ * Samples the 7-probe forward terrain corridor (`-60, 0, 30, 90, 150, 220, 340 m` along heading)
+ * into `out` without allocating, returning raw clearance probes (`h0/h30/h90/h220`) and a
+ * dyadic-weighted average ocean-clamped surface height (`weightedSurfaceH`) so bumpy scenery
+ * averages out into a calm flight path while genuine ridges and cliffs remain visible ahead.
+ */
+export function sampleAutopilotCorridorInto(
+  sampler: FlightAutopilotHeightSampler | null | undefined,
+  posAbsS: number,
+  posU: number,
+  fwdS: number,
+  fwdU: number,
+  circumferenceM: number,
+  halfWidthM: number,
+  out: AutopilotCorridorSample,
+): AutopilotCorridorSample {
+  if (!sampler) {
+    out.h0 = 0;
+    out.h30 = 0;
+    out.h90 = 0;
+    out.h220 = 0;
+    out.weightedSurfaceH = 0;
+    return out;
+  }
+  const hBack60 = sampleHeightAtAbs(
+    sampler,
+    posAbsS - fwdS * 60,
+    posU - fwdU * 60,
+    circumferenceM,
+    halfWidthM,
+  );
+  const h0 = sampleHeightAtAbs(sampler, posAbsS, posU, circumferenceM, halfWidthM);
+  const h30 = sampleHeightAtAbs(
+    sampler,
+    posAbsS + fwdS * 30,
+    posU + fwdU * 30,
+    circumferenceM,
+    halfWidthM,
+  );
+  const h90 = sampleHeightAtAbs(
+    sampler,
+    posAbsS + fwdS * 90,
+    posU + fwdU * 90,
+    circumferenceM,
+    halfWidthM,
+  );
+  const h150 = sampleHeightAtAbs(
+    sampler,
+    posAbsS + fwdS * 150,
+    posU + fwdU * 150,
+    circumferenceM,
+    halfWidthM,
+  );
+  const h220 = sampleHeightAtAbs(
+    sampler,
+    posAbsS + fwdS * 220,
+    posU + fwdU * 220,
+    circumferenceM,
+    halfWidthM,
+  );
+  const h340 = sampleHeightAtAbs(
+    sampler,
+    posAbsS + fwdS * 340,
+    posU + fwdU * 340,
+    circumferenceM,
+    halfWidthM,
+  );
+
+  // Exact dyadic weights summing to 32/32 = 1.0 (zero IEEE-754 representation error).
+  const weightedSurfaceH =
+    Math.max(0, hBack60) * 0.0625 +
+    Math.max(0, h0) * 0.15625 +
+    Math.max(0, h30) * 0.1875 +
+    Math.max(0, h90) * 0.21875 +
+    Math.max(0, h150) * 0.15625 +
+    Math.max(0, h220) * 0.125 +
+    Math.max(0, h340) * 0.09375;
+
+  out.h0 = h0;
+  out.h30 = h30;
+  out.h90 = h90;
+  out.h220 = h220;
+  out.weightedSurfaceH = weightedSurfaceH;
+  return out;
+}

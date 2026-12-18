@@ -37,9 +37,9 @@ export const MAX_DRAW_TILES = 1024;
 export const TILE_INSTANCE_BYTES = 64;
 export const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
 
-/** TerrainParams uniform buffer size: world + waterMaterial + detail + seabedMaterial = 64 bytes. */
+/** TerrainParams uniform buffer size: world + waterMaterial + detail + seabedMaterial + ocean = 80 bytes. */
 export const WATER_LEVEL_M = 0;
-const TERRAIN_PARAMS_FLOATS = 16;
+const TERRAIN_PARAMS_FLOATS = 20;
 export const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 
 /** Maximum active digging cutout boxes uploaded to `TerrainPass` (`digCutouts.boxes`). */
@@ -443,6 +443,11 @@ export interface TerrainGpuState {
   surfaceStreamTier: SurfaceTier | null;
   boundUniforms: GPUBuffer | null;
   boundCacheGen: number;
+  boundOceanProbeView: GPUTextureView | null;
+  boundOceanProbeSampler: GPUSampler | null;
+  fallbackOceanProbeTex: GPUTexture | null;
+  fallbackOceanProbeView: GPUTextureView | null;
+  fallbackOceanProbeSampler: GPUSampler | null;
   vertexBuffer: GPUBuffer | null;
   indexBuffer: GPUBuffer | null;
   coarseIndexBuffer: GPUBuffer | null;
@@ -515,6 +520,11 @@ export function createTerrainGpuState(
     surfaceStreamTier: null,
     boundUniforms: null,
     boundCacheGen: -1,
+    boundOceanProbeView: null,
+    boundOceanProbeSampler: null,
+    fallbackOceanProbeTex: null,
+    fallbackOceanProbeView: null,
+    fallbackOceanProbeSampler: null,
     vertexBuffer: null,
     indexBuffer: null,
     coarseIndexBuffer: null,

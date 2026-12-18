@@ -97,6 +97,7 @@ export function mountShortcutHints(
       label('moveRight'),
     );
     if (fly) hint('Speed', label('speedDown'), label('speedUp'));
+    if (fly) hint('×10 / ÷10', formatPhysicalKey('PageUp'), formatPhysicalKey('PageDown'));
     else hint('Run', label('run'));
     hint(fly ? 'Walk' : 'Fly', label('flyToggle'));
     if (canCycleCraft()) hint('Craft', formatPhysicalKey('KeyG'));

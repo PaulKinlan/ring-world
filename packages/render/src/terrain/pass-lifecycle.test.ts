@@ -257,7 +257,9 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(wgsl).toContain('fn vsPrepass(');
     expect(wgsl).toContain('out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);');
     expect(wgsl).toContain('rawSignedFw = max(fwidth(in.waterState.z), 0.04);');
-    expect(wgsl).toContain('farContourBlend = smoothstep(1800.0, 3500.0, distM);');
+    expect(wgsl).toContain(
+      'farContourBlend = max(smoothstep(1800.0, 3500.0, distM), terrain.ocean.y);',
+    );
     expect(wgsl).toContain('if (distM < 240.0)');
     expect(wgsl).toContain('if (ndotl > 0.0 && sunVis > 1e-5)');
   });
@@ -1425,7 +1427,7 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       expect(pass.usingF16).toBe(false);
       expect(pass.lastUsedF16).toBe(false);
       expect(paramsWrites).toBe(1);
-      expect(pass.lastParamsUploadedBytes).toBe(64);
+      expect(pass.lastParamsUploadedBytes).toBe(80);
 
       pass.setRing(baseRing, 'terrain-zero-stub');
       pass.preloadTile({
@@ -1473,7 +1475,7 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       // Moving view.u uploads 64 bytes; repeating identical frame uploads 0 bytes.
       view.u = 42;
       pass.encode(ctx);
-      expect(pass.lastParamsUploadedBytes).toBe(64);
+      expect(pass.lastParamsUploadedBytes).toBe(80);
       expect(paramsWrites).toBe(2);
       pass.encode(ctx);
       expect(pass.lastParamsUploadedBytes).toBe(0);
@@ -1838,7 +1840,7 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       );
       expect(wgsl).toContain('let ndothW = clamp(f32(dot(Nwh, Hh)), 0.0, 1.0);');
       expect(wgsl).toContain('let ggxD = a2 / (3.14159265 * denom * denom);');
-      expect(wgsl).toContain('let fresnelW = tf(0.02) + tf(0.98) * (omv2 * omv2 * omv);');
+      expect(wgsl).toContain('let unifiedOcean = evaluateUnifiedOceanSurface(');
 
       // Procedural strata, cliff, talus, sastrugi, and far-canopy f16 + cache/gate optimizations.
       expect(wgsl).toContain(

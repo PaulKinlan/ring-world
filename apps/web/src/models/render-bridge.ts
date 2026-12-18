@@ -45,7 +45,16 @@ export type ModelsPortPayload =
 /** Pass interface matching `packages/render/src/models/pass.ts` (`ModelPass`). */
 export interface ModelsPassTaker {
   setInstances(packed: Float32Array, count: number): void;
-  setManifest?(manifest: ModelManifest, opts?: { readonly baseUrl?: string }): void;
+  setManifest?(
+    manifest: ModelManifest,
+    opts?: {
+      readonly baseUrl?: string;
+      readonly fetchBytes?: (
+        file: string,
+        entry: ModelManifest['models'][number],
+      ) => Promise<ArrayBuffer>;
+    },
+  ): void;
 }
 
 /** Pass interface matching `packages/render/src/craft/pass.ts` (`CraftPass`). */
@@ -241,7 +250,36 @@ export function attachModelsRenderBridge(
       const taker = takers[i];
       if (!taker || typeof taker.setManifest !== 'function') continue;
       try {
-        taker.setManifest(manifest, { baseUrl });
+        taker.setManifest(manifest, {
+          baseUrl,
+          async fetchBytes(file, entry) {
+            const load = async () => {
+              const response = await fetch(`${baseUrl}${file}`);
+              if (!response.ok) {
+                void response.body?.cancel().catch(() => {});
+                throw new Error(`model fetch ${response.status}: ${file}`);
+              }
+              return response.arrayBuffer();
+            };
+            // The pass latches its first request (#7166). Bound recovery to one
+            // retry for the two player hulls, never a per-frame fetch loop.
+            const tier = EXTERNAL_CRAFT_TIERS.find((t) => CRAFT_MODEL_IDS[t] === entry.id);
+            if (!tier) return load();
+            try {
+              return await load();
+            } catch (error) {
+              if (latestManifest?.manifest !== manifest || !takers.includes(taker)) throw error;
+              try {
+                return await load();
+              } catch (retryError) {
+                if (latestManifest?.manifest === manifest && takers.includes(taker)) {
+                  for (const fx of craftTakers) fx.setExternalModelTier(tier, false);
+                }
+                throw retryError;
+              }
+            }
+          },
+        });
       } catch (err) {
         safeObsError(err, { kind: 'render.models.manifest' });
       }

@@ -5,5 +5,5 @@
 - Source: tools/models/generate/glider-wing.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, glass
-- File: glider-wing.ed828daf.glb
+- File: glider-wing.c5e3854d.glb
 - Command: pnpm models import tools/models/generate/glider-wing.ts --id craft/glider-wing --kind craft --licence Arcward procedural --export buildGliderWingModel
