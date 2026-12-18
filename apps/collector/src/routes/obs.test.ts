@@ -290,11 +290,22 @@ describe('planBatch privacy and limits', () => {
     );
   });
   it('samples only one histogram per tokenless production batch without displacing AE points', async () => {
-    const hist = { k: 'hist', th: 'render', t: 1, count: 60, p50: 2, p95: 5, p99: 7, max: 9 } as const;
-    const body = JSON.stringify(batch([
-      { ...hist, n: 'render.interval' },
-      { ...hist, n: 'gpu.clouds' },
-    ]));
+    const hist = {
+      k: 'hist',
+      th: 'render',
+      t: 1,
+      count: 60,
+      p50: 2,
+      p95: 5,
+      p99: 7,
+      max: 9,
+    } as const;
+    const body = JSON.stringify(
+      batch([
+        { ...hist, n: 'render.interval' },
+        { ...hist, n: 'gpu.clouds' },
+      ]),
+    );
     for (const configured of [false, true]) {
       const prepare = vi.fn(() => ({ bind: vi.fn() }));
       const writeDataPoint = vi.fn();
@@ -305,7 +316,10 @@ describe('planBatch privacy and limits', () => {
         OBS_DB: { prepare, batch: vi.fn() },
         OBS_AE: { writeDataPoint },
       } as unknown as Env;
-      const res = await handleObs(new Request('https://arcward.app/_/obs', { method: 'POST', body }), env);
+      const res = await handleObs(
+        new Request('https://arcward.app/_/obs', { method: 'POST', body }),
+        env,
+      );
       expect(res.status).toBe(204);
       expect(writeDataPoint).toHaveBeenCalledTimes(2);
       expect(prepare).toHaveBeenCalledTimes(configured ? 0 : 1);
@@ -320,7 +334,17 @@ describe('planBatch privacy and limits', () => {
       t: 1,
       v: i,
     }));
-    const plan = await planBatch(batch(many), 'prod', 1);
+    const plan = await planBatch(
+      batch([
+        ...many,
+        { k: 'hist', n: 'sim.tick', th: 'sim', t: 1, count: 1, p50: 2, p95: 2, p99: 2, max: 2 },
+      ]),
+      'prod',
+      1,
+      undefined,
+      { d1HistIndex: many.length },
+    );
+    expect(plan.rows.filter((r) => r.table === 'hists')).toHaveLength(1);
     expect(plan.analytics).toHaveLength(250);
     expect(plan.rows.filter((r) => r.table === 'counts')).toHaveLength(10);
   });
