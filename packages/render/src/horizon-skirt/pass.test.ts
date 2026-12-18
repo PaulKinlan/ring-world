@@ -133,24 +133,24 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
   it('destroys partial albedo texture on resized uploadOverview OOM and preserves live state', async () => {
     const spec = ringSpecFromName('amber-hollow', presets.small).spec;
     const key1 = ringKey(spec);
-    const gpu = makeMockGpu({ failTextureOnCall: 4 });
+    const gpu = makeMockGpu({ failTextureOnCall: 5 });
     try {
       const pass = new OverviewSkirtPass();
       expect(pass.prepassBackground).toBe(true);
       await pass.init(gpu.device, spec);
 
-      // Initial 64x16 overview succeeds (textures #1 and #2).
+      // Initial 64x16 overview succeeds (fallback probe #1, overview textures #2 and #3).
       pass.uploadOverview(makeFullOverview(key1, 64, 16));
       expect(pass.ready).toBe(true);
-      expect(gpu.liveTextures).toEqual(new Set([1, 2]));
+      expect(gpu.liveTextures).toEqual(new Set([1, 2, 3]));
 
-      // Resized 128x32 overview creates albedo (#3) then throws OOM on heights (#4):
-      // #3 must be destroyed cleanly while #1 and #2 stay alive (no stale destroyed views).
+      // Resized 128x32 overview creates albedo (#4) then throws OOM on heights (#5):
+      // #4 must be destroyed cleanly while #1..#3 stay alive (no stale destroyed views).
       expect(() => pass.uploadOverview(makeFullOverview(key1, 128, 32))).toThrow(
-        /createTexture #4/,
+        /createTexture #5/,
       );
-      expect(gpu.liveTextures).toEqual(new Set([1, 2]));
-      expect(gpu.destroyedTextures).toEqual([3]);
+      expect(gpu.liveTextures).toEqual(new Set([1, 2, 3]));
+      expect(gpu.destroyedTextures).toEqual([4]);
 
       pass.destroy();
       expect(gpu.liveTextures.size).toBe(0);
@@ -486,6 +486,7 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
       pass2.uploadOverview(makeFullOverview(key1, 32, 8));
       expect(() => pass2.destroy()).not.toThrow();
       expect(destroyed).toEqual([
+        'ocean-probe.fallback',
         'buf',
         'buf',
         'horizon-skirt overview albedo',
@@ -502,7 +503,9 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     expect(skirtBodyWgsl).toContain('fn skirtSafeNormalize(');
     expect(skirtBodyWgsl).toContain('inverseSqrt(max(len2, 1e-12))');
     expect(skirtBodyWgsl).not.toContain('pow(');
-    expect(skirtBodyWgsl).toContain('select(0.0, exp2(log2(max(omr, 1e-6)) * 2.2), omr > 1e-6)');
+    expect(OVERVIEW_SKIRT_SHADER_WGSL).toContain(
+      'select(0.0, exp2(log2(max(omr, 1e-4)) * 2.2), omr > 1e-4)',
+    );
     expect(skirtBodyWgsl).toContain('fn skirtClampHdr(');
     expect(skirtBodyWgsl).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
     expect(skirtBodyWgsl).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20))');
@@ -1017,7 +1020,7 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
       expect(wgsl).toContain(
         'let sunColLitH = skvec3(sunCol * select(1.0, 1024.0 / max(sunPeak, 1024.0), sunPeak > 1024.0));',
       );
-      expect(wgsl).toContain('let fresnelH = skf16(0.02) + skf16(0.98) * (omv2H * omv2H * omvH);');
+      expect(wgsl).toContain('let unifiedOcean = evaluateUnifiedOceanSurface(');
       expect(wgsl).toContain('return vec4<f32>(skirtClampHdr(vec3<f32>(colourH)), 1.0);');
     }
 
