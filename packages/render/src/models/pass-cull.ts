@@ -121,13 +121,6 @@ export function prepareModelsFrame(
   const frameUniforms = ctx.frameUniforms;
   if (!frameUniforms) return 0;
 
-  if (mesh.store) {
-    const ev = mesh.store.stats.evictions;
-    if (ev !== mesh.lastEvictions) {
-      mesh.lastEvictions = ev;
-      mesh.requested.fill(0);
-    }
-  }
   const t0 = performance.now();
 
   // Camera basis and frustum, from the view (camera.ts viewProjection conventions).
