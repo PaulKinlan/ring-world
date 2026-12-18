@@ -86,6 +86,8 @@ export interface InputOptions {
 export interface InputHandle {
   /** Replace bindings and release held keys. Priority codes get first refusal before UI shortcuts. */
   setBindings(b: Bindings, priorityKeys?: ReadonlySet<string>): void;
+  /** Whether the current effective bindings reserve this physical code for gameplay. */
+  hasBinding(code: string): boolean;
   /**
    * Release every held key, mouse/touch drag, touch stick, virtual button, and gamepad
    * bit without dispatching a synthetic window `blur`. Preserves monotonic look, wheel,
@@ -1256,6 +1258,9 @@ export function startInput(
       return () => {
         stickListeners.delete(listener);
       };
+    },
+    hasBinding(code) {
+      return map.has(code);
     },
     setBindings(b: Bindings, priority?: ReadonlySet<string>): void {
       if (stopped) return;
