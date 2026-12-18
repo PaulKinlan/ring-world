@@ -13,14 +13,14 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "lint": "biome check .",
-    "test": "vitest run --passWithNoTests && vitest run --config vitest.copy.config.ts",
-    "test:node": "vitest run --project node --project node-build --passWithNoTests",
-    "test:browser": "vitest run --project chromium-isolated --passWithNoTests && vitest run --config vitest.copy.config.ts --project chromium --passWithNoTests",
-    "flags:doc": "vitest run -u --project node src/skeleton/flags-doc.test.ts",
+    "test": "node ../../tools/check/src/run-vitest.ts run --passWithNoTests && node ../../tools/check/src/run-vitest.ts run --config vitest.copy.config.ts",
+    "test:node": "node ../../tools/check/src/run-vitest.ts run --project node --project node-build --passWithNoTests",
+    "test:browser": "node ../../tools/check/src/run-vitest.ts run --project chromium-isolated --passWithNoTests && node ../../tools/check/src/run-vitest.ts run --config vitest.copy.config.ts --project chromium --passWithNoTests",
+    "flags:doc": "node ../../tools/check/src/run-vitest.ts run -u --project node src/skeleton/flags-doc.test.ts",
     "dev": "node dev/serve.ts",
     "wb": "node dev/serve.ts --wb",
     "build": "vite build",
-    "bench:lifecycle": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-vm-modules\" vitest bench --run --project \"node (bench)\" src/bench/boot-lifecycle.bench.ts"
+    "bench:lifecycle": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-vm-modules\" node ../../tools/check/src/run-vitest.ts bench --run --project \"node (bench)\" src/bench/boot-lifecycle.bench.ts"
   },
   "dependencies": {
     "@arcward/capabilities": "workspace:*",

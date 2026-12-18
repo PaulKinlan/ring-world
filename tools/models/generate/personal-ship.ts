@@ -10,6 +10,7 @@
 //   origin at the centre of the model's base (landing skids rest on y = 0, symmetric in z,
 //   centred fore/aft in x). Counter-clockwise outward triangles, one material id per vertex.
 import { MODEL_LIMITS, type ModelLimits, type SourceMesh } from '@arcward/core';
+import { wingFences, wingStations } from './craft-surfaces.ts';
 
 export type { ModelLimits, SourceMesh };
 
@@ -603,14 +604,13 @@ function buildWingsAndWinglets(acc: MeshAccumulator): void {
     return r;
   };
 
-  const wingStations: readonly [number, number, number, number, number, number][] = [
-    [0.82, 0.78, -3.18, 0.99, 0.21, 0.05],
-    [1.38, 0.05, -3.16, 1.0, 0.17, 0.04],
-    [2.05, -0.78, -3.1, 1.02, 0.13, 0.03],
-    [2.65, -1.36, -3.02, 1.05, 0.095, 0.02],
-    [2.98, -1.56, -2.96, 1.07, 0.075, 0.015],
-  ];
-
+  for (const rings of wingFences()) {
+    addMirroredLoftedSolid(acc, rings, () => M.trim, {
+      frontCapMat: M.trim,
+      backCapMat: M.trim,
+      creaseDeg: 30,
+    });
+  }
   const wingRings = wingStations.map(([side, lx, tx, zc, ht, cb]) =>
     airfoilRing(side, lx, tx, zc, ht, cb),
   );
@@ -827,7 +827,7 @@ function buildRearThrusterBell(acc: MeshAccumulator): void {
   ];
 
   const bellRings = bellProfile.map(([fwd, r, flute]) => makeCircleRing(fwd, r, flute));
-  addLoftedSolid(acc, bellRings, (ringIdx) => at(bellProfile, ringIdx)[3], {
+  addLoftedSolid(acc, bellRings, (i, j) => (i < 3 && j % 4 < 2 ? M.trim : at(bellProfile, i)[3]), {
     frontPole: shipPt(-3.72, 0, cUp),
     frontCapMat: M.trim,
     backPole: shipPt(-3.82, 0, cUp),
