@@ -19,6 +19,7 @@ import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
+import { berthSource } from './berth-source.ts';
 import { harborSites } from './harbor.ts';
 import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
 import {
@@ -178,7 +179,8 @@ async function defaultFetchManifest(baseUrl: string): Promise<ModelManifest | nu
  * Attaches the `?flags=models` world-site & craft-model instance feeder to a running `App`.
  */
 export function attachModels(
-  app: Pick<App, 'spec' | 'sim' | 'address' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'sim' | 'address' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> &
+    Partial<Pick<App, 'flags'>>,
   opts: AttachModelsOptions = {},
 ): ModelsController {
   const safeOpts: AttachModelsOptions =
@@ -413,7 +415,9 @@ export function attachModels(
         maxDistM,
         // Reserve the last slot for the player's hull even in a dense port.
         maxInstances: hull ? maxInstances - 1 : maxInstances,
-        fixtures: harborSites(activeRingKey, safeOpts.renderWater === true),
+        fixtures:
+          berths?.fixtures(cam.pos, activeCraft) ??
+          harborSites(activeRingKey, safeOpts.renderWater === true),
       },
     );
 
@@ -435,6 +439,8 @@ export function attachModels(
     sender?.sendInstances(activeRingKey, packedScratch, count);
     return count;
   };
+
+  const berths = berthSource(app, refresh);
 
   let manifestRequest: Promise<void> | null = null;
   const updateCraft = (tier: CraftTier, mounted: boolean): void => {
@@ -472,6 +478,7 @@ export function attachModels(
     offRingChange = app?.onRingChange?.((next) => {
       if (stopped || !next?.spec) return;
       const prevRingKey = activeRingKey;
+      berths?.clear();
       activeCraft = null;
       craftView.reset();
       activeSpec = next.spec;

@@ -9,6 +9,8 @@ import { FLIGHT_OVERDRIVE_EVENT, type FlightOverdriveHudDetail } from '@arcward/
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
+import { registerCraftBridge } from '../craft/bridge.ts';
+import { dockFixtures } from '../starship-docks/berths.ts';
 import { attachStarshipHangar } from './boot.ts';
 import { STARSHIP_HANGAR_FLAG, type StarshipHangarController } from './types.ts';
 
@@ -76,6 +78,51 @@ describe('starship-hangar browser DOM, :has() yield, WCAG AA, forced-colors & gu
     }
     document.documentElement.classList.remove('aw-clean');
     document.body.classList.remove('aw-clean');
+  });
+
+  it('visits a berth in free flight, departs by personal ship and returns without held input', () => {
+    const { app, sentSim } = makeBrowserApp(ringSpecFromName('solaris-deck').spec);
+    const releaseAll = vi.fn();
+    let changeRing: (() => void) | undefined;
+    Object.assign(app, {
+      flags: [STARSHIP_HANGAR_FLAG, 'models', 'craft'],
+      input: { releaseAll },
+      onRingChange(listener: (next: Pick<App, 'spec' | 'address'>) => void) {
+        changeRing = () =>
+          listener({ spec: ringSpecFromName('next-deck').spec, address: app.address });
+        return () => {
+          changeRing = undefined;
+        };
+      },
+    });
+    const unregister = registerCraftBridge(app, {
+      setCraftTier: (tier) => app.sim?.send({ v: 1, type: 'setCraftTier', tier }),
+      setCraftReducedMotion: vi.fn(),
+    });
+    activeCtrl = attachStarshipHangar(app, { initialOpen: true });
+    const inspect = () =>
+      document.querySelector<HTMLButtonElement>('[data-berth="craft/orbital-shuttle"]')?.click();
+    inspect();
+    expect(activeCtrl.open).toBe(false);
+    expect(sentSim.at(-2)).toMatchObject({ type: 'setCraftTier', tier: 'none' });
+    const first = sentSim.at(-1);
+    expect(first).toMatchObject({ type: 'teleport' });
+    activeCtrl.setOpen(true);
+    document.querySelector<HTMLButtonElement>('[data-action="depart"]')?.click();
+    expect(activeCtrl.open).toBe(false);
+    expect(sentSim.at(-3)).toMatchObject({ type: 'setMode', mode: 'walk' });
+    expect(sentSim.at(-2)).toMatchObject({ type: 'teleport' });
+    expect(sentSim.at(-2)).not.toEqual(first);
+    expect(sentSim.at(-1)).toMatchObject({ type: 'setCraftTier', tier: 'ship' });
+    activeCtrl.setOpen(true);
+    inspect();
+    expect(sentSim.at(-1)).toEqual(first);
+    expect(releaseAll.mock.calls.length).toBeGreaterThanOrEqual(3);
+    if (first?.type !== 'teleport') throw new Error('Expected inspection teleport');
+    expect(dockFixtures(app, first.pos, false)).toHaveLength(6);
+    changeRing?.();
+    expect(dockFixtures(app, first.pos, false)).toBeUndefined();
+    unregister();
   });
 
   it('mounts non-overlapping collapsible card + native <dialog>, yields via :has(), meets WCAG AA & forced-colors, and enforces all keyboard/dialog/Clean-View guards', async () => {
