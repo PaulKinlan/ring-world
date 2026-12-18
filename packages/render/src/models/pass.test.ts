@@ -2,6 +2,7 @@
 // 2-frame deferred instanceBuffer retirement, and initGen/OOM rollback tests for ModelPass (#1432).
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import {
   type DecodedModel,
   emptyViewState,
@@ -37,6 +38,14 @@ import {
   ModelPass,
   modelOneillBandPairCount,
 } from './pass.ts';
+import {
+  createModelMeshState,
+  destroyModelMeshResources,
+  hasDrawableShadowMesh,
+  rebuildModelStore,
+  resolveModelRadius,
+  storeBuffersFor,
+} from './pass-mesh.ts';
 import {
   CRAFT_ATTITUDE_PR_IDX,
   CRAFT_ATTITUDE_SLOT_IDX,
@@ -447,6 +456,87 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(pass.stats.drawsLit).toBe(2);
 
     pass.destroy();
+  });
+
+  it.each(['reject', 'throw'])('recovers a visible GLB after a fetch %s without rebuilding', async (failure) => {
+    const dir = resolve(import.meta.dirname, '../../../../assets/models');
+    const manifest = JSON.parse(readFileSync(resolve(dir, 'manifest.json'), 'utf8')) as ModelManifest;
+    const gpu = makeMockGpu();
+    const pass = new ModelPass({ lodBandOctaves: 0 });
+    await pass.init(gpu.device, RING);
+    let attempts = 0;
+    pass.setManifest(manifest, {
+      fetchBytes(file) {
+        if (++attempts === 1) {
+          if (failure === 'throw') throw new Error('offline');
+          return Promise.reject(new Error('offline'));
+        }
+        return Promise.resolve(Uint8Array.from(readFileSync(resolve(dir, file))).buffer);
+      },
+    });
+    pass.setInstances(packInstances(1), 1);
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(10);
+    try {
+      pass.encode(gpu.makeCtx({ frameSeq: 1 }));
+      await setImmediate();
+      clock.mockReturnValue(1009);
+      pass.encode(gpu.makeCtx({ frameSeq: 2 }));
+      expect(attempts).toBe(1);
+      expect(pass.stats.drawsLit).toBe(0);
+      clock.mockReturnValue(1010);
+      pass.encode(gpu.makeCtx({ frameSeq: 3 }));
+      await setImmediate();
+      pass.encode(gpu.makeCtx({ frameSeq: 4 }));
+      expect(attempts).toBe(2);
+      expect(pass.stats.drawsLit).toBe(1);
+    } finally {
+      clock.mockRestore();
+      pass.destroy();
+    }
+  });
+
+  it('shares bounded retries across lookups and ignores late failures from replaced stores', async () => {
+    const state = createModelMeshState(null);
+    state.device = makeMockGpu().device;
+    const path = resolve(import.meta.dirname, '../../../../assets/models/manifest.json');
+    state.manifest = JSON.parse(readFileSync(path, 'utf8')) as ModelManifest;
+    let rejectStale!: (err: Error) => void;
+    const stale = new Promise<ArrayBuffer>((_, reject) => {
+      rejectStale = reject;
+    });
+    state.manifestOpts = { fetchBytes: () => stale };
+    rebuildModelStore(state);
+    resolveModelRadius(state, 0);
+    const fetchBytes = vi.fn(async () => { throw new Error('offline'); });
+    state.manifestOpts = { fetchBytes };
+    rebuildModelStore(state);
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    try {
+      storeBuffersFor(state, 0, 1);
+      await setImmediate();
+      clock.mockReturnValue(500);
+      rejectStale(new Error('old store'));
+      await setImmediate();
+      for (const [attempt, due] of [1000, 3000, 7000].entries()) {
+        clock.mockReturnValue(due - 1);
+        resolveModelRadius(state, 0);
+        expect(fetchBytes).toHaveBeenCalledTimes(attempt + 1);
+        clock.mockReturnValue(due);
+        hasDrawableShadowMesh(state, 0);
+        storeBuffersFor(state, 0, 0);
+        await setImmediate();
+        expect(fetchBytes).toHaveBeenCalledTimes(attempt + 2);
+      }
+      clock.mockReturnValue(1_000_000);
+      resolveModelRadius(state, 0);
+      expect(fetchBytes).toHaveBeenCalledTimes(4);
+      rebuildModelStore(state);
+      resolveModelRadius(state, 0);
+      expect(fetchBytes).toHaveBeenCalledTimes(5);
+    } finally {
+      clock.mockRestore();
+      destroyModelMeshResources(state);
+    }
   });
 
   it('streams real published .glb models via setManifest() + ModelStore and draws directly from GPU buffers (#1434)', async () => {
