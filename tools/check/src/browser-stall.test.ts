@@ -1,13 +1,8 @@
+import childProcess, { type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { runStreaming } from './run-check.ts';
-
-const spawn = vi.hoisted(() => vi.fn());
-vi.mock('node:child_process', async (original) => ({
-  ...(await original<typeof import('node:child_process')>()),
-  spawn,
-}));
+import { runStreaming } from './run-streaming.ts';
 
 const limit = 8 * 60_000;
 function fixture(browser = true) {
@@ -17,7 +12,7 @@ function fixture(browser = true) {
     stdout: new PassThrough(),
     stderr: new PassThrough(),
   });
-  spawn.mockReturnValue(child);
+  vi.spyOn(childProcess, 'spawn').mockReturnValue(child as unknown as ChildProcess);
   const controller = new AbortController();
   const result = runStreaming('fixture', 'node', [], {}, browser ? controller.signal : undefined);
   return { child, controller, result };
@@ -36,7 +31,11 @@ it.skipIf(process.platform === 'win32')(
   'bounds silence, not suite duration, and fails even on a late zero exit',
   async () => {
     const { child, result } = fixture();
-    expect(spawn).toHaveBeenCalledWith('node', [], expect.objectContaining({ detached: true }));
+    expect(childProcess.spawn).toHaveBeenCalledWith(
+      'node',
+      [],
+      expect.objectContaining({ detached: true }),
+    );
     vi.advanceTimersByTime(limit - 1);
     child.stdout.write('progress\n');
     vi.advanceTimersByTime(limit - 1);
