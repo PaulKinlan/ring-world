@@ -94,10 +94,8 @@ export interface InputHandle {
    * and discrete press-counter totals; no-op when stopped.
    */
   releaseAll(timeMs?: number): void;
-  /**
-   * Shift fly speed by `notches` wheel steps (positive speeds up, negative slows down) and
-   * immediately publish the snapshot. No-op when stopped, zero, or non-finite.
-   */
+  /** Shift fly speed by wheel steps (+ faster, − slower) and publish immediately.
+   * No-op when stopped or given zero or non-finite steps. */
   adjustSpeed(notches: number): void;
   /**
    * Add look movement from a source outside this capture (device orientation, design 43):
@@ -1259,9 +1257,7 @@ export function startInput(
         stickListeners.delete(listener);
       };
     },
-    hasBinding(code) {
-      return map.has(code);
-    },
+    hasBinding: (code) => map.has(code),
     setBindings(b: Bindings, priority?: ReadonlySet<string>): void {
       if (stopped) return;
       map = compileBindings(b);
