@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { resolveGpuScriptHeadless, standaloneBrowserLaunchOptions } from '../src/runner.ts';
+import { assertNonUniformCapture, decodePng } from '../visual/png.ts';
 
 const FALLBACK_BUDGET_MODELS_GPU_MS = 0.8;
 
@@ -173,7 +174,11 @@ async function main(): Promise<void> {
           wb?.stepFrames(3);
         }, shot.state);
         await page.waitForTimeout(80);
-        await page.screenshot({ path: join(outDir, shot.file) });
+        const png = await page.screenshot({ path: join(outDir, shot.file) });
+        const adapter = await page.evaluate(
+          () => (globalThis as { __modelsWorkbench?: ModelsWbHandle }).__modelsWorkbench?.stats().adapter,
+        );
+        assertNonUniformCapture(decodePng(png), shot.file, adapter ?? 'unknown');
       }
     }
 
