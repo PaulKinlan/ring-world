@@ -2,6 +2,7 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../../keyboard-guards.ts';
 import type { SharedRafHandle } from '../../shared/raf-loop.ts';
+import type { FeatureFlag } from '../../skeleton/flags.ts';
 import type { BuildAim } from '../aim.ts';
 import type { BuildingAudioCreator } from '../audio.ts';
 import type { BuildingBiomeMaterialHint } from '../biome-hints.ts';
@@ -73,6 +74,8 @@ export interface BuildingBridgeController {
 }
 
 export interface AttachBuildingOptions {
+  /** Override the discovered page registry for isolated bridge fixtures. */
+  readonly registeredFlags?: readonly FeatureFlag[];
   readonly doc?: Document;
   readonly win?: Window;
   readonly store?: BuildingStore;

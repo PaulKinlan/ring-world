@@ -167,6 +167,15 @@ function makeFakeApp(initialName = 'verdant-halo') {
 }
 
 describe('building/boot (#1382)', () => {
+  it('does not treat an unregistered URL token as a resolved feature', () => {
+    const { app } = makeFakeApp();
+    const ctrl = attachBuildingBridge(
+      { ...app, flags: ['building', 'sidekick', 'sidekick-build'] },
+      { registeredFlags: [], store: createMemoryBuildingStore() },
+    );
+    expect(ctrl.placePartAt('arch', { ts0: 0, s: 10, u: 0, h: 10 })).toBe(false);
+    ctrl.stop();
+  });
   it('gates direct choices, placement and both cycle directions, not saved materials', () => {
     const store = createMemoryBuildingStore();
     const pos = { ts0: 0, s: 10, u: 0, h: 10 };
@@ -182,7 +191,18 @@ describe('building/boot (#1382)', () => {
       const { app } = makeFakeApp();
       const ctrl = attachBuildingBridge(
         { ...app, flags },
-        { doc: env.doc as unknown as Document, win: env.win as unknown as Window, store },
+        {
+          doc: env.doc as unknown as Document,
+          win: env.win as unknown as Window,
+          store,
+          registeredFlags: [
+            {
+              name: 'sidekick-build',
+              task: 'web-sidekick-build-integration',
+              turnsOn: 'Build jobs',
+            },
+          ],
+        },
       );
       const hud = () =>
         env.events.filter((e) => e.type === BUILDING_HUD_EVENT).at(-1)?.detail as BuildingHudDetail;
