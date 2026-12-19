@@ -714,6 +714,7 @@ function updateHud(): void {
 
 let lastT = performance.now();
 let hudTick = 0;
+let pendingCaptures = 0;
 
 function tick(now: number): void {
   const dt = Math.min(0.1, Math.max(0, (now - lastT) * 0.001));
@@ -721,8 +722,11 @@ function tick(now: number): void {
   if (orbitToggle.checked && !dragging && params.get('bench') !== '1') {
     yaw += dt * 0.45;
   }
-  updateView();
-  renderer.frame(now);
+  // Don't queue more frames behind a slow software readback between inspection shots.
+  if (pendingCaptures === 0) {
+    updateView();
+    renderer.frame(now);
+  }
   hudTick += 1;
   if (hudTick % 12 === 0) updateHud();
   requestAnimationFrame(tick);
@@ -813,7 +817,10 @@ const control: WorkbenchControl = {
   async capturePng() {
     if (params.get('bench') !== '1') throw new Error('capturePng requires ?bench=1');
     updateView();
-    const { width, height, rgba } = await captureFrame(renderer);
+    pendingCaptures++;
+    const { width, height, rgba } = await captureFrame(renderer).finally(() => {
+      pendingCaptures--;
+    });
     const image = document.createElement('canvas');
     image.width = width;
     image.height = height;
