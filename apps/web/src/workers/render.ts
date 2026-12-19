@@ -11,7 +11,7 @@ if (self.name === 'gpu-trace') {
     'message',
     (event: MessageEvent<OffscreenCanvas>) => {
       self.postMessage('worker: started');
-      void import('../gpu-trace/probe.ts')
+      void import('./render-boot.ts')
         .then(({ traceGpu }) =>
           traceGpu(navigator.gpu, event.data, (line) => self.postMessage(line)),
         )
