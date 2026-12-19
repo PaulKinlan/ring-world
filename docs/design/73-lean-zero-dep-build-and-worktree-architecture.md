@@ -84,17 +84,24 @@ flowchart LR
   3. `join(os.homedir(), '.cache', 'arcward')` (fallback to `join(os.tmpdir(), 'arcward-cache-<uid>')` when `homedir()` is unavailable or unwritable).
 - Control Vitest's `fsModuleCache` cleanly via `resolveVitestCacheConfig(pkgKey, options)`:
   - When `ARCWARD_EPHEMERAL_CACHE=1`, `ARCWARD_VITEST_FS_CACHE=0`, or `CI=true`: set `fsModuleCache: false` (zero on-disk module transform cache created).
-  - Otherwise: set `fsModuleCache: true` and `fsModuleCachePath: join(cacheRoot, 'vitest-fs', pkgKey)` — **outside `node_modules/`** and shared across worktrees on the same host.
+  - Otherwise: set `fsModuleCache: true` and `fsModuleCachePath: join(cacheRoot, 'vitest', pkgKey)` — **outside `node_modules/`** and shared across worktrees on the same host.
   - Set Vite's `cacheDir` for `browserTest()` to `join(cacheRoot, 'vite', `${pkgKey}-${isolated ? 'isolated' : 'copy'}`)` unless an explicit `opts.cacheDir` is passed (preserving the override hook tested in `packages/testkit/src/index.test.ts`).
 - Wire `resolveVitestCacheConfig()` into **both** `nodeTest()` and `browserTest()` inside `packages/testkit/src/browser.ts` (covering all 20 `@arcward/testkit`-backed configs automatically).
 - Update the **10 standalone `vitest.config.ts` files** that do not import `@arcward/testkit` (`apps/collector`, `packages/core`, `packages/capabilities`, `packages/perfkit`, `tools/bench`, `tools/check`, `tools/logs`, `tools/models`, `tools/new-package`, `tools/trace` — note that `packages/core` and `packages/testkit` are both Layer 0, so Layer 0 packages must **never** import `@arcward/testkit` per `tools/check/src/layers.ts`):
   - Disable `fsModuleCache` by default (`fsModuleCache: process.env.ARCWARD_VITEST_FS_CACHE === '1'`) or route `fsModuleCachePath` via a 4-line `node:os`/`node:path` expression when explicitly opted in. None of these standalone packages ever write into `node_modules/.vitest-cache`.
 
-#### 3.1.2 Automatic `<= 512 MB` LRU Eviction & `pnpm clean:caches` (`tools/check/src/cache-prune.ts`)
-- Add a focused `<= 600` LOC module `tools/check/src/cache-prune.ts` (keeping `tools/check/src/run-check.ts` well below its `700` LOC god-file cap):
-  - **`evictCacheLru({ rootDir, maxBytes = 512 * 1024 * 1024, dryRun })`:** Scans cache entries (files / leaf package cache buckets) by `mtimeMs`/`atimeMs` ascending and unlinks oldest entries until total size is `<= maxBytes` (default **512 MiB**). Safe under concurrent worktrees (ignores `ENOENT`/`EBUSY` races).
-  - **Automatic hook in `run-check.ts`:** Invokes a fast non-blocking LRU sweep (`<= 512 MB`) over `<cacheRoot>/{vitest-fs,vite}` and deletes any stray `<repoRoot>/node_modules/.vitest-cache` / `<repoRoot>/node_modules/.vite-vitest-*` left from older branches before returning.
-  - **CLI (`pnpm clean:caches`):** Added to root `package.json` `scripts` (`"clean:caches": "node tools/check/src/cache-prune.ts"`). Supports `--dry-run`, `--max-mb=<N>` (default `512`, or `0` to purge all), and `--all` (also prunes local `.turbo/cache`, stray `node_modules/.vitest-cache`, `node_modules/.vite*`, `apps/web/node_modules/.cache/arcward-wb`, and stale `os.tmpdir()/arcward-collector-*` directories older than 1 hour).
+#### 3.1.2 Automatic cache pruning & `pnpm clean:caches` (`tools/check/src/cache-prune.ts`)
+
+`run-check.ts` and `pnpm clean:caches` both call `pruneBuildCaches()`. Within each bucket, it removes files oldest modification first until it reaches the target or runs out of eligible files. Files modified in the last 10 minutes are protected by default, so a bucket can stay over target.
+
+| Default bucket | Directories | Default target | CLI override |
+| --- | --- | ---: | --- |
+| Vitest/Vite | `<cacheRoot>/vitest` and `<cacheRoot>/vite` combined | 512 MiB | `--vitest-max-mb=N` or `--max-mb=N` |
+| Turbo/DAG | `.turbo/cache`, `<cacheRoot>/dag` and any configured shared Turbo cache | 1024 MiB | `--turbo-max-mb=N` |
+| Legacy | Root `node_modules/.vitest-cache` and `node_modules/.vite-vitest-*` | 0 MiB | — |
+| Wrangler | Collector observability traces and collector/web `.wrangler/tmp` (not D1) | 64 MiB | `--observability-max-mb=N` |
+
+`pnpm clean:caches --dry-run --max-mb=0` previews the normal sweep with only the Vitest/Vite target set to zero. It still protects recent files. `--all` adds a zero-target bucket for `os.tmpdir()` directories named `arcward-collector-*` or `arcward-csp-*` and `apps/web/node_modules/.cache/arcward-wb`, with a one-hour minimum file age. `--force` removes both age limits across the selected buckets without changing their targets.
 
 #### 3.1.3 Ephemeral `apps/collector` Test `.wrangler` State Isolation
 - Audit and harden `apps/collector/src/test/{worker.ts,global-setup.ts,d1-template.ts}`:
