@@ -113,8 +113,8 @@ export interface StreamApplyResult {
 export interface ApplyBuildStepStreamOptions {
   /** Job identity bound to the owner's local session task. */
   readonly job: Pick<BuildJob, 'ownerId' | 'sidekick' | 'id' | 'taskId'>;
-  /** Optional feature flags; when supplied, requires both `sidekick` and `sidekick-build`. */
-  readonly flags?: readonly string[];
+  /** Optional activation guard (wired to `?flags=sidekick-build` by #7205; defaults to `true`). */
+  readonly enabled?: boolean;
   /** Incremental applier invoked immediately for each validated step. */
   readonly applyStep: StepApplier;
   /** Optional custom step validator (defaults to `validateBuildStep`). */
@@ -135,11 +135,6 @@ export interface ApplyBuildStepStreamOptions {
   readonly nowMs?: () => number;
   /** Optional job start timestamp in ms (defaults to `nowMs()` at call entry). */
   readonly startedAtMs?: number;
-}
-
-/** Design 77: sidekick-build streaming stays behind `?flags=sidekick-build` (which needs `sidekick`). */
-export function isSidekickBuildStreamEnabled(flags: readonly string[]): boolean {
-  return flags.includes('sidekick') && flags.includes('sidekick-build');
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -248,9 +243,9 @@ export async function applyBuildStepStream(
     emitJobState();
   }
 
-  if (options.flags !== undefined && !isSidekickBuildStreamEnabled(options.flags)) {
+  if (options.enabled === false) {
     phase = 'failed';
-    reason = 'flag_disabled';
+    reason = 'disabled';
     return {
       job: snapshot(),
       appliedSteps: 0,

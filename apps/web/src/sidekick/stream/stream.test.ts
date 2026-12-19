@@ -17,7 +17,6 @@ import {
   DEFAULT_MAX_LINE_CHARS,
   isBlueprint,
   isBuildStep,
-  isSidekickBuildStreamEnabled,
   LAYOUT_SCRIPT_MAX_BYTES,
   type NdjsonLine,
   type NdjsonReadOptions,
@@ -193,11 +192,7 @@ describe('sidekick stream contract mirror and guards', () => {
     expect(validateBuildStep(validScript).ok).toBe(true);
   });
 
-  it('gates streaming behind both sidekick and sidekick-build flags', async () => {
-    expect(isSidekickBuildStreamEnabled(['sidekick', 'sidekick-build'])).toBe(true);
-    expect(isSidekickBuildStreamEnabled(['sidekick'])).toBe(false);
-    expect(isSidekickBuildStreamEnabled(['sidekick-build'])).toBe(false);
-
+  it('fails closed without reading the stream when disabled', async () => {
     let readAttempted = false;
     const stream = new ReadableStream<Uint8Array>(
       {
@@ -215,7 +210,7 @@ describe('sidekick stream contract mirror and guards', () => {
 
     const result = await applyBuildStepStream(stream, {
       job: BASE_JOB,
-      flags: ['sidekick'],
+      enabled: false,
       applyStep,
       obs: recorder,
     });
@@ -224,7 +219,7 @@ describe('sidekick stream contract mirror and guards', () => {
     expect(readAttempted).toBe(false);
     expect(applyStep).not.toHaveBeenCalled();
     expect(result.job.phase).toBe('failed');
-    expect(result.job.reason).toBe('flag_disabled');
+    expect(result.job.reason).toBe('disabled');
     expect(hists.size).toBe(0);
     expect(counts.size).toBe(0);
   });
@@ -335,7 +330,7 @@ describe('applyBuildStepStream', () => {
 
     const runPromise = applyBuildStepStream(stream, {
       job: BASE_JOB,
-      flags: ['sidekick', 'sidekick-build'],
+      enabled: true,
       jobSink,
       onProgress: (state) => progressCalls.push(state),
       obs: recorder,

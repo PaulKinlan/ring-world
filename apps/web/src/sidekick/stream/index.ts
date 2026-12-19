@@ -2,7 +2,6 @@
 export {
   type ApplyBuildStepStreamOptions,
   applyBuildStepStream,
-  isSidekickBuildStreamEnabled,
   LAYOUT_SCRIPT_MAX_BYTES,
   SIDEKICK_JOB_FIRST_CHANGE_MS,
   SIDEKICK_JOB_FIRST_REPLY_MS,

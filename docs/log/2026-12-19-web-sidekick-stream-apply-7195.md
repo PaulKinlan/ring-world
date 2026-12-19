@@ -27,10 +27,11 @@ Implemented incremental NDJSON build-step streaming and application under
   land on `main`, at which point this mirror swaps to `@arcward/core` and `../jobs`.
 - `apps/web/src/sidekick/stream/index.ts` — Barrel exporting the stream module API.
 - `apps/web/src/sidekick/stream/stream.test.ts` — 11 Node unit tests covering contract mirror
-  guards, flag gating, 1- and 2-byte UTF-8/CRLF chunk splits, oversize-line DoS protection,
-  pre-EOF incremental apply, skip-and-count resilience, all-skipped failure, mid-stream and
-  pre-aborted `AbortSignal` cancellation on both `ReadableStream` and `AsyncIterable`, custom
-  validators, fatal apply stops, stream transport resets, and exact metric timing/counters.
+  guards, `enabled: false` fail-closed gating (URL flag registration is owned by #7205), 1- and
+  2-byte UTF-8/CRLF chunk splits, oversize-line DoS protection, pre-EOF incremental apply,
+  skip-and-count resilience, all-skipped failure, mid-stream and pre-aborted `AbortSignal`
+  cancellation on both `ReadableStream` and `AsyncIterable`, custom validators, fatal apply
+  stops, stream transport resets, and exact metric timing/counters.
 
 ## Verification
 
