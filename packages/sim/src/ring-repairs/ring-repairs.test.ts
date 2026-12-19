@@ -1,7 +1,14 @@
 import { absS, createRepairSet, type RingFault, type RingSpec } from '@arcward/core';
 import { artificialSegmentMasks, timeForDayFraction } from '@arcward/light';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { ringContext, ringFaults } from '@arcward/worldgen';
+import {
+  ensureGeneratorForSpec,
+  getWorldGenerator,
+  registerWorldGenerator,
+  ringContext,
+  ringFaults,
+  unregisterWorldGenerator,
+} from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { createWorld, setRing } from '../core/world.ts';
 import {
@@ -28,6 +35,31 @@ function failingSquaresRing(): RingSpec {
 }
 
 describe('sim-ring-repairs (#4936)', () => {
+  it('does not retain a cold terrain survey in the world repair log', async () => {
+    const generator = 'desert-dunes-v1';
+    const previous = getWorldGenerator(generator);
+    unregisterWorldGenerator(generator);
+    try {
+      const spec = {
+        ...ringSpecFromName('amber-hollow', presets.small).spec,
+        generator,
+        condition: 'failing' as const,
+      };
+      const world = createWorld();
+      setRing(world, spec, { ts0: 0, s: 0, u: 0, h: 10 }, [0, 0]);
+      const cold = getRingRepairLog(world);
+      await ensureGeneratorForSpec(spec);
+      const loaded = getRingRepairLog(world);
+      expect(cold.faults).toEqual([]);
+      expect(loaded.faults.length).toBeGreaterThan(0);
+      expect(loaded.faults).toEqual(ringFaults(ringContext(spec)));
+      expect(getRingRepairLog(world)).toBe(loaded);
+    } finally {
+      unregisterWorldGenerator(generator);
+      if (previous.id === generator) registerWorldGenerator(previous);
+    }
+  });
+
   it('accumulates repair work, persists across local save snapshots, and refuses unknown faults', () => {
     const spec = failingSquaresRing();
     const ctx = ringContext(spec);

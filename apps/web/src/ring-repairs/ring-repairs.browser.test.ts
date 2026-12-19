@@ -5,8 +5,15 @@
 //    emits `setArtificialRepairs` + `repairArtificialSegment` + `followPath` camera nudge toward
 //    the overhead arch upon completion, and tears down cleanly on Clean View & `stop()`.
 import type { Condition, MainToRender, MainToSim, RingPos, RingSpec } from '@arcward/core';
-import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { ringContext, ringFaults } from '@arcward/worldgen';
+import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
+import {
+  ensureGeneratorForSpec,
+  getWorldGenerator,
+  registerWorldGenerator,
+  ringContext,
+  ringFaults,
+  unregisterWorldGenerator,
+} from '@arcward/worldgen';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { attachRingRepairs, RING_REPAIRS_STYLE_ID } from './boot.ts';
@@ -129,6 +136,38 @@ function harness(initialSpec: RingSpec, flags: string[] = [], shared = false) {
   };
   return { app, state, simSent, renderSent, storage, emitView, switchRing, simulateMask };
 }
+
+it('waits for selected terrain before binding repairs and ignores superseded loads', async () => {
+  const generator = 'oneill-habitat-v1';
+  const previous = getWorldGenerator(generator);
+  unregisterWorldGenerator(generator);
+  const spec = {
+    ...ringSpecFromName('island-repair', cylinderPresets.islandThree).spec,
+    condition: 'failing' as const,
+  };
+  const h = harness(spec);
+  const surveyed: RingSpec[] = [];
+  const ctrl = attachRingRepairs(h.app, {
+    storage: h.storage,
+    contextFor(ring) {
+      surveyed.push(ring);
+      return ringContext(ring);
+    },
+  });
+  try {
+    expect(surveyed).toEqual([]);
+    const next = { ...spec };
+    h.switchRing(next);
+    await ensureGeneratorForSpec(spec);
+    await Promise.resolve();
+    expect(surveyed).toHaveLength(1);
+    expect(surveyed[0]).toBe(next);
+  } finally {
+    ctrl.stop();
+    unregisterWorldGenerator(generator);
+    if (previous.id === generator) registerWorldGenerator(previous);
+  }
+});
 
 describe('solo water-house producer (#6583)', () => {
   const spec = ringSpecFromName(
