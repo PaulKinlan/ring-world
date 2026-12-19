@@ -67,6 +67,20 @@ describe('sidekick worker contract', () => {
     expectTypeOf<Extract<RenderToMain, { type: 'setSidekickState' }>>().toBeNever();
   });
 
+  it('binds @selected with numeric dimensions and part count, not an instance handle', () => {
+    type Request = Extract<MainToSim, { type: 'resolveRefs' }>['refs'][number];
+    type Reply = Extract<SimToMain, { type: 'refsResolved' }>['refs'][number];
+    type Selected = NonNullable<Reply['selected']>;
+    expectTypeOf<'@selected'>().toMatchTypeOf<Reply['ref']>();
+    expectTypeOf<'@selected'>().toMatchTypeOf<Request>();
+    expectTypeOf<'@selected:42'>().not.toMatchTypeOf<Request>();
+    expectTypeOf<Selected>().toEqualTypeOf<{
+      bounds: { sizeS: number; sizeU: number; heightM: number };
+      partCount: number;
+    }>();
+    expectTypeOf<'instanceId'>().not.toMatchTypeOf<keyof Reply>();
+  });
+
   it('narrows a task by message and behaviour; identity and command are required', () => {
     const task: SidekickTask = {
       id: 't',
