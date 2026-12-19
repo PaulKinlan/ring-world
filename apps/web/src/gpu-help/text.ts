@@ -2,6 +2,7 @@
 // adapter or device (issue #4834). Pure text and classification: no DOM here, so it is easy
 // to test. Paul (2026-12-11): a warning that says how to fix it is enough, no code workaround.
 
+import { classifyFatal } from '../mobile/quality/classify-fatal.ts';
 import {
   classifyRenderFatal,
   GPU_HELP_NOTE,
@@ -12,6 +13,7 @@ import {
   needsGpuHelp,
   type RenderFatalCategory,
 } from './classify.ts';
+import { startupAdvice, startupBody } from './startup-text.ts';
 
 export {
   classifyRenderFatal,
@@ -51,7 +53,11 @@ export interface GpuHelpText {
   readonly command?: string;
 }
 
-export function gpuHelpText(category: RenderFatalCategory, platform: GpuHelpPlatform): GpuHelpText {
+export function gpuHelpText(
+  category: RenderFatalCategory,
+  platform: GpuHelpPlatform,
+  reason = '',
+): GpuHelpText {
   if (category === 'device-lost') {
     return {
       title: 'Your graphics card reset or stopped working',
@@ -62,10 +68,11 @@ export function gpuHelpText(category: RenderFatalCategory, platform: GpuHelpPlat
       ],
     };
   }
-  const body =
-    category === 'no-adapter'
-      ? 'Arcward draws its world with WebGPU. This browser has WebGPU, but it would not give Arcward a graphics card to draw with. This is usually a browser or driver setting, and it can often be fixed.'
-      : 'Arcward draws its world with WebGPU. This browser found a graphics card but could not start it for Arcward. This is usually a browser or driver problem, and it can often be fixed.';
+  const stage = classifyFatal(reason);
+  const body = stage ? startupBody[stage] : 'Arcward could not start WebGPU on this device.';
+  if (platform === 'android' || platform === 'ios') {
+    return { title: GPU_HELP_TITLE, body, steps: [startupAdvice] };
+  }
   const steps = [
     'Open chrome://gpu in a new tab and find the line that starts "WebGPU". It should say "Hardware accelerated".',
     'In the browser\'s Settings, under System, turn on "Use graphics acceleration when available", then restart the browser.',

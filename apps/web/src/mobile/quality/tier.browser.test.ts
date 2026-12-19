@@ -97,11 +97,13 @@ describe('configureTier', () => {
     boot.workers = () => fake;
     const state = configureTier(boot, env());
     boot.workers?.('render', 0);
-    fake.dispatchEvent(new MessageEvent('message', {
-      data: { v: 1, type: 'fatal', reason: 'no WebGPU adapter' },
-    }));
+    fake.dispatchEvent(
+      new MessageEvent('message', {
+        data: { v: 1, type: 'fatal', reason: 'no WebGPU adapter' },
+      }),
+    );
     await vi.waitFor(() => expect(document.getElementById(UNSUPPORTED_ID)).not.toBeNull());
-    const screen = document.getElementById(UNSUPPORTED_ID)!;
+    const screen = document.getElementById(UNSUPPORTED_ID) as HTMLElement;
     expect(screen.matches('dialog:modal')).toBe(true);
     expect(screen.contains(document.activeElement)).toBe(true);
     expect(screen.textContent).toContain('navigator.gpu');
@@ -110,7 +112,7 @@ describe('configureTier', () => {
     expect(screen.textContent).not.toMatch(/chrome:\/\/flags|Chrome 121/);
     expect(screen.querySelector('input')?.value).toBe(HREF);
     screen.style.height = '180px';
-    expect(screen.querySelector('h1')!.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    expect(screen.querySelector('h1')?.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
     state?.dispose();
     expect(document.getElementById(UNSUPPORTED_ID)).toBeNull();
   });
