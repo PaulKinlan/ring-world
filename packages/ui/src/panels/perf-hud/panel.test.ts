@@ -1,6 +1,7 @@
 // Pure-Node accessibility, CSS, pointer-lock release on clipboard fallback, Escape restore, and
 // ref-counted style tests for `packages/ui/src/panels/perf-hud/panel.ts` (#1955).
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { UI_CSS } from '../../style.ts';
 import type { PanelContext, UiApi, UiState } from '../../types.ts';
 import panel, { PERF_HUD_CSS, PERF_HUD_STYLE_ID } from './panel.ts';
 
@@ -182,6 +183,13 @@ const BASE_STATE: UiState = {
 };
 
 describe('perf-hud/panel (#1955)', () => {
+  it('ships HUD layout with the conditional panel, not onboarding (#7234)', () => {
+    for (const selector of ['.aw-hud-head', '.aw-hud-tier', '.aw-bar-row .aw-name']) {
+      expect(UI_CSS).not.toContain(selector);
+      expect(PERF_HUD_CSS).toContain(selector);
+    }
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
