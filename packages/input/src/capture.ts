@@ -1095,7 +1095,16 @@ export function startInput(
     publish(e.timeStamp);
   };
   const onWheel = (e: WheelEvent): void => {
-    if (stopped || isEditable(eventTarget(e)) || hasOpenDialog()) return;
+    // Trackpad pinch zoom also arrives as Ctrl+wheel. Leave native zoom untouched.
+    if (
+      stopped ||
+      e.defaultPrevented ||
+      e.ctrlKey ||
+      e.metaKey ||
+      isEditable(eventTarget(e)) ||
+      hasOpenDialog()
+    )
+      return;
     // Allow fly-speed wheel steps over the canvas even when unlocked (e.g. after clicking Fly).
     e.preventDefault();
     const delta = wheel.apply(e.deltaY, e.deltaMode, e.timeStamp);

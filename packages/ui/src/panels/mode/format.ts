@@ -109,11 +109,8 @@ export function formatModeReadout(input: ModeReadoutInput): string {
   const rawTarget = own(input, 'flySpeedLog10');
   const hasSpeed = typeof rawSpeed === 'number' && Number.isFinite(rawSpeed);
   const hasTarget = typeof rawTarget === 'number' && Number.isFinite(rawTarget);
-  if (hasSpeed && (rawSpeed >= 0.5 || !hasTarget)) {
-    parts.push(formatModeSpeed(rawSpeed));
-  } else if (hasTarget) {
-    parts.push(formatModeSpeed(10 ** clampFlySpeedLog10(rawTarget)));
-  }
+  if (hasTarget) parts.push(`Target ${formatModeSpeed(10 ** clampFlySpeedLog10(rawTarget))}`);
+  if (hasSpeed && (rawSpeed >= 0.5 || !hasTarget)) parts.push(formatModeSpeed(rawSpeed));
   if (hasAlt) parts.push(`h ${alt}`);
   if (sector) parts.push(sector);
   return parts.join(' · ');

@@ -200,7 +200,10 @@ describe('ui-onboarding-and-privacy four-tier quality bridge (#4603)', () => {
       false,
       () => false,
     );
-    binding.attach({ update: (patch) => updates.push(patch) } as UiHandle, []);
+    binding.attach(
+      { update: (patch: Record<string, unknown>) => updates.push(patch) } as unknown as UiHandle,
+      [],
+    );
     for (const flySpeedLog10 of [1, 1.25, 2.25, 6, 0]) {
       for (const fn of handlers) {
         fn({

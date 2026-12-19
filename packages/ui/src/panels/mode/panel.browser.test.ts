@@ -162,7 +162,7 @@ describe('mode', () => {
   });
 
   it('steps and clamps with /10 and 10x chips on preset-only hosts', () => {
-    const { panel, api, ui } = mountFake({
+    const { panel, api } = mountFake({
       initial: fakeState({ mode: 'fly', altitudeM: 200, speedMps: 0, flySpeedLog10: 5 }),
       adjustFlySpeedDecade: undefined,
     });
