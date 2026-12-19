@@ -621,8 +621,7 @@ export function getRingRepairLog(world: World, options?: RingRepairLogOptions): 
   if (cached && cached.key === key) {
     return cached.log;
   }
-  const ctx = ringContext(spec);
-  const faults = ringFaults(ctx);
+  const faults = ringFaults(ringContext(spec));
   const log = createRingRepairLog(key, spec, faults, options);
   // A cold survey is empty, not a pristine ring. Retry on the next lookup.
   if (!needsWorldGeneratorLoad(spec)) worldLogs.set(world, { key, log });
