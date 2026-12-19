@@ -1,4 +1,4 @@
-// Leaf-module affected browser test planning and shared Turbo cache directory resolution (#5444).
+// Leaf-module affected browser test planning and shared DAG cache directory resolution (#5444).
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { stripNonImportCode } from './imports.ts';
@@ -88,31 +88,32 @@ export interface SharedTurboCacheResult {
 }
 
 /**
- * Validates `ARCWARD_TURBO_CACHE_DIR` and returns Turbo `--cache-dir=<dir>` CLI args when set
- * to a clean absolute path without control characters or `..` traversal segments.
+ * Passes `ARCWARD_DAG_CACHE_DIR` (legacy fallback: `ARCWARD_TURBO_CACHE_DIR`) to the native
+ * DAG runner as `--cache-dir=<dir>` only for absolute paths without control characters or `..`.
  */
 export function resolveSharedTurboCacheArgs(env: NodeJS.ProcessEnv): SharedTurboCacheResult {
-  const raw = env.ARCWARD_DAG_CACHE_DIR ?? env.ARCWARD_TURBO_CACHE_DIR;
+  const key =
+    env.ARCWARD_DAG_CACHE_DIR === undefined ? 'ARCWARD_TURBO_CACHE_DIR' : 'ARCWARD_DAG_CACHE_DIR';
+  const raw = env[key];
   if (typeof raw !== 'string') return { args: [] };
   const trimmed = raw.trim();
   if (!trimmed) return { args: [] };
   if (hasControlChar(trimmed)) {
     return {
       args: [],
-      warning: 'ARCWARD_TURBO_CACHE_DIR contains control characters; ignoring shared Turbo cache.',
+      warning: `${key} contains control characters; ignoring shared DAG cache.`,
     };
   }
   if (trimmed.split(/[/\\]/).includes('..')) {
     return {
       args: [],
-      warning:
-        'ARCWARD_TURBO_CACHE_DIR contains relative traversal (..); ignoring shared Turbo cache.',
+      warning: `${key} contains relative traversal (..); ignoring shared DAG cache.`,
     };
   }
   if (!isAbsolute(trimmed)) {
     return {
       args: [],
-      warning: 'ARCWARD_TURBO_CACHE_DIR must be an absolute path; ignoring shared Turbo cache.',
+      warning: `${key} must be an absolute path; ignoring shared DAG cache.`,
     };
   }
   const normalized = normalize(trimmed);
@@ -476,7 +477,7 @@ export interface Phase2bBrowserSchedule {
 
 /**
  * Builds the serialized Phase 2b `test:browser` execution schedule (`--concurrency=1`),
- * combining full Turbo invocations for fallback packages with targeted Vitest runs for
+ * combining full DAG runner invocations for fallback packages with targeted Vitest runs for
  * leaf-only `@arcward/web` / `@arcward/render` changes.
  */
 export function buildPhase2bBrowserSchedule(opts: {
@@ -502,7 +503,7 @@ export function buildPhase2bBrowserSchedule(opts: {
     for (const renderOnly of [true, false]) {
       const group = names.filter((name) => (name === render) === renderOnly);
       if (!opts.runAllBrowser && !group.length) continue;
-      // Turbo intersects --affected with package filters. Keep the same scope on both halves.
+      // The DAG runner intersects --affected with filters. Keep both halves in scope.
       const filters = opts.runAllBrowser
         ? [...opts.coreScope, `--filter=${renderOnly ? '' : '!'}${render}`]
         : group.map((name) => `--filter=${name}`);

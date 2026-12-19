@@ -438,7 +438,7 @@ async function main() {
   if (sharedCache.warning) {
     console.warn(`⚠ ${sharedCache.warning}`);
   } else if (sharedCache.cacheDir) {
-    console.log(`  [turbo-cache] using shared cache dir: ${sharedCache.cacheDir}`);
+    console.log(`  [dag-cache] using shared cache dir: ${sharedCache.cacheDir}`);
   }
 
   const base = all ? undefined : findBase();

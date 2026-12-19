@@ -118,24 +118,41 @@ describe('resolveSharedTurboCacheArgs', () => {
     expect(resolveSharedTurboCacheArgs({ ARCWARD_TURBO_CACHE_DIR: '   ' })).toEqual({ args: [] });
   });
 
+  it('names the selected cache variable when the DAG cache path is invalid', () => {
+    const res = resolveSharedTurboCacheArgs({
+      ARCWARD_DAG_CACHE_DIR: 'relative/cache',
+      ARCWARD_TURBO_CACHE_DIR: '/tmp/legacy-cache',
+    });
+    expect(res.args).toEqual([]);
+    expect(res.warning).toBe(
+      'ARCWARD_DAG_CACHE_DIR must be an absolute path; ignoring shared DAG cache.',
+    );
+  });
+
   it('ignores control characters and relative traversal paths with a warning', () => {
     const ctrl = resolveSharedTurboCacheArgs({
       ARCWARD_TURBO_CACHE_DIR: '/tmp/cache\nbad',
     });
     expect(ctrl.args).toEqual([]);
-    expect(ctrl.warning).toContain('control characters');
+    expect(ctrl.warning).toBe(
+      'ARCWARD_TURBO_CACHE_DIR contains control characters; ignoring shared DAG cache.',
+    );
 
     const dotdot = resolveSharedTurboCacheArgs({
       ARCWARD_TURBO_CACHE_DIR: '/tmp/../escape-cache',
     });
     expect(dotdot.args).toEqual([]);
-    expect(dotdot.warning).toContain('traversal');
+    expect(dotdot.warning).toBe(
+      'ARCWARD_TURBO_CACHE_DIR contains relative traversal (..); ignoring shared DAG cache.',
+    );
 
     const rel = resolveSharedTurboCacheArgs({
       ARCWARD_TURBO_CACHE_DIR: 'relative/cache',
     });
     expect(rel.args).toEqual([]);
-    expect(rel.warning).toContain('absolute');
+    expect(rel.warning).toBe(
+      'ARCWARD_TURBO_CACHE_DIR must be an absolute path; ignoring shared DAG cache.',
+    );
   });
 });
 
