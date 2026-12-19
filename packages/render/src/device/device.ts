@@ -178,11 +178,15 @@ export async function safeDestroyRendererAsync(
   safeDestroyRenderer(target);
 }
 
-/** Requests an adapter and a device. Throws NoWebGpuError when there is neither. */
-export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu): Promise<Gpu> {
-  if (!gpu) throw new NoWebGpuError('WebGPU is not available in this worker');
-  const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
-  if (!adapter) throw new NoWebGpuError('no WebGPU adapter');
+/** Shared by renderer startup and the isolated diagnostics worker before any telemetry. */
+export function requestGpuAdapter(gpu: GPU): Promise<GPUAdapter | null> {
+  return gpu.requestAdapter({ powerPreference: 'high-performance' });
+}
+
+/** Negotiate optional features and limits without installing device observers or recording identity. */
+export async function requestGpuDevice(
+  adapter: Pick<GPUAdapter, 'features' | 'limits' | 'requestDevice'>,
+): Promise<GPUDevice> {
   const attempts = buildFeatureRequestAttempts(adapter.features);
   const adapterMaxLayers =
     typeof adapter.limits?.maxTextureArrayLayers === 'number' &&
@@ -223,6 +227,15 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
   }
   if (lastErr !== undefined) throw lastErr;
   if (!device) throw new NoWebGpuError('no WebGPU device');
+  return device;
+}
+
+/** Requests an adapter and a device. Throws NoWebGpuError when there is neither. */
+export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu): Promise<Gpu> {
+  if (!gpu) throw new NoWebGpuError('WebGPU is not available in this worker');
+  const adapter = await requestGpuAdapter(gpu);
+  if (!adapter) throw new NoWebGpuError('no WebGPU adapter');
+  const device = await requestGpuDevice(adapter);
   try {
     const timestamps = Boolean(device.features?.has('timestamp-query'));
     const transientAttachment = await probeTransientAttachment(device);
