@@ -388,10 +388,17 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
     }
   }
 
-  function buildDom(): void {
-    if (built) return;
+  let expanded = false;
+  let finishBtn: HTMLButtonElement | null = null;
+  function buildDom(showExtra: boolean): void {
+    if (built && expanded === showExtra) return;
+    if (built) {
+      host.replaceChildren();
+      partBtns.clear();
+    }
+    expanded = showExtra;
     built = true;
-    headStyleOwned = acquireHeadStyle(doc);
+    if (!headStyleOwned) headStyleOwned = acquireHeadStyle(doc);
 
     shelterEl = h('span', { class: 'aw-bld-shelter', 'data-sheltered': 'false' }, 'Open · 0W/0R');
     metaEl = h('div', { class: 'aw-bld-meta' }, 'Ready');
@@ -401,7 +408,7 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
       role: 'group',
       'aria-label': 'Modular building parts',
     });
-    for (const kind of BUILDING_PART_KINDS) {
+    for (const kind of expanded ? BUILDING_PART_KINDS : BUILDING_PART_KINDS.slice(0, 5)) {
       const meta = BUILDING_PART_META[kind];
       const btn = h(
         'button',
@@ -464,6 +471,21 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
       emitAction({ action: 'remove-nearest' });
     });
 
+    finishBtn = expanded
+      ? (h(
+          'button',
+          { type: 'button', class: 'aw-bld-snap' },
+          'Finish: Original',
+        ) as HTMLButtonElement)
+      : null;
+    finishBtn?.addEventListener('click', () => {
+      if (destroyed || !lastDetail) return;
+      emitAction({
+        action: 'select-part',
+        partKind: lastDetail.selectedPart,
+        mat: ((lastDetail.selectedMat ?? 0) + 1) % 3,
+      });
+    });
     liveEl = h('div', { class: 'aw-sr-only', 'aria-live': 'polite' }, '');
 
     host.append(
@@ -475,6 +497,7 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
       ),
       metaEl,
       paletteEl,
+      ...(finishBtn ? [finishBtn] : []),
       h('div', { class: 'aw-bld-controls' }, rotateBtn, snapBtn, placeBtn, removeBtn),
       liveEl,
     );
@@ -489,7 +512,12 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
       host.hidden = true;
       return;
     }
-    buildDom();
+    buildDom((detail.unlockedKinds?.length ?? 0) > 5);
+    if (finishBtn)
+      setText(
+        finishBtn,
+        `Finish: ${['Original', 'Verdigris', 'Red sandstone'][detail.selectedMat ?? 0]}`,
+      );
     host.hidden = false;
 
     const enc = detail.enclosedShelter;

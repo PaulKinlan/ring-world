@@ -98,6 +98,7 @@ export function createBuildingAimRenderHelpers(
       state.buffer.u[i] = rec.pos.u;
       state.buffer.h[i] = rec.pos.h;
       state.buffer.yawRad[i] = rec.yawRad;
+      if (state.buffer.mat) state.buffer.mat[i] = rec.mat ?? 0;
       state.buffer.partKindId[i] = BUILDING_PART_KIND_ID[rec.kind];
       state.buffer.scaleX[i] = rec.scaleX;
       state.buffer.scaleY[i] = rec.scaleY;
@@ -182,6 +183,8 @@ export function createBuildingAimRenderHelpers(
     state.buffer.u[n] = state.lastAim.pos.u;
     state.buffer.h[n] = state.lastAim.pos.h;
     state.buffer.yawRad[n] = state.yawDeg * DEG_TO_RAD;
+    if (state.buffer.mat)
+      state.buffer.mat[n] = (state.held ? state.held.rec.mat : state.selectedMat) ?? 0;
     state.buffer.partKindId[n] = kindId;
     state.buffer.scaleX[n] = 1;
     state.buffer.scaleY[n] = 1;
@@ -253,7 +256,7 @@ export function createBuildingAimRenderHelpers(
       : { state: 'unknown', pos: null, distM: null, ahead: false };
     const p = state.lastAim.pos;
     const key = state.panelOpen
-      ? `${state.lastAim.state}|${p ? `${p.ts0}:${p.s}:${p.u}:${p.h}` : '-'}|${state.selectedPart}|${state.yawDeg}|${state.parts.length}`
+      ? `${state.lastAim.state}|${p ? `${p.ts0}:${p.s}:${p.u}:${p.h}` : '-'}|${state.selectedPart}|${state.selectedMat}|${state.yawDeg}|${state.parts.length}`
       : 'closed';
     const changed = key !== state.lastAimKey;
     state.lastAimKey = key;
@@ -297,6 +300,8 @@ export function createBuildingAimRenderHelpers(
       active: Boolean(state.currentSpec),
       visible: state.panelOpen,
       selectedPart: state.selectedPart,
+      selectedMat: state.held ? state.held.rec.mat : state.selectedMat,
+      unlockedKinds: [...state.choices],
       yawDeg: state.yawDeg,
       snapEnabled: state.snapEnabled,
       count: state.parts.length,

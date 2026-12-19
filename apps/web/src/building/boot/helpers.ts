@@ -48,7 +48,7 @@ export interface BuildingBridgeController {
   getEnclosure(): BuildingEnclosureDetail;
   getBiomeHint(): BuildingBiomeMaterialHint;
   getStripInfo(): BuildingOptionBStripInfo;
-  placePartAt(kind: BuildingPartKind, rawPos: RingPos, yawDeg?: number): boolean;
+  placePartAt(kind: BuildingPartKind, rawPos: RingPos, yawDeg?: number, mat?: number): boolean;
   /** Places the selected part where the player is aiming (#4832). False when it is blocked. */
   placeAtAim(): boolean;
   /** Where the selected part would go right now, and whether it can. */
@@ -103,6 +103,8 @@ interface BuildingCompletedMove {
 export interface BuildingBridgeState {
   stopped: boolean;
   panelOpen: boolean;
+  readonly choices: readonly BuildingPartKind[];
+  selectedMat: number | undefined;
   selectedPart: BuildingPartKind;
   snapEnabled: boolean;
   yawDeg: number;
@@ -334,6 +336,8 @@ export function formatPartShortName(kind: BuildingPartKind): string {
       return 'Alloy Strut';
     case 'shelter-beacon':
       return 'Hearth Beacon';
+    default:
+      return kind.replaceAll('-', ' ');
   }
 }
 

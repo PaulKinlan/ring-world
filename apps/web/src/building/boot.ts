@@ -48,6 +48,7 @@ import { createBrowserBuildingStore } from './store.ts';
 import {
   BUILDING_HUD_EVENT,
   BUILDING_MAX_PARTS,
+  BUILDING_PART_KINDS,
   BUILDING_RENDER_EVENT,
   createBuildingInstanceBuffer,
   type EnclosedShelterStatus,
@@ -104,7 +105,15 @@ export function attachBuildingBridge(
     wallCount: 0,
     roofCount: 0,
   };
+  const flags = app.flags ?? ['building'];
+  const expanded = flags.includes('sidekick') && flags.includes('sidekick-build');
   const state: BuildingBridgeState = {
+    choices: !flags.includes('building')
+      ? []
+      : expanded
+        ? BUILDING_PART_KINDS
+        : BUILDING_PART_KINDS.slice(0, 5),
+    selectedMat: undefined,
     stopped: false,
     panelOpen: false,
     selectedPart: 'stone-wall',

@@ -16,7 +16,8 @@ describe('ui/panels/building pure helpers', () => {
     expect(BUILDING_HUD_EVENT).toBe('arcward:building');
     expect(BUILDING_READY_EVENT).toBe('arcward:building-ready');
     expect(BUILDING_ACTION_EVENT).toBe('arcward:building-action');
-    expect(BUILDING_PART_KINDS).toEqual([
+    expect(BUILDING_PART_KINDS).toHaveLength(20);
+    expect(BUILDING_PART_KINDS.slice(0, 5)).toEqual([
       'timber-beam',
       'stone-wall',
       'roof-slate',

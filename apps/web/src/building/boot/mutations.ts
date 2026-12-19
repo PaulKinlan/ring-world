@@ -15,9 +15,9 @@ import type { BuildingStore } from '../store.ts';
 import {
   BUILDING_MAX_PARTS,
   BUILDING_PART_KIND_ID,
-  BUILDING_PART_KINDS,
   type BuildingPartKind,
   type BuildingPartRecord,
+  isValidBuildingMaterial,
   normalizeBuildingYawDeg,
 } from '../types.ts';
 import type { BuildingAimRenderHelpers } from './aim-render.ts';
@@ -51,7 +51,7 @@ interface BuildingMutationsContext {
 
 export interface BuildingMutationActions {
   loadForRing(spec: RingSpec | undefined): void;
-  placePartAt(kind: BuildingPartKind, rawPos: RingPos, partYawDeg?: number): boolean;
+  placePartAt(kind: BuildingPartKind, rawPos: RingPos, partYawDeg?: number, mat?: number): boolean;
   placeAtAim(): boolean;
   pickUpAimed(): boolean;
   cancelMove(): boolean;
@@ -184,11 +184,14 @@ export function createBuildingMutationActions(
     kind: BuildingPartKind,
     rawPos: RingPos,
     partYawDeg = state.yawDeg,
+    mat?: number,
   ): boolean {
     if (
       state.stopped ||
       !state.currentSpec ||
       !isValidBuildingPartKind(kind) ||
+      !state.choices.includes(kind) ||
+      !isValidBuildingMaterial(kind, mat) ||
       state.parts.length >= BUILDING_MAX_PARTS ||
       !isFinitePos(rawPos) ||
       !Number.isFinite(state.currentSpec.circumferenceM) ||
@@ -211,6 +214,7 @@ export function createBuildingMutationActions(
       id: seq,
       kind,
       kindId,
+      ...(mat !== undefined ? { mat } : {}),
       pos: snapped,
       yawRad: normDeg * DEG_TO_RAD,
       scaleX: 1,
@@ -230,7 +234,8 @@ export function createBuildingMutationActions(
     aimRender.recomputeAndPublish(true);
     const { pos, yawRad } = aimRender.readLivePosAndYaw();
     try {
-      audioBridge.onPlace(kind, snapped, state.shelter, state.currentSpec, pos, yawRad);
+      if (hasAudioCue(kind))
+        audioBridge.onPlace(kind, snapped, state.shelter, state.currentSpec, pos, yawRad);
     } catch {
       // Ignore isolated audio placement cue errors.
     }
@@ -248,7 +253,14 @@ export function createBuildingMutationActions(
     state.lastAim = aim;
     if (aim.state === 'unknown') {
       const { pos } = aimRender.readLivePosAndYaw();
-      const placed = pos ? placePartAt(state.selectedPart, pos, state.yawDeg) : false;
+      const placed = pos
+        ? placePartAt(
+            state.selectedPart,
+            pos,
+            state.yawDeg,
+            state.held ? state.held.rec.mat : state.selectedMat,
+          )
+        : false;
       if (placed) finishMove();
       return placed;
     }
@@ -261,7 +273,12 @@ export function createBuildingMutationActions(
     }
     const kind = state.selectedPart;
     const moving = state.held !== null;
-    const ok = placePartAt(kind, aim.pos, state.yawDeg);
+    const ok = placePartAt(
+      kind,
+      aim.pos,
+      state.yawDeg,
+      state.held ? state.held.rec.mat : state.selectedMat,
+    );
     if (ok) {
       finishMove();
       const name = buildPartLabel(kind);
@@ -286,14 +303,15 @@ export function createBuildingMutationActions(
     const { pos, yawRad } = aimRender.readLivePosAndYaw();
     if (!state.currentSpec) return true;
     try {
-      audioBridge.onRemove(
-        removed.kind,
-        removed.pos,
-        state.shelter,
-        state.currentSpec,
-        pos,
-        yawRad,
-      );
+      if (hasAudioCue(removed.kind))
+        audioBridge.onRemove(
+          removed.kind,
+          removed.pos,
+          state.shelter,
+          state.currentSpec,
+          pos,
+          yawRad,
+        );
     } catch {
       // Ignore isolated audio removal cue errors.
     }
@@ -335,6 +353,7 @@ export function createBuildingMutationActions(
   function pickUpAimed(): boolean {
     const idx = aimRender.freshAimedIndex();
     if (idx < 0) return false;
+    if (!state.choices.includes(state.parts[idx]?.kind ?? 'stone-wall')) return false;
     const [rec] = state.parts.splice(idx, 1);
     if (!rec) return false;
     if (rec.id === state.pulsedPartId) aimRender.clearPlacedPulse();
@@ -437,14 +456,15 @@ export function createBuildingMutationActions(
     aimRender.recomputeAndPublish(true);
     const { pos, yawRad } = aimRender.readLivePosAndYaw();
     try {
-      audioBridge.onRemove(
-        removed.kind,
-        removed.pos,
-        state.shelter,
-        state.currentSpec,
-        pos,
-        yawRad,
-      );
+      if (hasAudioCue(removed.kind))
+        audioBridge.onRemove(
+          removed.kind,
+          removed.pos,
+          state.shelter,
+          state.currentSpec,
+          pos,
+          yawRad,
+        );
     } catch {
       // Ignore isolated audio removal cue errors.
     }
@@ -463,10 +483,11 @@ export function createBuildingMutationActions(
   }
 
   function cyclePart(delta: 1 | -1): void {
-    const idx = BUILDING_PART_KINDS.indexOf(state.selectedPart);
+    if (!state.choices.length) return;
+    const idx = state.choices.indexOf(state.selectedPart);
     const cur = Math.max(idx, 0);
-    const nextIdx = (cur + delta + BUILDING_PART_KINDS.length) % BUILDING_PART_KINDS.length;
-    const nextKind = BUILDING_PART_KINDS[nextIdx] ?? 'stone-wall';
+    const nextIdx = (cur + delta + state.choices.length) % state.choices.length;
+    const nextKind = state.choices[nextIdx] ?? 'stone-wall';
     state.selectedPart = nextKind;
     state.statusMessage = `Selected ${formatPartShortName(nextKind)}`;
     aimRender.recomputeAndPublish(false);
@@ -524,4 +545,17 @@ export function createBuildingMutationActions(
     setPanelOpen,
     refreshOwnership,
   };
+}
+
+// #7301: don't announce a different part for new kinds without an audio cue.
+function hasAudioCue(
+  kind: BuildingPartKind,
+): kind is Parameters<BuildingAudioBridge['onPlace']>[0] {
+  return (
+    kind === 'stone-wall' ||
+    kind === 'roof-slate' ||
+    kind === 'shelter-beacon' ||
+    kind === 'timber-beam' ||
+    kind === 'alloy-strut'
+  );
 }
