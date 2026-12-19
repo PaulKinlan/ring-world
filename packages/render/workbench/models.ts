@@ -20,7 +20,7 @@ import {
 import { obs } from '@arcward/obs';
 import { debugRing } from '../src/debug/ring.ts';
 import { Renderer } from '../src/frame/renderer.ts';
-import { FakeView } from '../src/frame/testing.ts';
+import { captureFrame, FakeView } from '../src/frame/testing.ts';
 import { decodeRuntimeGlb } from '../src/models/glb-decoder.ts';
 import { modelProvinceLook, weatherAmount } from '../src/models/material/index.ts';
 import { ModelPass, flag as modelsFlag } from '../src/models/pass.ts';
@@ -749,6 +749,8 @@ interface WorkbenchControl {
   }): void;
   clearHists(): void;
   stepFrames(n: number): void;
+  /** PNG data URL of the tone-mapped frame, independent of compositor presentation. */
+  capturePng(): Promise<string>;
   stats(): {
     ready: boolean;
     fatal: string;
@@ -807,6 +809,18 @@ const control: WorkbenchControl = {
       updateView();
       renderer.frame(base + i * 16.67);
     }
+  },
+  async capturePng() {
+    if (params.get('bench') !== '1') throw new Error('capturePng requires ?bench=1');
+    updateView();
+    const { width, height, rgba } = await captureFrame(renderer);
+    const image = document.createElement('canvas');
+    image.width = width;
+    image.height = height;
+    const ctx = image.getContext('2d');
+    if (!ctx) throw new Error('Cannot encode models capture');
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+    return image.toDataURL('image/png');
   },
   stats() {
     const info = gpuHandle?.info;
