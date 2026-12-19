@@ -142,6 +142,8 @@ describe('web-transit M4/M5 Relay Bridge, Option B Disembarkation & Live Timetab
   });
 
   it('matches unrepaired sim relay stages and the wrecked-ring tube headway', () => {
+    expect(defaultRelayStageForSpec(undefined)).toBe('damaged');
+    expect(defaultRelayStageForSpec(null)).toBe('damaged');
     expect(defaultRelayStageForSpec({ condition: 'pristine' })).toBe('online');
     expect(defaultRelayStageForSpec({ condition: 'weathered' })).toBe('salvaged');
     expect(defaultRelayStageForSpec({ condition: 'failing' })).toBe('damaged');
