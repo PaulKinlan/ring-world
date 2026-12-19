@@ -3,11 +3,11 @@
 // per-frame work until activated via `BUILDING_HUD_EVENT`. Zero `@arcward/sim` imports.
 import { h, setAttr, setText } from '../../dom.ts';
 import type { Panel, PanelInstance } from '../../types.ts';
+import { buildPalette, FINISH_LABELS } from './palette.ts';
 import {
   BUILDING_ACTION_EVENT,
   BUILDING_GRID_M,
   BUILDING_HUD_EVENT,
-  BUILDING_PART_KINDS,
   BUILDING_PART_META,
   BUILDING_READY_EVENT,
   BUILDING_STEP_H_M,
@@ -403,32 +403,13 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
     shelterEl = h('span', { class: 'aw-bld-shelter', 'data-sheltered': 'false' }, 'Open · 0W/0R');
     metaEl = h('div', { class: 'aw-bld-meta' }, 'Ready');
 
-    const paletteEl = h('div', {
-      class: 'aw-bld-palette',
-      role: 'group',
-      'aria-label': 'Modular building parts',
-    });
-    for (const kind of expanded ? BUILDING_PART_KINDS : BUILDING_PART_KINDS.slice(0, 5)) {
-      const meta = BUILDING_PART_META[kind];
-      const btn = h(
-        'button',
-        {
-          type: 'button',
-          class: 'aw-bld-part',
-          'data-part': kind,
-          'aria-pressed': 'false',
-          'aria-label': `${meta.label} (${meta.role})`,
-        },
-        h('span', undefined, meta.glyph),
-      ) as HTMLButtonElement;
-      btn.addEventListener('click', () => {
-        if (destroyed) return;
-        emitAction({ action: 'select-part', partKind: kind });
-      });
-      partBtns.set(kind, btn);
-      paletteEl.appendChild(btn);
-    }
-
+    const palette = buildPalette(
+      expanded,
+      partBtns,
+      () => (destroyed ? null : lastDetail),
+      emitAction,
+    );
+    finishBtn = palette.finishBtn;
     rotateBtn = h(
       'button',
       { type: 'button', class: 'aw-bld-rotate' },
@@ -471,21 +452,6 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
       emitAction({ action: 'remove-nearest' });
     });
 
-    finishBtn = expanded
-      ? (h(
-          'button',
-          { type: 'button', class: 'aw-bld-snap aw-bld-finish' },
-          'Finish: Original',
-        ) as HTMLButtonElement)
-      : null;
-    finishBtn?.addEventListener('click', () => {
-      if (destroyed || !lastDetail) return;
-      emitAction({
-        action: 'select-part',
-        partKind: lastDetail.selectedPart,
-        mat: ((lastDetail.selectedMat ?? 0) + 1) % 3,
-      });
-    });
     liveEl = h('div', { class: 'aw-sr-only', 'aria-live': 'polite' }, '');
 
     host.append(
@@ -496,7 +462,7 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
         shelterEl,
       ),
       metaEl,
-      paletteEl,
+      palette.paletteEl,
       ...(finishBtn ? [finishBtn] : []),
       h('div', { class: 'aw-bld-controls' }, rotateBtn, snapBtn, placeBtn, removeBtn),
       liveEl,
@@ -513,11 +479,7 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
       return;
     }
     buildDom((detail.unlockedKinds?.length ?? 0) > 5);
-    if (finishBtn)
-      setText(
-        finishBtn,
-        `Finish: ${['Original', 'Verdigris', 'Red sandstone'][detail.selectedMat ?? 0]}`,
-      );
+    if (finishBtn) setText(finishBtn, `Finish: ${FINISH_LABELS[detail.selectedMat ?? 0]}`);
     host.hidden = false;
 
     const enc = detail.enclosedShelter;
