@@ -19,7 +19,7 @@ import {
   isFallbackAdapterSummary,
   type LiveAppDeviceState,
   type PerfDeviceInfo,
-  parsePerfAdapterSummary,
+  recordPerfGpuEvent,
 } from './device.ts';
 import {
   computeDiagnosis,
@@ -419,24 +419,7 @@ export class FrameProfilerRing {
         if (typeof hasF16 === 'boolean') this.#deviceState.hasShaderF16 = hasF16;
         if (typeof hasTs === 'boolean') this.#deviceState.hasTimestampQuery = hasTs;
       } else if (name === 'gpu') {
-        // New telemetry omits identity. Don't shadow the local ready-channel summary.
-        if (ownProp(d, 'vendorGroup') === undefined) {
-          this.#deviceState.adapter = parsePerfAdapterSummary(d);
-        }
-        const featuresRaw = ownProp<unknown>(d, 'features');
-        if (typeof featuresRaw === 'string') {
-          const list = featuresRaw
-            .split(',')
-            .map((s) => s.trim())
-            .filter((s) => s.length > 0);
-          this.#deviceState.features = list;
-          this.#deviceState.hasShaderF16 = list.includes('shader-f16');
-          if (list.includes('timestamp-query')) this.#deviceState.hasTimestampQuery = true;
-        }
-        const tsRaw = ownProp<unknown>(d, 'timestamps');
-        if (typeof tsRaw === 'boolean') this.#deviceState.hasTimestampQuery = tsRaw;
-        const fbRaw = ownProp<unknown>(d, 'isFallbackAdapter');
-        if (typeof fbRaw === 'boolean') this.#deviceState.isFallbackAdapter = fbRaw;
+        recordPerfGpuEvent(this.#deviceState, d);
       } else if (name === COALESCED_GPU_PASSES_EVENT) {
         const parsed = parseCoalescedGpuEvent(d);
         if (parsed !== undefined) this.#coalescedGroups = parsed;

@@ -88,6 +88,25 @@ function toPosIntOrNull(v: unknown): number | null {
   return null;
 }
 
+/** Only legacy events carry a full adapter. Never shadow local ready data with a group. */
+export function recordPerfGpuEvent(state: LiveAppDeviceState, data: unknown): void {
+  if (ownProp(data, 'vendorGroup') === undefined) state.adapter = parsePerfAdapterSummary(data);
+  const features = ownProp(data, 'features');
+  if (typeof features === 'string') {
+    const list = features
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    state.features = list;
+    state.hasShaderF16 = list.includes('shader-f16');
+    if (list.includes('timestamp-query')) state.hasTimestampQuery = true;
+  }
+  const timestamps = ownProp(data, 'timestamps');
+  if (typeof timestamps === 'boolean') state.hasTimestampQuery = timestamps;
+  const fallback = ownProp(data, 'isFallbackAdapter');
+  if (typeof fallback === 'boolean') state.isFallbackAdapter = fallback;
+}
+
 /** Parses WebGPU adapter metadata + `device.limits` from `render.on('ready')` or `gpu` obs events. */
 export function parsePerfAdapterSummary(raw: unknown): PerfAdapterSummary {
   const limits = emptyLimits();

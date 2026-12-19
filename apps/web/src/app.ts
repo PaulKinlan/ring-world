@@ -27,15 +27,7 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import type { InputHandle, InputOptions } from '@arcward/input';
-import {
-  applyTelemetryQuery,
-  gpuVendorGroup,
-  type Hub,
-  initObs,
-  obs,
-  type Sink,
-  startHub,
-} from '@arcward/obs';
+import { applyTelemetryQuery, gpuVendorGroup, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
 import {
@@ -187,7 +179,7 @@ export interface AppRingUpdate {
 }
 
 export interface App {
-  readonly hub: Hub;
+  readonly hub: ReturnType<typeof startHub>;
   /** Whether development telemetry/HUD defaults were requested for this app. */
   readonly dev: boolean;
   /** True when the ring keeps real time (`AppOptions.ringRealTime`, design 61). */
@@ -959,7 +951,7 @@ export function startApp(opts: AppOptions): App {
             () => {},
           );
       };
-      const perfSizeSink: Sink = {
+      const perfSizeSink: import('@arcward/obs').Sink = {
         name: 'app-perf-device',
         write(records) {
           if (stopped || !Array.isArray(records)) return;

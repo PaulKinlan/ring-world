@@ -676,9 +676,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           msg.type === 'captureFrame',
       );
       releaseInitResources();
-      safeObsError(e instanceof NoWebGpuError ? 'WebGPU setup failed' : e, {
-        kind: 'render.fatal',
-      });
+      safeObsError(e instanceof NoWebGpuError ? 'GPU setup failed' : e, { kind: 'render.fatal' });
       for (const cap of pendingCaptures) postCapturedFrameError(cap.id, reason);
       post({ v: PROTOCOL_VERSION, type: 'fatal', reason });
       return;

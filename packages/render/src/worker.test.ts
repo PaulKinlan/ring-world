@@ -170,7 +170,7 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
         { v: PROTOCOL_VERSION, type: 'fatal', reason: 'GPU start exploded' },
       ]);
 
-      expect(errors).toHaveBeenCalledWith('WebGPU setup failed', { kind: 'render.fatal' });
+      expect(errors).toHaveBeenCalledWith('GPU setup failed', { kind: 'render.fatal' });
       errors.mockRestore();
 
       // Post-fatal messages must be ignored without invoking onRing or buffering into early.
