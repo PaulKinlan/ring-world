@@ -14,11 +14,8 @@ function append(acc: MeshAcc, mesh: SourceMesh) {
     if (index === undefined) {
       index = acc.positions.length / 3;
       remap.set(i, index);
-      acc.positions.push(
-        mesh.positions[i * 3] ?? 0,
-        Math.max(0, mesh.positions[i * 3 + 1] ?? 0),
-        mesh.positions[i * 3 + 2] ?? 0,
-      );
+      const [x = 0, y = 0, z = 0] = mesh.positions.subarray(i * 3, i * 3 + 3);
+      acc.positions.push(x, Math.max(0, y), z);
       acc.normals.push(...mesh.normals.subarray(i * 3, i * 3 + 3));
       acc.uvs.push(...mesh.uvs.subarray(i * 2, i * 2 + 2));
       const mat = mesh.materialIds[i] ?? 0;
@@ -55,34 +52,18 @@ function sail(acc: MeshAcc, side: number) {
         );
       }),
     );
-    if (i % 3 === 0) {
-      addSweptBeam(
-        acc,
-        Array.from({ length: 9 }, (_, j) => {
-          const u = j / 8;
-          return {
-            pos: pt(
-              i === 0 ? side * 0.37 : x,
-              y + chord * 0.24 * u * (1 - u),
-              z + chord * (0.18 - u),
-            ),
-            rx: 0.018,
-            ry: 0.018,
-          };
-        }),
-        8,
-        () => 3,
-        2,
-      );
-    }
+    if (i % 3 !== 0) continue;
+    const ribX = i === 0 ? side * 0.37 : x;
+    const rib = Array.from({ length: 9 }, (_, j) => {
+      const u = j / 8;
+      const pos = pt(ribX, y + chord * 0.24 * u * (1 - u), z + chord * (0.18 - u));
+      return { pos, rx: 0.018, ry: 0.018 };
+    });
+    addSweptBeam(acc, rib, 8, () => 3, 2);
   }
-  addClosedLoft(
-    acc,
-    rings,
-    (i, j) => (i >= 22 || j === 0 || j === 15 ? 2 : Math.floor(i / 3) % 2),
-    3,
-    2,
-  );
+  const panel = (i: number, j: number) =>
+    i >= 22 || j === 0 || j === 15 ? 2 : Math.floor(i / 3) % 2;
+  addClosedLoft(acc, rings, panel, 3, 2);
   addSweptBeam(acc, spine, 12, () => 3, 2);
 }
 
