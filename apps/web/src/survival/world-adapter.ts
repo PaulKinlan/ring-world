@@ -26,7 +26,7 @@ import {
   type World,
   wakePointOf,
 } from '@arcward/sim';
-import { createEdibleHits, type SurvivalProfile } from '@arcward/worldgen';
+import { createEdibleHits } from '@arcward/worldgen';
 import { isSharedWorldPath } from '../shared-world/pathname.ts';
 import {
   clearOverflowAction,
@@ -109,7 +109,6 @@ export class SurvivalWorldAdapter {
   private shared = false;
   private activeMode: SurvivalPlayMode = 'survival';
   private pendingMode: SurvivalPlayMode | null = null;
-  private curProfile: SurvivalProfile | null = null;
   private arrivalPos: RingPos = { ...DEFAULT_FALLBACK_POS };
   private prevPos: RingPos | null = null;
   private lastClockS: number | null = null;
@@ -196,7 +195,6 @@ export class SurvivalWorldAdapter {
       this.pathname,
       this.playerId,
     );
-    this.curProfile = safeSurvivalProfileOf(spec);
     const safePos: RingPos = isFinitePos(spawnPos) ? { ...spawnPos } : { ...DEFAULT_FALLBACK_POS };
     const safeLook: [number, number] = [
       Number.isFinite(look[0]) ? look[0] : 0,
@@ -357,7 +355,8 @@ export class SurvivalWorldAdapter {
       const tickRes = stepSurvivalTick({
         world: this.world,
         spec,
-        profile: this.curProfile,
+        // Worldgen caches by spec and replaces provisional profiles when lazy terrain loads.
+        profile: safeSurvivalProfileOf(spec),
         pos,
         prevPos: this.prevPos,
         timeS,
@@ -403,7 +402,7 @@ export class SurvivalWorldAdapter {
       activeMode: this.activeMode,
       pendingMode: this.pendingMode,
       shared: this.shared,
-      profile: this.curProfile,
+      profile: safeSurvivalProfileOf(this.curSpec),
       wakeLabel: this.lastWakeLabel,
       sunVisible: this.lastSunVisible,
       exertionNorm: this.lastExertionNorm,
