@@ -148,6 +148,7 @@ export function sendRunView(r: Running, channel: SimWorkerChannel): void {
     look: [world.view.yaw, world.view.pitch],
     timeS: world.clock.timeS,
     mode: world.view.mode,
+    flySpeedLog10: world.fly.speedLog10,
     spinMps: world.spin.spinMps,
     gravityG: world.spin.gravityG,
     effectiveG: world.spin.effectiveG,
