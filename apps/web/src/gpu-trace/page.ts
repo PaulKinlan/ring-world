@@ -29,7 +29,7 @@ export function showTrace(): void {
     output.scrollTop = output.scrollHeight;
   }
   report(`UA hint: ${browserHint(navigator.userAgent)}`);
-  report(`secure=${isSecureContext} isolated=${crossOriginIsolated}`);
+  report(`secure=${window.isSecureContext} isolated=${window.crossOriginIsolated}`);
   report(`page.gpu: property=${'gpu' in navigator} present=${!!navigator.gpu}`);
   if (!('gpu' in navigator)) {
     report('page gate: stopped');

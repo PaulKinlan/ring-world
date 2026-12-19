@@ -13,11 +13,10 @@ type Report = (line: string) => void;
 function traceDevice(adapter: GPUAdapter, report: Report): Promise<GPUDevice> {
   const { features, limits, info } = adapter;
   const fallback =
-    (info as { isFallbackAdapter?: boolean } | undefined)?.isFallbackAdapter ??
-    (adapter as { isFallbackAdapter?: boolean }).isFallbackAdapter;
+    (adapter as { isFallbackAdapter?: boolean }).isFallbackAdapter ?? info?.isFallbackAdapter;
   const layers = limits.maxTextureArrayLayers;
   report(
-    `adapter: ok info=${!!info} fallback=${fallback ?? 'unknown'} layers=${layers >= 2048 ? '2048+' : layers > 256 ? '257–2047' : '≤256'}`,
+    `adapter: ok info=${!!info} fallback=${typeof fallback === 'boolean' ? fallback : 'unknown'} layers=${layers >= 2048 ? '2048+' : layers > 256 ? '257–2047' : '≤256'}`,
   );
   report(
     `supported request features: ${buildFeatureRequestAttempts(features)[0]?.join(',') || 'none'}`,
@@ -73,6 +72,7 @@ export async function traceGpu(
     if (!canvas.getContext('webgpu')) return report('context: null');
     report('context: ok');
     stage = 'configure';
+    report('configure: checking validation');
     device.pushErrorScope('validation');
     let validation: GPUError | null;
     try {
