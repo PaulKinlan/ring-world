@@ -90,11 +90,11 @@ flowchart LR
 - Update the **10 standalone `vitest.config.ts` files** that do not import `@arcward/testkit` (`apps/collector`, `packages/core`, `packages/capabilities`, `packages/perfkit`, `tools/bench`, `tools/check`, `tools/logs`, `tools/models`, `tools/new-package`, `tools/trace` — note that `packages/core` and `packages/testkit` are both Layer 0, so Layer 0 packages must **never** import `@arcward/testkit` per `tools/check/src/layers.ts`):
   - Disable `fsModuleCache` by default (`fsModuleCache: process.env.ARCWARD_VITEST_FS_CACHE === '1'`) or route `fsModuleCachePath` via a 4-line `node:os`/`node:path` expression when explicitly opted in. None of these standalone packages ever write into `node_modules/.vitest-cache`.
 
-#### 3.1.2 Automatic `<= 512 MB` LRU Eviction & `pnpm clean:caches` (`tools/check/src/cache-cleanup.ts`)
-- Add a focused `<= 600` LOC module `tools/check/src/cache-cleanup.ts` (keeping `tools/check/src/run-check.ts` well below its `700` LOC god-file cap):
+#### 3.1.2 Automatic `<= 512 MB` LRU Eviction & `pnpm clean:caches` (`tools/check/src/cache-prune.ts`)
+- Add a focused `<= 600` LOC module `tools/check/src/cache-prune.ts` (keeping `tools/check/src/run-check.ts` well below its `700` LOC god-file cap):
   - **`evictCacheLru({ rootDir, maxBytes = 512 * 1024 * 1024, dryRun })`:** Scans cache entries (files / leaf package cache buckets) by `mtimeMs`/`atimeMs` ascending and unlinks oldest entries until total size is `<= maxBytes` (default **512 MiB**). Safe under concurrent worktrees (ignores `ENOENT`/`EBUSY` races).
   - **Automatic hook in `run-check.ts`:** Invokes a fast non-blocking LRU sweep (`<= 512 MB`) over `<cacheRoot>/{vitest-fs,vite}` and deletes any stray `<repoRoot>/node_modules/.vitest-cache` / `<repoRoot>/node_modules/.vite-vitest-*` left from older branches before returning.
-  - **CLI (`pnpm clean:caches`):** Added to root `package.json` `scripts` (`"clean:caches": "node tools/check/src/cache-cleanup.ts"`). Supports `--dry-run`, `--max-mb=<N>` (default `512`, or `0` to purge all), and `--all` (also prunes local `.turbo/cache`, stray `node_modules/.vitest-cache`, `node_modules/.vite*`, `apps/web/node_modules/.cache/arcward-wb`, and stale `os.tmpdir()/arcward-collector-*` directories older than 1 hour).
+  - **CLI (`pnpm clean:caches`):** Added to root `package.json` `scripts` (`"clean:caches": "node tools/check/src/cache-prune.ts"`). Supports `--dry-run`, `--max-mb=<N>` (default `512`, or `0` to purge all), and `--all` (also prunes local `.turbo/cache`, stray `node_modules/.vitest-cache`, `node_modules/.vite*`, `apps/web/node_modules/.cache/arcward-wb`, and stale `os.tmpdir()/arcward-collector-*` directories older than 1 hour).
 
 #### 3.1.3 Ephemeral `apps/collector` Test `.wrangler` State Isolation
 - Audit and harden `apps/collector/src/test/{worker.ts,global-setup.ts,d1-template.ts}`:
@@ -153,7 +153,7 @@ Each Tier 2 task lands in its own small, reviewable `dependencies` PR (`AGENTS.m
 - **Declarative Task Manifest (`workspace-tasks.json`):**
   - Replaces root `turbo.json` + the 8 per-package `turbo.json` overrides (`apps/collector`, `apps/web`, `packages/detmath`, `packages/noise`, `packages/render`, `tools/bench`, `tools/models`, `tools/surfaces`) with a single clean declarative manifest (or root `workspace-tasks.json` with `packages` overrides section) preserving **every** existing input glob, cross-package dependency edge (`transit`, `@arcward/web#build` before `@arcward/collector#build` & `@arcward/collector#test:browser`), and hashed env var (`ARCWARD_CHROMIUM`, `ARCWARD_NODE_ONLY`, `ARCWARD_WEBGPU_SOFTWARE`, `VK_DRIVER_FILES`).
   - Zero false-cache-hit regressions: `tools/check/src/infra.test.ts`, `tools/bench/src/turbo-inputs.test.ts`, and `apps/web/vitest.config.test.ts` are updated to verify the exact same input & env contracts against `workspace-tasks.json`.
-- **Native Topological DAG Runner (`tools/check/src/dag-runner.ts` + `tools/check/src/dag-cache.ts`, each `<= 600` LOC):**
+- **Native Topological DAG Runner (`tools/check/src/dag/runner.ts`, `tools/check/src/dag/graph.ts` and `tools/check/src/dag/cache.ts`, each `<= 600` LOC):**
   - Discovers all 29 workspace packages via `readWorkspace(root)` (`tools/check/src/workspace.ts`).
   - Schedules tasks respecting workspace dependency order (`^transit` / explicit `pkg#task` edges) with bounded worker concurrency (`--concurrency=N`), `--continue`, `--filter=<pkg>` / `--filter=!<pkg>`, and `--affected` (computed from `git merge-base HEAD origin/main` changed files + workspace reverse-dependency closure + root config inputs).
   - Streams stdout/stderr with `<pkg>:<task>: ` line prefixes so `parseFileTimes()` (`tools/check/src/run-check.ts`) and `didWebBuildSucceed()` (`tools/check/src/ratchets/bundle-budget.ts`) continue working unchanged.
@@ -164,7 +164,7 @@ Each Tier 2 task lands in its own small, reviewable `dependencies` PR (`AGENTS.m
     - Reuses `evictCacheLru({ maxBytes: 1024 * 1024 * 1024 })` from Tier 1A (`#5691`) so the host DAG cache is hard-capped at `<= 1 GiB` forever.
     - Supports `ARCWARD_DAG_FORCE=1` (and honors legacy `TURBO_FORCE=1` / `TURBO_FORCE=true` so existing scripts and contributor muscle memory keep working seamlessly).
 - **Wiring & Cleanup:**
-  - `package.json`: remove `"turbo": "2.11.12"` from `devDependencies`; change `"build"` script to `"node tools/check/src/dag-runner.ts run build"`.
+  - `package.json`: remove `"turbo": "2.11.12"` from `devDependencies`; change `"build"` script to `"node tools/check/src/dag/runner.ts run build"`.
   - `tools/check/src/{pkg-run.ts,run-check.ts,affected-tests.ts}`: invoke the native DAG runner instead of `pnpm exec turbo run` / `turbo`.
   - `tools/check/src/lockfile.ts`: remove `['@turbo/darwin-arm64', '@turbo/linux-64']` from `REQUIRED_LINUX_OPTIONAL_PAIRS`.
   - `tools/check/src/pr-quality-guards.ts`: update `CODE_ROOT_FILES` (`turbo.json` → `workspace-tasks.json`).
@@ -195,15 +195,15 @@ All 5 approved Wave 41 tasks are tracked as ready-to-claim GitHub issues (zero `
 
 | Tier | Issue | Task ID | Labels | Size | Critical Path | Primary `owns` | Depends on |
 | --- | --- | --- | --- | :---: | :---: | --- | --- |
-| **1A** | `#5691` | `build-worktree-cache-relief` | `task`, `enhancement`, `size-M` | M | Yes | `packages/testkit/src/{cache-dir*,browser.ts,index*}`, 10 standalone `vitest.config.ts`, `tools/check/src/{cache-cleanup*,run-check.ts}`, `apps/collector/src/test/{worker,global-setup,d1-template}*`, root `package.json` (`scripts.clean:caches`) — **ZERO `pnpm-lock.yaml` edits** | None (immediate) |
+| **1A** | `#5691` | `build-worktree-cache-relief` | `task`, `enhancement`, `size-M` | M | Yes | `packages/testkit/src/{cache-dir*,browser.ts,index*}`, 10 standalone `vitest.config.ts`, `tools/check/src/{cache-prune*,run-check.ts}`, `apps/collector/src/test/{worker,global-setup,d1-template}*`, root `package.json` (`scripts.clean:caches`) — **ZERO `pnpm-lock.yaml` edits** | None (immediate) |
 | **1B** | `#5692` | `deps-dedupe-workerd-and-shared-store` | `task`, `enhancement`, `size-M`, `dependencies` | M | Yes | `package.json` (`pnpm.overrides`), `pnpm-workspace.yaml`, `tools/trace/package.json`, `pnpm-lock.yaml` | None (immediate) |
 | **2A** | `#5693` | `deps-remove-yaml-zero-runtime-deps` | `task`, `enhancement`, `size-M`, `dependencies` | M | No | `tools/check/src/{yaml-lite*,decisions.ts,tasks.ts,lockfile.ts}`, `tools/check/package.json`, `pnpm-lock.yaml` | `#5692` (lockfile sequencing; parser/tests can stage immediately) |
-| **2B** | `#5694` | `deps-replace-turbo-native-dag-runner` | `task`, `enhancement`, `size-M`, `dependencies` | M | Yes | `workspace-tasks.json`, delete root + 8 package `turbo.json`, `tools/check/src/{dag-runner*,dag-cache*,pkg-run.ts,run-check.ts,affected-tests*,lockfile.ts,pr-quality-guards.ts,infra.test.ts}`, `tools/bench/src/turbo-inputs.test.ts`, `apps/web/vitest.config.test.ts`, `package.json`, `pnpm-lock.yaml` | `#5691`, `#5692` |
+| **2B** | `#5694` | `deps-replace-turbo-native-dag-runner` | `task`, `enhancement`, `size-M`, `dependencies` | M | Yes | `workspace-tasks.json`, delete root + 8 package `turbo.json`, `tools/check/src/{dag/*.ts,pkg-run.ts,run-check.ts,affected-tests*,lockfile.ts,pr-quality-guards.ts,infra.test.ts}`, `tools/bench/src/turbo-inputs.test.ts`, `apps/web/vitest.config.test.ts`, `package.json`, `pnpm-lock.yaml` | `#5691`, `#5692` |
 | **2C** | `#5695` | `deps-remove-cloudflare-vite-plugin` | `task`, `enhancement`, `size-M`, `dependencies` | M | No | `apps/web/dev/{collector-proxy*,serve.ts,serve.test.ts}`, `apps/web/vite.config{,.test}.ts`, `package.json`, `pnpm-lock.yaml` | `#5692` (code can stage in parallel; regenerate lockfile cleanly against `main`) |
 
 ### Safety & Ratchet Constraints Across Wave 41
 - **Zero `@arcward/core` contract changes** across all 5 tasks.
-- **God-file allowlist compliance:** `tools/check/src/run-check.ts` sits at `639/700` LOC on `origin/main` and `packages/testkit/src/provider.ts` sits at `762/762` LOC. Every new helper (`cache-dir.ts`, `cache-cleanup.ts`, `yaml-lite.ts`, `dag-runner.ts`, `dag-cache.ts`, `collector-proxy.ts`) MUST live in its own focused `<= 600` LOC file.
+- **God-file allowlist compliance:** `tools/check/src/run-check.ts` sits at `639/700` LOC on `origin/main` and `packages/testkit/src/provider.ts` sits at `762/762` LOC. Every new helper (`cache-dir.ts`, `cache-prune.ts`, `yaml-lite.ts`, `dag/runner.ts`, `dag/graph.ts`, `dag/cache.ts`, `collector-proxy.ts`) MUST live in its own focused `<= 600` LOC file.
 - **Layer boundaries:** `packages/core` and `packages/testkit` are both Layer 0 (`tools/check/src/layers.ts`). Standalone Layer 0 `vitest.config.ts` files MUST NOT import `@arcward/testkit`.
 - **24-day minimum release age (`AGENTS.md` Rule 10):** Zero new third-party dependencies are added in Wave 41; every change strictly pins existing lockfile versions or deletes third-party packages.
 - **Linux CI lockfile twins (`checkLockfile`):** Every `dependencies` PR MUST preserve Linux x64/arm64 optional binaries for all remaining native packages (`workerd`, `esbuild`, `@biomejs/cli`, `@rolldown/binding`, plus `@turbo` until `#5694` removes `turbo`).
