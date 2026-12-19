@@ -2,7 +2,7 @@
 // no adapter, lost device) and the governor driving `resize` from `render.interval`.
 import { FRAME_INTERVAL_METRIC, type MainToRender, type ObsRecord } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
-import { setTelemetry } from '@arcward/obs';
+import { obs, setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../../app.ts';
 import { readBrowserSmartQualityEnv, resolveQualityPresetStart } from '../../quality.ts';
@@ -135,7 +135,10 @@ describe('configureTier', () => {
       boot.workers = () => fake;
       configureTier(boot, env());
       boot.workers?.('render', 0);
+      const events = vi.spyOn(obs, 'event');
       fake.dispatchEvent(new MessageEvent('message', { data: { v: 1, type: 'fatal', reason } }));
+      expect(events).toHaveBeenCalledWith('quality.unsupported', { reason: kind });
+      events.mockRestore();
       await vi.waitFor(() => {
         const screen = document.getElementById(UNSUPPORTED_ID);
         expect(screen?.dataset.reason).toBe(kind);
