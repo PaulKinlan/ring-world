@@ -234,7 +234,14 @@ export class ModelPass implements FrameHookPass {
   /** Sets optional 3D pitch/roll/yawOffset attitude for the mounted craft model (`< 0` clears). */
   setCraftAttitude(modelIndex: number, pitchRad: number, rollRad: number, yawOffsetRad = 0): void {
     if (
-      writeCraftAttitudeRoles(this.#rolesState.roles, modelIndex, pitchRad, rollRad, yawOffsetRad)
+      writeCraftAttitudeRoles(
+        this.#rolesState.roles,
+        modelIndex,
+        pitchRad,
+        rollRad,
+        yawOffsetRad,
+        this.#mesh.manifest?.models[modelIndex]?.id === 'craft/wing-suit',
+      )
     ) {
       this.#rolesState.rolesDirty = true;
       this.#preparedFor = null;

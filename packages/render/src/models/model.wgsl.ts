@@ -116,7 +116,7 @@ fn modelPlacePos(inst: ModelInstance, position: vec3<f32>) -> vec3<f32> {
 
 fn modelPlace(inst: ModelInstance, position: vec3<f32>, normalOct: vec2<f32>) -> ModelPlaced {
   let local = modelPlaceLocalPos(inst, position);
-  let localN = modelPlaceLocalNormal(inst, modelDecodeNormal(normalOct));
+  let localN = modelPlaceLocalNormal(inst, modelDecodeNormal(normalOct), position.x);
   let ringCs = modelRingBasis(inst.pos.x, frame.ring.x);
   var out: ModelPlaced;
   out.camRelPos = modelRotateRing(local, ringCs) + inst.pos;
