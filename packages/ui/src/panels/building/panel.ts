@@ -474,7 +474,7 @@ export function mountBuildingPanel(host: HTMLElement): BuildingPanelHandle {
     finishBtn = expanded
       ? (h(
           'button',
-          { type: 'button', class: 'aw-bld-snap' },
+          { type: 'button', class: 'aw-bld-snap aw-bld-finish' },
           'Finish: Original',
         ) as HTMLButtonElement)
       : null;

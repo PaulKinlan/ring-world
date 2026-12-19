@@ -297,7 +297,7 @@ export function createBuildingAimRenderHelpers(
         : rawValidation;
     const aimKnown = state.panelOpen && state.lastAim.state !== 'unknown';
     return {
-      active: Boolean(state.currentSpec),
+      active: Boolean(state.currentSpec) && state.choices.length > 0,
       visible: state.panelOpen,
       selectedPart: state.selectedPart,
       selectedMat: state.held ? state.held.rec.mat : state.selectedMat,

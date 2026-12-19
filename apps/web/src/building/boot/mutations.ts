@@ -192,6 +192,10 @@ export function createBuildingMutationActions(
       !isValidBuildingPartKind(kind) ||
       !state.choices.includes(kind) ||
       !isValidBuildingMaterial(kind, mat) ||
+      (state.choices.length <= 5 &&
+        mat !== undefined &&
+        mat !== 0 &&
+        mat !== state.held?.rec.mat) ||
       state.parts.length >= BUILDING_MAX_PARTS ||
       !isFinitePos(rawPos) ||
       !Number.isFinite(state.currentSpec.circumferenceM) ||
@@ -353,7 +357,8 @@ export function createBuildingMutationActions(
   function pickUpAimed(): boolean {
     const idx = aimRender.freshAimedIndex();
     if (idx < 0) return false;
-    if (!state.choices.includes(state.parts[idx]?.kind ?? 'stone-wall')) return false;
+    const target = state.parts[idx];
+    if (!target || !state.choices.includes(target.kind)) return false;
     const [rec] = state.parts.splice(idx, 1);
     if (!rec) return false;
     if (rec.id === state.pulsedPartId) aimRender.clearPlacedPulse();
@@ -495,7 +500,7 @@ export function createBuildingMutationActions(
   }
 
   function setPanelOpen(open: boolean): void {
-    if (state.stopped) return;
+    if (state.stopped || !state.choices.length) return;
     state.panelOpen = open;
     if (open) {
       ensureBuildingReticle(ui, doc);

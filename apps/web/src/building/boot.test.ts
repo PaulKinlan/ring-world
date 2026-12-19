@@ -27,6 +27,7 @@ import {
   BUILDING_HUD_EVENT,
   BUILDING_MAX_PARTS,
   BUILDING_PART_KIND_ID,
+  BUILDING_PART_KINDS,
   BUILDING_READY_EVENT,
   BUILDING_RENDER_EVENT,
   BUILDING_STEP_H_M,
@@ -194,12 +195,24 @@ describe('building/boot (#1382)', () => {
         expect(hud().selectedPart).toBe('timber-beam');
         env.dispatchAction({ action: 'select-part', partKind: 'arch' });
         expect(hud().selectedPart).toBe(expanded ? 'arch' : 'timber-beam');
+        expect(hud().unlockedKinds).toEqual(BUILDING_PART_KINDS.slice(0, expanded ? 20 : 5));
+        const before = ctrl.getState().count;
+        env.dispatchAction({ action: 'place-part', partKind: 'arch', mat: expanded ? 3 : 1 });
+        expect(ctrl.getState().count).toBe(before);
       } else expect(ctrl.placePartAt('stone-wall', pos)).toBe(false);
       expect(ctrl.placePartAt('arch', pos, 0, 99)).toBe(false);
       expect(ctrl.placePartAt('arch', pos, 0, 1)).toBe(expanded);
       if (flags.includes('building')) {
         expect(ctrl.getState().parts.partKindId[0]).toBe(9);
         expect(ctrl.getState().parts.mat?.[0]).toBe(1);
+      }
+      if (expanded) {
+        for (const [id, kind] of BUILDING_PART_KINDS.entries()) {
+          env.dispatchAction({ action: 'select-part', partKind: kind, mat: 2 });
+          expect(hud()).toMatchObject({ selectedPart: kind, selectedMat: 2 });
+          expect(ctrl.placePartAt(kind, { ...pos, s: 12 + id * 2 }, 0, 2)).toBe(true);
+          expect(ctrl.getState().parts.partKindId[id + 1]).toBe(id);
+        }
       }
       ctrl.stop();
     }
