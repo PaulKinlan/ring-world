@@ -17,6 +17,18 @@ export function gpuVendorGroup(value: unknown): string {
   return VENDORS.has(vendor) ? vendor : 'unknown';
 }
 
+/** Keep software sessions filterable even when isFallbackAdapter is absent or false. */
+export function gpuClass(
+  info: { vendor?: string; architecture?: string; description?: string } | undefined,
+): string {
+  const text = `${info?.vendor ?? ''} ${info?.architecture ?? ''} ${info?.description ?? ''}`;
+  return /swiftshader|llvmpipe|lavapipe|softpipe|basic render driver|microsoft basic|software/i.test(
+    text,
+  )
+    ? 'software'
+    : gpuVendorGroup(info?.vendor);
+}
+
 const intentionallyDestroyedDevices = new WeakSet<object>();
 
 function isIntentionallyDestroyed(device: GPUDevice | null | undefined): boolean {

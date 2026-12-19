@@ -57,7 +57,7 @@ describe('BenchCollector', () => {
       n: 'gpu',
       th: 'render',
       t: 1,
-      d: { vendor: 'unknown', isSoftware: true, timestamps: true, maxBindGroups: '4' },
+      d: { vendor: 'intel', isSoftware: true, timestamps: true, maxBindGroups: '4' },
     } as const;
     const meta = {
       scene: 'boot',
@@ -70,7 +70,7 @@ describe('BenchCollector', () => {
     expect(c.summary(meta)).toMatchObject({
       timestamps: true,
       isSoftwareAdapter: true,
-      adapter: { vendor: 'unknown' },
+      adapter: { vendor: 'intel' },
     });
     const local = {
       vendor: 'Google',

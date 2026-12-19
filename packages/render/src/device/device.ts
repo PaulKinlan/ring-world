@@ -1,6 +1,6 @@
 // Adapter and device set-up (plan section 8): high-performance adapter, timestamp queries
 // when the adapter has them, limits recorded, errors watched through obs.
-import { gpuVendorGroup, markDeviceDestroyed, obs, watchDevice } from '@arcward/obs';
+import { gpuClass, gpuVendorGroup, markDeviceDestroyed, obs, watchDevice } from '@arcward/obs';
 import {
   buildFeatureRequestAttempts,
   type GpuCapabilities,
@@ -267,7 +267,8 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
     const features = device.features ? [...device.features].map(String).sort() : [];
     obs.event('gpu', {
       ...limits,
-      vendorGroup: gpuVendorGroup(a?.vendor),
+      vendor: gpuVendorGroup(a?.vendor),
+      isSoftware: gpuClass(a) === 'software',
       features: features.join(','),
       extensions: capabilities.extensions.join(','),
       timestamps,

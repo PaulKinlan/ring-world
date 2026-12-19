@@ -27,7 +27,7 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import type { InputHandle, InputOptions } from '@arcward/input';
-import { applyTelemetryQuery, gpuVendorGroup, initObs, obs, startHub } from '@arcward/obs';
+import { applyTelemetryQuery, gpuClass, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
 import {
@@ -978,7 +978,7 @@ export function startApp(opts: AppOptions): App {
       render.on('ready', (m) => {
         if (stopped) return;
         qPerf((mod) => mod.recordAppRenderReady(app, m.adapter, m.features));
-        hub.setContext({ gpu: gpuVendorGroup(m.adapter.vendor) });
+        hub.setContext({ gpu: gpuClass(m.adapter) });
       });
       render.on('fatal', (m) => {
         if (stopped) return;

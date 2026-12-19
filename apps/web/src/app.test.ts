@@ -1343,6 +1343,10 @@ describe('startApp lifecycle and guards (#693)', () => {
       expect(clickListeners).toHaveLength(1);
       clickListeners[0]?.();
       expect(reloadCalls).toBe(1);
+      renderW?.dispatch('message', {
+        data: { v: 1, type: 'fatal', reason: 'private unknown driver details' },
+      });
+      expect(events).toHaveBeenCalledWith('render.fatal', { category: 'other', reason: 'other' });
     } finally {
       app.stop();
     }

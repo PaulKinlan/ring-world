@@ -91,6 +91,7 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
 function isAutomatedEventRecord(r: Extract<ObsBatch['records'][number], { k: 'event' }>): boolean {
   if (!isObjectRecord(r.d)) return false;
   if (r.n === 'obs.start' && (r.d.automated === true || r.d.automated === 1)) return true;
+  if ((r.n === 'gpu' || r.n === 'perf.device') && r.d.isSoftware === true) return true;
   if (
     r.n === 'perf.device' &&
     typeof r.d.arch === 'string' &&
