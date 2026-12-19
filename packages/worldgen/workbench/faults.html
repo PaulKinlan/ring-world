@@ -225,7 +225,7 @@
       import { absS, floorMod } from '@arcward/core';
       import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
       import {
-        coarseSample,
+        sampleCoarse,
         describeRingFaults,
         ensureGeneratorForSpec,
         ringContext,
@@ -248,13 +248,11 @@
         const w = 160;
         const h = 48;
         const img = g.createImageData(w, h);
-        const circ = ctx.spec.circumferenceM;
-        const widthM = ctx.spec.widthM;
+
         for (let y = 0; y < h; y++) {
-          const u = ((y + 0.5) / h - 0.5) * widthM;
+          const uNorm = (2 * (y + 0.5)) / h - 1;
           for (let x = 0; x < w; x++) {
-            const s = ((x + 0.5) / w) * circ;
-            const c = coarseSample(ctx, s, u);
+            const c = sampleCoarse(ctx, (x + 0.5) / w, uNorm);
             const i = (y * w + x) * 4;
             img.data[i] = Math.round(c.albedo[0] * (c.water ? 120 : 175));
             img.data[i + 1] = Math.round(c.albedo[1] * (c.water ? 140 : 175));
