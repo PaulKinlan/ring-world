@@ -302,11 +302,27 @@ describe('mode', () => {
     ui.flush();
     expect(key('PageUp', { ctrlKey: true })).toBe(true);
     expect(key('Home', { shiftKey: true })).toBe(true);
+    expect(key('PageDown', { metaKey: true })).toBe(true);
+    expect(key('PageUp', { altKey: true, shiftKey: true })).toBe(true);
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    for (const code of ['Home', 'PageUp', 'PageDown']) {
+      expect(
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true }),
+        ),
+      ).toBe(true);
+      expect(document.activeElement).toBe(input);
+    }
+    input.remove();
     const dialog = document.createElement('dialog');
     document.body.append(dialog);
     dialog.showModal();
     expect(key('PageUp')).toBe(true);
     dialog.remove();
+    const focus = document.activeElement;
+    const lock = document.pointerLockElement;
     expect(key('PageUp')).toBe(false);
     key('PageUp', { repeat: true });
     key('PageUp');
@@ -315,6 +331,9 @@ describe('mode', () => {
     key('PageDown');
     key('Home');
     expect(api.callsOf('setFlySpeedLog10')).toEqual([[2], [3], [4], [5], [4], [1]]);
+    expect(document.activeElement).toBe(focus);
+    expect(document.pointerLockElement).toBe(lock);
+    expect(api.callsOf('setMode')).toEqual([]);
     ui.destroy();
     expect(key('PageUp')).toBe(true);
   });
