@@ -54,6 +54,7 @@ import {
   ModelSiteTileCache,
   type ModelSiteTileCacheOptions,
 } from './tile-cache.ts';
+import { inspectWing } from './wing-view.ts';
 
 export { DEFAULT_MODELS_BASE_URL } from './boot-support.ts';
 
@@ -72,6 +73,7 @@ export interface ModelsController {
 }
 
 export interface AttachModelsOptions extends ModelSiteTileCacheOptions {
+  readonly wingPort?: MessagePort | null;
   /** Dedicated MessagePort connected to the render worker. */
   readonly renderPort?: MessagePort | null;
   /** Injectable render sender (tests). */
@@ -311,6 +313,7 @@ export function attachModels(
     }
     const repack = () => refresh(sites);
     const hull = craftView.visible && activeCraft?.mounted ? activeCraft : null;
+    const inspecting = !hull && craftView.visible && wing?.visible(activeRingKey);
     let count = packModelInstancesInto(
       packedScratch,
       sites,
@@ -321,7 +324,7 @@ export function attachModels(
         fadeStartM,
         maxDistM,
         // Reserve the last slot for the player's hull even in a dense port.
-        maxInstances: hull ? maxInstances - 1 : maxInstances,
+        maxInstances: hull || inspecting ? maxInstances - 1 : maxInstances,
         fixtures: passengerTrain(
           activeSpec,
           cam.pos,
@@ -352,6 +355,8 @@ export function attachModels(
         })
       : count;
 
+    if (inspecting && wing)
+      count = wing.append(packedScratch, count, activeRingKey, cam.yawRad, manifest, sender);
     lastInstanceCount = count;
     if (count === 0 && lastSentCount === 0 && lastSentRingKey === activeRingKey) {
       return 0;
@@ -362,6 +367,7 @@ export function attachModels(
     return count;
   };
 
+  const wing = safeOpts.wingPort ? inspectWing(safeOpts.wingPort, refresh) : null;
   const berths = berthSource(app, refresh);
 
   let manifestRequest: Promise<void> | null = null;
@@ -372,6 +378,7 @@ export function attachModels(
     activeCraft = { tier, mounted };
     if (prevTier !== tier || prevMounted !== mounted) {
       // A new mount is a retry opportunity, not every telemetry sample.
+      wing?.reset();
       if (mounted && !manifest) void ensureManifest();
       refresh();
     }
@@ -409,6 +416,7 @@ export function attachModels(
     offRingChange = app?.onRingChange?.((next) => {
       if (stopped || !next?.spec) return;
       const prevRingKey = activeRingKey;
+      wing?.reset();
       berths?.clear();
       activeCraft = null;
       latestTelemetry = null;
@@ -513,6 +521,7 @@ export function attachModels(
       safeCall(offView);
       safeCall(offCraft);
       safeCall(offCraftBridge);
+      wing?.stop();
       chaseDriver?.stop();
       craftView.stop();
       safeCall(offRingChange);

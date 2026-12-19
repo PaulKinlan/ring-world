@@ -15,7 +15,10 @@ const flag: FeatureFlag = {
   name: MODELS_FLAG,
   defaults: { group: 'world-objects', order: 0 },
   task: 'models-integration',
-  bootPorts: [{ worker: 'render', token: MODELS_PORT_TOKEN }],
+  bootPorts: [
+    { worker: 'render', token: MODELS_PORT_TOKEN },
+    { worker: 'sim', token: '__arcwardWingPort' },
+  ],
   hub: {
     label: '3D Models',
     milestone: 'm2-craft-audio',
@@ -24,6 +27,12 @@ const flag: FeatureFlag = {
   turnsOn: 'Instanced 3D ruins, stations, props, and craft models (when combined with craft)',
   apply(app) {
     const renderPort = claimBootPort(app, MODELS_PORT_TOKEN);
+    const port = claimBootPort(app, '__arcwardWingPort');
+    const wingPort =
+      app.spec && new URLSearchParams(globalThis.location?.search).get('wingView') === 'chase'
+        ? port
+        : null;
+    if (!wingPort) closeBootPortQuietly(port);
     if (!app.spec) {
       closeBootPortQuietly(renderPort);
       return undefined;
@@ -37,10 +46,12 @@ const flag: FeatureFlag = {
       ({ attachModels }) => {
         if (stopped) {
           closeBootPortQuietly(renderPort);
+          closeBootPortQuietly(wingPort);
           return;
         }
         controller = attachModels(app, {
           renderPort,
+          wingPort,
           renderWater: app.flags.includes('render-water'),
         });
       },
@@ -48,6 +59,7 @@ const flag: FeatureFlag = {
         isStopped: () => stopped,
         onError: () => {
           closeBootPortQuietly(renderPort);
+          closeBootPortQuietly(wingPort);
           // Optional feature flag: dynamic load failure never blocks the game.
         },
       },
@@ -59,6 +71,7 @@ const flag: FeatureFlag = {
         controller.stop();
         controller = undefined;
       } else {
+        closeBootPortQuietly(wingPort);
         closeBootPortQuietly(renderPort);
       }
     };
