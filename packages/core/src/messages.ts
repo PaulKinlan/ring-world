@@ -288,6 +288,8 @@ export type SimToMain =
         look: [number, number];
         timeS: number;
         mode: 'walk' | 'fly';
+        /** log10 of the selected unboosted fly speed in m/s, not the current velocity. */
+        flySpeedLog10?: number;
         /** Ring time now (61): the time that counts. Present only in the clock's `real` mode. */
         ringNowS?: number;
         /** True when `timeS` is a preview (differs from `ringNowS`). Only in `real` mode. */
