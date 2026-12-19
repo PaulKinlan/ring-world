@@ -227,6 +227,7 @@
       import {
         coarseSample,
         describeRingFaults,
+        ensureGeneratorForSpec,
         ringContext,
         verifyFaultSiteReachable,
       } from '../src/index.ts';
@@ -368,7 +369,9 @@
         }
       }
 
-      function rebuild() {
+      let revision = 0;
+      async function rebuild() {
+        const current = ++revision;
         const name = $('ring').value.trim() || 'amber-hollow';
         const key = $('preset').value;
         const baseOv = presets[key] ?? cylinderPresets[key] ?? presets.small;
@@ -379,6 +382,8 @@
         if (condOv !== 'auto') {
           spec = { ...spec, condition: condOv };
         }
+        await ensureGeneratorForSpec(spec);
+        if (revision !== current) return;
         const ctx = ringContext(spec);
         const t0 = performance.now();
         const details = describeRingFaults(ctx);
@@ -406,7 +411,7 @@
       for (const id of ['ring', 'preset', 'light', 'cond']) {
         $(id).addEventListener('change', rebuild);
       }
-      rebuild();
+      await rebuild();
       globalThis.__faultsWorkbenchReady = true;
     </script>
   </body>
