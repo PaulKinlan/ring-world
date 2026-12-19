@@ -501,6 +501,51 @@
       ]
     },
     {
+      "id": "craft/wing-suit",
+      "kind": "craft",
+      "file": "craft/wing-suit/wing-suit.857cc3a7.glb",
+      "bytes": 166264,
+      "vertexCount": 10651,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 37011,
+          "maxDistanceM": 60
+        },
+        {
+          "firstIndex": 37011,
+          "indexCount": 12000,
+          "maxDistanceM": 220
+        },
+        {
+          "firstIndex": 49011,
+          "indexCount": 2397,
+          "maxDistanceM": 700
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.26800012588501,
+          0,
+          -1.281433343887329
+        ],
+        "max": [
+          4.26800012588501,
+          1.8132660388946533,
+          0.18299999833106995
+        ],
+        "radius": 4.634584426879883
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "glass"
+      ]
+    },
+    {
       "id": "explorer/explorer-suit",
       "kind": "prop",
       "file": "explorer/explorer-suit.52edb44e.glb",
