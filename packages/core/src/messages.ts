@@ -106,10 +106,31 @@ export interface WaterHouseSite {
   readonly completed: boolean;
 }
 
+/** Design 77 §7. Page-owned placement journal, never a brain-provided camera or blueprint. */
+export interface SidekickBuildCaptureRequest {
+  /** Unique request id, including across refine passes and ring changes. */
+  readonly id: number;
+  readonly ringKey: RingKey;
+  readonly job: {
+    readonly id: string;
+    readonly phase: 'checking' | 'done';
+    readonly partsPlaced: number;
+  };
+  /** One bounding sphere in ring metres per committed part of this job, excluding skipped steps. */
+  readonly parts: readonly (RingPos & { readonly radius: number })[];
+}
+
 export type MainToRender =
   | RenderInit
   | M<'resize', { width: number; height: number; dpr: number }>
-  | M<'setRing', { spec: RingSpec }>
+  | M<
+      'setRing',
+      {
+        spec: RingSpec;
+        /** Trusted page state, replaced on every setRing. Missing, shared or /w/ denies build capture. */
+        buildCaptureContext?: { readonly solo: boolean; readonly pathname: string };
+      }
+    >
   /**
    * `outputRange` and `hdrHeadroom` (42-hdr-sky) ride here because this is the settings
    * message: the page sends it again when the screen or the player's choice changes.
@@ -137,6 +158,8 @@ export type MainToRender =
   | M<'captureFrame', FrameCaptureRequest>
   /** Sidekick plan image (39 §4); renderer bounds the long edge to 256–512 px. */
   | M<'captureForSidekick', { id: number; maxDim: number; hideAuthoredBy: 'others' | 'none' }>
+  /** Requires active solo context, matching ring, sidekick and sidekick-build through delivery. */
+  | M<'captureSidekickBuild', SidekickBuildCaptureRequest>
   /** Bounded render-only drone pose, mode, work indicator, and clear signal (`?flags=sidekick`, #5765). */
   | M<'setSidekickState', SidekickRenderUpdate>
   /** Forward bounded craft telemetry to the render worker behind `?flags=craft` (#331). */
@@ -161,7 +184,9 @@ export type RenderToMain =
   /** Result of a one-shot `captureFrame` readback request (#251). */
   | M<'capturedFrame', FrameCaptureResult>
   /** Transfer `webp` with the matching capture request id. */
-  | M<'sidekickCapture', { id: number; webp: ArrayBuffer }>;
+  | M<'sidekickCapture', { id: number; webp: ArrayBuffer }>
+  /** Transfer both views together for the request id; null on denial, stale context or failure. */
+  | M<'sidekickBuildCapture', { id: number; webps: readonly [ArrayBuffer, ArrayBuffer] | null }>;
 
 // main -> sim
 export type SimInit = M<
@@ -427,6 +452,8 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   captureFrame: true,
   capturedFrame: true,
   captureForSidekick: true,
+  captureSidekickBuild: true,
+  sidekickBuildCapture: true,
   setSidekickState: true,
   sidekickCapture: true,
   snapshot: true,
