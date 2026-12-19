@@ -371,6 +371,20 @@ describe('showGpuHelpPanel', () => {
 });
 
 describe('the app, when the renderer cannot get an adapter', () => {
+  it('shows the verified stage even without the phone overlay', async () => {
+    for (const [reason, expected] of [
+      ['no WebGPU adapter', 'returned no graphics adapter'],
+      ['WebGPU is not available in this worker', 'render worker'],
+      ['requestAdapter rejected', 'adapter request failed'],
+    ] as const) {
+      const { message } = bootWith(reason);
+      const panel = await until(() => document.getElementById(GPU_HELP_ID));
+      expect(message.hidden).toBe(true);
+      expect(panel.textContent).toContain(expected);
+      app?.stop();
+    }
+  });
+
   it('shows the troubleshooting panel instead of the red error', async () => {
     const { message } = bootWith('no WebGPU adapter');
     const panel = await until(() => document.getElementById(GPU_HELP_ID));

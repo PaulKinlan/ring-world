@@ -91,9 +91,39 @@ describe('configureTier', () => {
     expect(box.height).toBe(innerHeight);
   });
 
-  it('shows it when the render worker reports no adapter or a lost device', async () => {
+  it('explains a null adapter on current Android without promising a browser setting', async () => {
+    const fake = new EventTarget() as Worker;
+    const boot = bootOpts();
+    boot.workers = () => fake;
+    const state = configureTier(boot, env());
+    boot.workers?.('render', 0);
+    fake.dispatchEvent(new MessageEvent('message', {
+      data: { v: 1, type: 'fatal', reason: 'no WebGPU adapter' },
+    }));
+    await vi.waitFor(() => expect(document.getElementById(UNSUPPORTED_ID)).not.toBeNull());
+    const screen = document.getElementById(UNSUPPORTED_ID)!;
+    expect(screen.matches('dialog:modal')).toBe(true);
+    expect(screen.contains(document.activeElement)).toBe(true);
+    expect(screen.textContent).toContain('navigator.gpu');
+    expect(screen.textContent).toContain('returned no graphics adapter');
+    expect(screen.textContent).toContain('another device');
+    expect(screen.textContent).not.toMatch(/chrome:\/\/flags|Chrome 121/);
+    expect(screen.querySelector('input')?.value).toBe(HREF);
+    screen.style.height = '180px';
+    expect(screen.querySelector('h1')!.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    state?.dispose();
+    expect(document.getElementById(UNSUPPORTED_ID)).toBeNull();
+  });
+
+  it('distinguishes worker startup failures from loss during recovery', async () => {
     for (const [reason, kind] of [
-      ['no WebGPU adapter', 'no-adapter'],
+      ['WebGPU is not available in this worker', 'worker-unavailable'],
+      ['Failed to execute requestAdapter on GPU', 'adapter-request'],
+      ['no WebGPU device', 'device-create'],
+      ['requestDevice: unsupported required limit or feature', 'device-create'],
+      ['canvas has no webgpu context', 'canvas-context'],
+      ["Failed to execute 'configure' on 'GPUCanvasContext'", 'canvas-context'],
+      ['GPU device could not be recreated: no WebGPU adapter', 'device-lost'],
       ['GPU device lost 3 times; last: unknown', 'device-lost'],
       ['GPU device could not be recreated: OperationError', 'device-lost'],
     ] as const) {
@@ -105,7 +135,9 @@ describe('configureTier', () => {
       boot.workers?.('render', 0);
       fake.dispatchEvent(new MessageEvent('message', { data: { v: 1, type: 'fatal', reason } }));
       await vi.waitFor(() => {
-        expect(document.getElementById(UNSUPPORTED_ID)?.dataset.reason).toBe(kind);
+        const screen = document.getElementById(UNSUPPORTED_ID);
+        expect(screen?.dataset.reason).toBe(kind);
+        expect(screen?.textContent).not.toContain('returned no graphics adapter');
       });
     }
   });
