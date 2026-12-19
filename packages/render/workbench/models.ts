@@ -734,7 +734,7 @@ function tick(now: number): void {
 requestAnimationFrame(tick);
 
 // Automation handle for `tools/bench/gpu-checks/render-models.ts`.
-interface WorkbenchControl {
+const control = {
   setState(opts: {
     mode?: WorkbenchMode;
     model?: string;
@@ -750,30 +750,7 @@ interface WorkbenchControl {
     width?: number;
     height?: number;
     quality?: Quality;
-  }): void;
-  clearHists(): void;
-  stepFrames(n: number): void;
-  /** PNG data URL of the tone-mapped frame, independent of compositor presentation. */
-  capturePng(): Promise<string>;
-  stats(): {
-    ready: boolean;
-    fatal: string;
-    adapter: string;
-    uncapturedErrors: number;
-    drawnInstances: number;
-    visibleInstances: number;
-    drawsLit: number;
-    drawnTriangles: number;
-    lod: string;
-    budgetMs: number;
-    gpuModels: { count: number; p50: number; p95: number; p99: number; max: number };
-    renderFrame: { count: number; p50: number; p95: number; p99: number; max: number };
-    renderEncode: { count: number; p50: number; p95: number; p99: number; max: number };
-  };
-}
-
-const control: WorkbenchControl = {
-  setState(opts) {
+  }) {
     if (opts.mode !== undefined) {
       mode = opts.mode;
       modeSel.value = mode;
@@ -814,7 +791,8 @@ const control: WorkbenchControl = {
       renderer.frame(base + i * 16.67);
     }
   },
-  async capturePng() {
+  /** PNG data URL of the tone-mapped frame, independent of compositor presentation. */
+  async capturePng(): Promise<string> {
     if (params.get('bench') !== '1') throw new Error('capturePng requires ?bench=1');
     updateView();
     pendingCaptures++;
@@ -853,4 +831,4 @@ const control: WorkbenchControl = {
   },
 };
 
-(globalThis as { __modelsWorkbench?: WorkbenchControl }).__modelsWorkbench = control;
+(globalThis as { __modelsWorkbench?: typeof control }).__modelsWorkbench = control;
