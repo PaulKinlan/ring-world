@@ -1,9 +1,4 @@
-import {
-  buildFeatureRequestAttempts,
-  CanvasOutput,
-  requestGpuAdapter,
-  requestGpuDevice,
-} from '@arcward/render';
+import { buildFeatureRequestAttempts, CanvasOutput, gpuRequests } from '@arcward/render';
 import { prewarmGpuAdapter } from '../workers/render-prewarm.ts';
 
 type Report = (line: string) => void;
@@ -21,7 +16,7 @@ function traceDevice(adapter: GPUAdapter, report: Report): Promise<GPUDevice> {
   report(
     `supported request features: ${buildFeatureRequestAttempts(features)[0]?.join(',') || 'none'}`,
   );
-  return requestGpuDevice({
+  return gpuRequests.device({
     features,
     limits,
     async requestDevice(desc = {}) {
@@ -54,7 +49,7 @@ export async function traceGpu(
   let device: GPUDevice | undefined;
   let lost = false;
   try {
-    const adapter = await requestGpuAdapter(gpu);
+    const adapter = await gpuRequests.adapter(gpu);
     if (!adapter) return report('adapter: null');
     stage = 'adapter metadata';
     const pending = traceDevice(adapter, report);

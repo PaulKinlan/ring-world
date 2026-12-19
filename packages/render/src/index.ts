@@ -97,13 +97,7 @@ export {
   type TransientRenderAttachmentDescriptor,
   transientAttachmentUsage,
 } from './device/capabilities.ts';
-export {
-  createGpu,
-  type Gpu,
-  NoWebGpuError,
-  requestGpuAdapter,
-  requestGpuDevice,
-} from './device/device.ts';
+export { createGpu, type Gpu, gpuRequests, NoWebGpuError } from './device/device.ts';
 export {
   attachVramTracker,
   classifyVramSubsystem,

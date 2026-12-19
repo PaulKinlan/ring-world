@@ -179,12 +179,12 @@ export async function safeDestroyRendererAsync(
 }
 
 /** Shared by renderer startup and the isolated diagnostics worker before any telemetry. */
-export function requestGpuAdapter(gpu: GPU): Promise<GPUAdapter | null> {
+function requestGpuAdapter(gpu: GPU): Promise<GPUAdapter | null> {
   return gpu.requestAdapter({ powerPreference: 'high-performance' });
 }
 
 /** Negotiate optional features and limits without installing device observers or recording identity. */
-export async function requestGpuDevice(
+async function requestGpuDevice(
   adapter: Pick<GPUAdapter, 'features' | 'limits' | 'requestDevice'>,
 ): Promise<GPUDevice> {
   const attempts = buildFeatureRequestAttempts(adapter.features);
@@ -229,6 +229,9 @@ export async function requestGpuDevice(
   if (!device) throw new NoWebGpuError('no WebGPU device');
   return device;
 }
+
+/** Raw startup stages for diagnostics without game telemetry or device observers. */
+export const gpuRequests = Object.freeze({ adapter: requestGpuAdapter, device: requestGpuDevice });
 
 /** Requests an adapter and a device. Throws NoWebGpuError when there is neither. */
 export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu): Promise<Gpu> {
