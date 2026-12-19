@@ -425,10 +425,22 @@
         "inputs": ["*.ts", "src/**", "*.json", "$ROOT$/biome.json"]
       },
       "test": {
-        "inputs": ["*.ts", "src/**", "package.json", "$ROOT$/assets/surfaces/**"]
+        "inputs": [
+          "*.ts",
+          "src/**",
+          "package.json",
+          "$ROOT$/assets/surfaces/**",
+          "$ROOT$/assets/flora/fronds/**"
+        ]
       },
       "test:node": {
-        "inputs": ["*.ts", "src/**", "package.json", "$ROOT$/assets/surfaces/**"]
+        "inputs": [
+          "*.ts",
+          "src/**",
+          "package.json",
+          "$ROOT$/assets/surfaces/**",
+          "$ROOT$/assets/flora/fronds/**"
+        ]
       }
     }
   }
