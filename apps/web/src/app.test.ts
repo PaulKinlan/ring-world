@@ -249,6 +249,15 @@ describe('startApp lifecycle and guards (#693)', () => {
       },
     });
     expect(setCtxSpy).toHaveBeenLastCalledWith({ gpu: 'apple' });
+    renderW.dispatch('message', {
+      data: {
+        v: 1,
+        type: 'ready',
+        adapter: { description: 'Mesa llvmpipe private-model' },
+        features: [],
+      },
+    });
+    expect(setCtxSpy).toHaveBeenLastCalledWith({ gpu: 'software' });
 
     // Stopping cleans up all channels, worker listeners, terminates workers, and suppresses post-stop messages.
     app.stop();

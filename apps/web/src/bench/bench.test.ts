@@ -50,6 +50,54 @@ it('reports the first Great Ring weather plan separately from repeat plans', asy
 });
 
 describe('BenchCollector', () => {
+  it('uses coarse GPU events without overwriting local ready data and reports bounded failures', () => {
+    const c = new BenchCollector();
+    const gpu = {
+      k: 'event',
+      n: 'gpu',
+      th: 'render',
+      t: 1,
+      d: { vendor: 'unknown', isSoftware: true, timestamps: true, maxBindGroups: '4' },
+    } as const;
+    const meta = {
+      scene: 'boot',
+      address: '/',
+      quality: 'low',
+      durationS: 1,
+      elapsedMs: 1000,
+    } as const;
+    c.write([gpu], ctx);
+    expect(c.summary(meta)).toMatchObject({
+      timestamps: true,
+      isSoftwareAdapter: true,
+      adapter: { vendor: 'unknown' },
+    });
+    const local = {
+      vendor: 'Google',
+      architecture: 'swiftshader',
+      device: 'local',
+      description: 'Software',
+    };
+    c.recordAdapter(local);
+    c.write(
+      [
+        gpu,
+        {
+          k: 'event',
+          n: 'render.fatal',
+          th: 'main',
+          t: 2,
+          d: { category: 'device-create', reason: 'device-create' },
+        },
+      ],
+      ctx,
+    );
+    expect(c.summary(meta)).toMatchObject({
+      adapter: local,
+      errors: ['[render] fatal: device-create'],
+    });
+  });
+
   it('merges window histograms conservatively (worst-window p95/p99/max) and captures spans/counts/errors', () => {
     const c = new BenchCollector();
     c.recordAdapter({ vendor: 'apple', architecture: 'metal-3', description: 'Apple M3 Pro' }, [

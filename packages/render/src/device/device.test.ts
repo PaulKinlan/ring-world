@@ -59,9 +59,9 @@ describe('createGpu feature negotiation', () => {
     const { info } = await createGpu(makeMockGpu([]).gpu);
     expect(info.description).toBe('test');
     const data = event.mock.calls.find(([name]) => name === 'gpu')?.[1];
-    expect(data).toMatchObject({ vendorGroup: 'unknown', maxBindGroups: '4' });
+    expect(data).toMatchObject({ vendor: 'unknown', isSoftware: false, maxBindGroups: '4' });
     expect(JSON.stringify(data)).not.toContain('test');
-    for (const key of ['vendor', 'device', 'architecture', 'description']) {
+    for (const key of ['device', 'architecture', 'description']) {
       expect(data).not.toHaveProperty(key);
     }
   });

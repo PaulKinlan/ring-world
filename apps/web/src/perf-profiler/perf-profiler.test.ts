@@ -676,6 +676,17 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     const fields = formatPerfDeviceEventFields(info);
     expect(JSON.stringify(fields)).not.toMatch(/Apple M4 Max|metal-3/);
     expect(fields).not.toHaveProperty('arch');
+    const software = formatPerfDeviceEventFields({
+      ...info,
+      adapter: {
+        ...info.adapter,
+        vendor: 'private',
+        architecture: 'SwiftShader',
+        description: 'secret',
+      },
+    });
+    expect(software).toMatchObject({ gpu: 'software', vendor: 'unknown', isSoftware: true });
+    expect(JSON.stringify(software)).not.toMatch(/SwiftShader|private|secret/);
     expect(fields).toMatchObject({
       quality: 'low',
       tier: 'laptop',
@@ -720,7 +731,7 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
       k: 'event',
       th: 'render',
       n: 'gpu',
-      d: { vendorGroup: 'apple', maxBindGroups: '4' },
+      d: { vendor: 'apple', isSoftware: false, maxBindGroups: '4' },
     });
     expect(buildPerfDeviceInfo(fakeApp, live.deviceOverrides()).adapter.description).toBe(
       'Apple M4 Max',

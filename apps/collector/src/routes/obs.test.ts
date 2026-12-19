@@ -64,6 +64,33 @@ describe('planBatch', () => {
     ]);
   });
 
+  it('recognizes software without raw adapter identity or a fallback-adapter event', () => {
+    for (const n of ['gpu', 'perf.device']) {
+      const b = batch(
+        [{ k: 'event', n, th: 'render', t: 1, d: { vendor: 'unknown', isSoftware: true } }],
+        'software',
+      );
+      b.ctx.gpu = 'unknown';
+      expect(isAutomatedOrSoftwareGpuBatch(b)).toBe(true);
+    }
+    const b = batch(
+      [
+        {
+          k: 'event',
+          n: 'perf.device',
+          th: 'main',
+          t: 1,
+          d: { vendor: 'unknown', isSoftware: false },
+        },
+      ],
+      'real',
+    );
+    b.ctx.gpu = 'unknown';
+    expect(isAutomatedOrSoftwareGpuBatch(b)).toBe(false);
+    b.ctx.gpu = 'software';
+    expect(isAutomatedOrSoftwareGpuBatch(b)).toBe(true);
+  });
+
   it('drops D1 spans for automated/webdriver/software-GPU sessions while keeping AE, events, and errors (#6165)', async () => {
     let sampledSession = '';
     for (let i = 0; i < 500; i++) {
