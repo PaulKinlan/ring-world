@@ -1095,8 +1095,8 @@ export function startInput(
     publish(e.timeStamp);
   };
   const onWheel = (e: WheelEvent): void => {
-    if (stopped || isEditable(eventTarget(e)) || hasOpenDialog()) return;
-    // Allow fly-speed wheel steps over the canvas even when unlocked (e.g. after clicking Fly).
+    if (stopped || e.defaultPrevented || e.ctrlKey || e.metaKey) return;
+    if (isEditable(eventTarget(e)) || hasOpenDialog()) return;
     e.preventDefault();
     const delta = wheel.apply(e.deltaY, e.deltaMode, e.timeStamp);
     if (delta === 0) return;
