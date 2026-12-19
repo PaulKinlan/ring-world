@@ -15,7 +15,10 @@ const flag: FeatureFlag = {
   name: MODELS_FLAG,
   defaults: { group: 'world-objects', order: 0 },
   task: 'models-integration',
-  bootPorts: [{ worker: 'render', token: MODELS_PORT_TOKEN }],
+  bootPorts: [
+    { worker: 'render', token: MODELS_PORT_TOKEN },
+    { worker: 'sim', token: '__arcwardWingPort' },
+  ],
   hub: {
     label: '3D Models',
     milestone: 'm2-craft-audio',
@@ -24,6 +27,14 @@ const flag: FeatureFlag = {
   turnsOn: 'Instanced 3D ruins, stations, props, and craft models (when combined with craft)',
   apply(app) {
     const renderPort = claimBootPort(app, MODELS_PORT_TOKEN);
+    const port = claimBootPort(app, '__arcwardWingPort');
+    // The address bar canonicalises query extras before lazy flags mount,
+    // but preserves fragments on reload and ring switches.
+    const inspectSuit = globalThis.location?.hash === '#wing-view';
+    // Only opt-in thermal flight or explicit inspection pays for polling.
+    const wingPort =
+      app.spec && (inspectSuit || app.address?.flags?.includes('ring-thermals')) ? port : null;
+    if (!wingPort) closeBootPortQuietly(port);
     if (!app.spec) {
       closeBootPortQuietly(renderPort);
       return undefined;
@@ -37,10 +48,13 @@ const flag: FeatureFlag = {
       ({ attachModels }) => {
         if (stopped) {
           closeBootPortQuietly(renderPort);
+          closeBootPortQuietly(wingPort);
           return;
         }
         controller = attachModels(app, {
           renderPort,
+          wingPort,
+          inspectSuit,
           renderWater: app.flags.includes('render-water'),
         });
       },
@@ -48,6 +62,7 @@ const flag: FeatureFlag = {
         isStopped: () => stopped,
         onError: () => {
           closeBootPortQuietly(renderPort);
+          closeBootPortQuietly(wingPort);
           // Optional feature flag: dynamic load failure never blocks the game.
         },
       },
@@ -59,6 +74,7 @@ const flag: FeatureFlag = {
         controller.stop();
         controller = undefined;
       } else {
+        closeBootPortQuietly(wingPort);
         closeBootPortQuietly(renderPort);
       }
     };
