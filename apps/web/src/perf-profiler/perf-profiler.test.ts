@@ -714,6 +714,17 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     });
     expect(merged.internalSize).toEqual({ width: 1440, height: 900, capPixels: false });
     expect(merged.adapter.description).toBe('Fallback GPU');
+    const live = new FrameProfilerRing();
+    live.recordObsRecord({
+      t: 11,
+      k: 'event',
+      th: 'render',
+      n: 'gpu',
+      d: { vendorGroup: 'apple', maxBindGroups: '4' },
+    });
+    expect(buildPerfDeviceInfo(fakeApp, live.deviceOverrides()).adapter.description).toBe(
+      'Apple M4 Max',
+    );
     expect(merged.adapter.limits.maxBindGroups).toBe(4);
     expect(parsePerfAdapterSummary(null).limits.maxTextureDimension2D).toBeNull();
 

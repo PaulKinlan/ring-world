@@ -11,6 +11,7 @@ import { flushObs, initObs, obs, stopObs } from '@arcward/obs';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from './debug/ring.ts';
 import { FramePacingController, PACING_METRIC_EVENT } from './frame/pacing.ts';
+import { NoWebGpuError } from './device/device.ts';
 import { Renderer } from './frame/renderer.ts';
 import { RENDER_DYNRES_EVENT, RENDER_TIER_HEAVY_EVENT, ResolvePass } from './resolve/pass.ts';
 import {
@@ -111,10 +112,11 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
   it('destroys renderer, closes snapshotPort, detaches listeners, and ignores post-fatal messages when start() fails (#926)', async () => {
     const scope = makeFakeScope();
     let onRingCalls = 0;
+    const errors = vi.spyOn(obs, 'error');
     const destroySpy = vi.spyOn(Renderer.prototype, 'destroy');
     const startSpy = vi
       .spyOn(Renderer.prototype, 'start')
-      .mockRejectedValueOnce(new Error('GPU start exploded'));
+      .mockRejectedValueOnce(new NoWebGpuError('GPU start exploded'));
 
     let portListeners = 0;
     let portClosed = false;
@@ -167,6 +169,9 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
       expect(scope.posted).toEqual([
         { v: PROTOCOL_VERSION, type: 'fatal', reason: 'GPU start exploded' },
       ]);
+
+      expect(errors).toHaveBeenCalledWith('WebGPU setup failed', { kind: 'render.fatal' });
+      errors.mockRestore();
 
       // Post-fatal messages must be ignored without invoking onRing or buffering into early.
       scope.dispatch('message', { data: { v: PROTOCOL_VERSION, type: 'setRing', spec: {} } });
