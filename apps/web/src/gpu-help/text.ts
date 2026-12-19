@@ -2,7 +2,7 @@
 // adapter or device (issue #4834). Pure text and classification: no DOM here, so it is easy
 // to test. Paul (2026-12-11): a warning that says how to fix it is enough, no code workaround.
 
-import { classifyFatal } from '../mobile/quality/classify-fatal.ts';
+import { classifyFatal, type UnsupportedReason } from '../mobile/quality/classify-fatal.ts';
 import {
   classifyRenderFatal,
   GPU_HELP_NOTE,
@@ -13,7 +13,22 @@ import {
   needsGpuHelp,
   type RenderFatalCategory,
 } from './classify.ts';
-import { startupAdvice, startupBody } from './startup-text.ts';
+
+// Shared by both failure surfaces. Never interpolate browser errors or GPU info.
+export const startupBody: Record<UnsupportedReason, string> = {
+  'no-webgpu': 'Arcward draws its world with WebGPU, and this browser does not offer it.',
+  'worker-unavailable': 'WebGPU is unavailable in the render worker that draws Arcward’s world.',
+  'no-adapter':
+    'This browser exposes WebGPU (navigator.gpu), but returned no graphics adapter when Arcward requested one.',
+  'adapter-request': 'The WebGPU adapter request failed before Arcward could start drawing.',
+  'device-create':
+    'WebGPU found an adapter but could not create the graphics device Arcward needs.',
+  'canvas-context': 'Arcward could not set up the WebGPU canvas to display the world.',
+  'device-lost': 'The graphics device was lost and could not be brought back.',
+};
+
+export const startupAdvice =
+  'Arcward needs a browser and graphics driver that support full WebGPU. Try updating your browser and system, or open this link on another device with WebGPU support.';
 
 export {
   classifyRenderFatal,

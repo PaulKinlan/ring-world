@@ -2,7 +2,7 @@
 // when there is no WebGPU, no adapter, or the GPU device was lost for good. It names the
 // browser to use and shows the link that was opened, so it can be copied into that browser.
 // Plain DOM, no innerHTML: the link is the page's own URL and goes in as text.
-import { startupAdvice, startupBody } from '../../gpu-help/startup-text.ts';
+import { startupAdvice, startupBody } from '../../gpu-help/text.ts';
 import type { UnsupportedReason } from './classify-fatal.ts';
 
 export { classifyFatal, type UnsupportedReason } from './classify-fatal.ts';

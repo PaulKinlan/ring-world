@@ -26,7 +26,21 @@ export const GPU_HELP_NOTE = `${GPU_HELP_TITLE}. See ${GPU_HELP_PAGE} for how to
  * `adapter.requestDevice` rejects with the browser's own words, which name the call.
  */
 export function classifyRenderFatal(reason: unknown): RenderFatalCategory {
-  const stage = classifyFatal(typeof reason === 'string' ? reason : '');
+  return renderFatalReport(typeof reason === 'string' ? reason : '').category;
+}
+
+export function renderFatalReport(message: string) {
+  const stage = classifyFatal(message);
+  return { reason: stage ?? message, category: categoryForStage(stage) };
+}
+
+export function gpuHelpNote(reason: string): string {
+  return reason === 'no-adapter'
+    ? 'This browser exposes WebGPU (navigator.gpu) but returned no graphics adapter. Try another device with full WebGPU support.'
+    : GPU_HELP_NOTE;
+}
+
+function categoryForStage(stage: ReturnType<typeof classifyFatal>): RenderFatalCategory {
   if (!stage || stage === 'canvas-context') return 'other';
   if (stage === 'device-lost' || stage === 'device-create') return stage;
   // Preserve the coarse category used by compatibility probing, not as a diagnosis.
