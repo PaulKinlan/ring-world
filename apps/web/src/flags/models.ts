@@ -28,8 +28,9 @@ const flag: FeatureFlag = {
   apply(app) {
     const renderPort = claimBootPort(app, MODELS_PORT_TOKEN);
     const port = claimBootPort(app, '__arcwardWingPort');
-    const inspectSuit =
-      new URLSearchParams(globalThis.location?.search).get('wingView') === 'chase';
+    // The address bar canonicalises query extras before lazy flags mount,
+    // but preserves fragments on reload and ring switches.
+    const inspectSuit = globalThis.location?.hash === '#wing-view';
     // Only opt-in thermal flight or explicit inspection pays for polling.
     const wingPort =
       app.spec && (inspectSuit || app.address?.flags?.includes('ring-thermals')) ? port : null;
