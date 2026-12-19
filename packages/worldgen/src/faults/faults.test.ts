@@ -1,9 +1,15 @@
-import { type Condition, isRingFault, type RingSpec } from '@arcward/core';
+import { absS, type Condition, isRingFault, type RingSpec } from '@arcward/core';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
+import { worldGeneratorStore } from '../generators/dispatch.ts';
 import { ensureGeneratorForSpec } from '../generators/lazy.ts';
 import { generateRingHistory } from '../lore/history.ts';
+import {
+  createSectorDanger,
+  sectorDangerAt,
+  survivalProfileOf,
+} from '../survival-profile/profile.ts';
 import {
   classifyFaultScale,
   describeRingFaults,
@@ -131,6 +137,37 @@ describe('worldgen-ring-faults (#4934)', () => {
     expect(details.some((d) => d.historyEventId === 'ev-plate-stall')).toBe(true);
   });
 
+  it('retries cold fault and danger surveys on the same cylinder after terrain loads (#7257)', async () => {
+    const spec = withCondition(
+      ringSpecFromName('island-repair', cylinderPresets.islandThree).spec,
+      'failing',
+    );
+    const id = 'oneill-habitat-v1';
+    const previous = worldGeneratorStore.get(id);
+    worldGeneratorStore.delete(id);
+    try {
+      const ctx = ringContext(spec);
+      const cold = ringFaults(ctx);
+      survivalProfileOf(spec);
+      await ensureGeneratorForSpec(spec);
+      const fresh = { ...spec };
+      const expected = describeRingFaults(ringContext(fresh));
+      expect(expected.length).toBeGreaterThan(0);
+      expect(describeRingFaults(ctx)).toEqual(expected);
+      expect(cold).toEqual([]);
+      for (const { fault } of expected) {
+        expect(verifyFaultSiteReachable(ctx, fault).reachable).toBe(true);
+        const { pos } = fault.site;
+        const danger = (ring: RingSpec) =>
+          sectorDangerAt(ring, absS(pos), pos.u, createSectorDanger());
+        expect(danger(spec)).toEqual(danger(fresh));
+      }
+    } finally {
+      if (previous) worldGeneratorStore.set(id, previous);
+      else worldGeneratorStore.delete(id);
+    }
+  });
+
   it('places every repair site where it can be reached, walking each route in generator terms', async () => {
     const cases: readonly { label: string; spec: RingSpec }[] = [
       {
@@ -223,7 +260,7 @@ describe('worldgen-ring-faults (#4934)', () => {
     }
   });
 
-  it('rejects unreachable tampered sites (under foundation, outside rim, solid cave rock, Option B window)', () => {
+  it('rejects unreachable tampered sites (under foundation, outside rim, solid cave rock, Option B window)', async () => {
     const spec = withCondition(ringSpecFromName('amber-hollow', presets.great).spec, 'failing');
     const ctx = ringContext(spec);
     const sample = ringFaults(ctx)[0];
@@ -262,6 +299,7 @@ describe('worldgen-ring-faults (#4934)', () => {
       ringSpecFromName('banded-repair', cylinderPresets.islandThreeBanded).spec,
       'failing',
     );
+    await ensureGeneratorForSpec(cylSpec);
     const cylCtx = ringContext(cylSpec);
     const cylFault = ringFaults(cylCtx)[0];
     if (!cylFault) throw new Error('expected at least one cylinder fault');

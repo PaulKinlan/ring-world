@@ -15,6 +15,7 @@ import {
 } from '../climate/climate.ts';
 import { type RingContext, ringContext } from '../context/ring-context.ts';
 import { ringFaults } from '../faults/faults.ts';
+import { needsWorldGeneratorLoad } from '../generators/lazy.ts';
 import { generateRingHistory } from '../lore/history.ts';
 import { DRY_RAIN_MM } from '../water/network/province.ts';
 import type { DangerCause, DangerRating, SectorDanger, SurvivalProfile } from './types.ts';
@@ -74,6 +75,7 @@ const SCALE_HEIGHT_1G_M = 8_500;
 const SAFE_AIR_DENSITY = 0.76;
 
 interface PreparedSurvivalState {
+  readonly pendingTerrain: boolean;
   readonly spec: RingSpec;
   readonly ctx: RingContext;
   readonly climate: RingClimate;
@@ -292,6 +294,7 @@ function buildPreparedState(spec: RingSpec): PreparedSurvivalState {
 
   return {
     spec,
+    pendingTerrain: needsWorldGeneratorLoad(spec),
     ctx,
     climate,
     profile,
@@ -320,7 +323,8 @@ function getPreparedState(spec: RingSpec): PreparedSurvivalState {
     throw new RangeError('survivalProfile: spec must be a RingSpec object');
   }
   let state = stateCache.get(spec);
-  if (state === undefined) {
+  // Keep cold samples cheap, but rebuild fault-derived dark and breach zones once ready.
+  if (state === undefined || (state.pendingTerrain && !needsWorldGeneratorLoad(spec))) {
     state = buildPreparedState(spec);
     stateCache.set(spec, state);
   }
