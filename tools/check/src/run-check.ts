@@ -1,6 +1,6 @@
 // `pnpm check`: the local merge gate every agent and contributor runs (decision 2026-12-10-agents-run-the-check).
 //   1. Repo checks (`tools/check/src/cli.ts --skip-bundle-budget`) using a shared file snapshot;
-//   2. Turbo DAG (`typecheck`, `lint`, `test:node`, `build`) + post-build `bundle-budget` ratchet (#5477),
+//   2. Native DAG runner (`typecheck`, `lint`, `test:node`, `build`) + post-build `bundle-budget` ratchet (#5477),
 //      followed by serialized `test:browser` (`--concurrency=1`, #4620) with shared Playwright Chromium;
 //   3. Writes a SHA-bound `.git/arcward-check-receipt.json` on pass for pre-push / `pnpm pr:merge`.
 //
@@ -14,7 +14,7 @@
 //   pnpm check --browser=none  Node tests + build only
 //   pnpm check --no-build      skip build tasks during fast local iteration
 //   pnpm check --no-shared-browser  disable shared Chromium server reuse
-//   ARCWARD_TURBO_CACHE_DIR=/abs/dir  opt-in shared cross-worktree Turbo cache
+//   ARCWARD_TURBO_CACHE_DIR=/abs/dir  share the native DAG cache across worktrees
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -333,7 +333,7 @@ export interface FileTime {
 }
 
 // Vitest's default reporter prints "✓ [|project|] src/x.test.ts (12 tests) 3456ms" per file;
-// turbo prefixes each line with "<package>:test: " / "<package>:test:node: " / "<package>:test:browser: ".
+// The native DAG runner prefixes task output with "<package>:<task>: ".
 const FILE_LINE =
   /^(\S+):test(?::(?:node|browser))?:\s+[✓❯×↓]\s+(?:\|[^|]+\|\s+|\S+\s+)?(\S+\.test\.ts)\s+\(\d+ tests?[^)]*\)\s+([\d.]+)(ms|s)\s*$/;
 
