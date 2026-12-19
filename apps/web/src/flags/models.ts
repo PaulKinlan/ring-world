@@ -28,10 +28,11 @@ const flag: FeatureFlag = {
   apply(app) {
     const renderPort = claimBootPort(app, MODELS_PORT_TOKEN);
     const port = claimBootPort(app, '__arcwardWingPort');
+    const inspectSuit =
+      new URLSearchParams(globalThis.location?.search).get('wingView') === 'chase';
+    // Only opt-in thermal flight or explicit inspection pays for polling.
     const wingPort =
-      app.spec && new URLSearchParams(globalThis.location?.search).get('wingView') === 'chase'
-        ? port
-        : null;
+      app.spec && (inspectSuit || app.address?.flags?.includes('ring-thermals')) ? port : null;
     if (!wingPort) closeBootPortQuietly(port);
     if (!app.spec) {
       closeBootPortQuietly(renderPort);
@@ -52,6 +53,7 @@ const flag: FeatureFlag = {
         controller = attachModels(app, {
           renderPort,
           wingPort,
+          inspectSuit,
           renderWater: app.flags.includes('render-water'),
         });
       },

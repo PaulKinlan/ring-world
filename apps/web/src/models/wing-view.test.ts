@@ -17,7 +17,7 @@ describe('thermal wing inspection', () => {
     vi.useFakeTimers();
     const port = { postMessage: vi.fn(), close: vi.fn() } as unknown as MessagePort;
     const refresh = vi.fn();
-    const driver = inspectWing(port, refresh);
+    const driver = inspectWing(port, refresh, true);
     const manifest = {
       models: [{ id: 'craft/wing-suit', kind: 'craft' } as const],
     };
@@ -60,6 +60,42 @@ describe('thermal wing inspection', () => {
       vi.useRealTimers();
     }
     expect(port.close).toHaveBeenCalledOnce();
+  });
+  it('hides the pilot in first person and unloads the instance immediately on stow', () => {
+    const port = { postMessage: vi.fn(), close: vi.fn() } as unknown as MessagePort;
+    const driver = inspectWing(port, vi.fn(), false);
+    const sendCraftAttitude = vi.fn();
+    const out = new Float32Array(8);
+    const pack = (active: boolean) => {
+      port.onmessage?.(
+        new MessageEvent('message', {
+          data: {
+            epoch: 0,
+            ringKey: 'a',
+            pose: wingPose('suit', { ...glide, active }, 0, 1, false),
+            eyeHeight: 1.65,
+          },
+        }),
+      );
+      return driver.append(
+        out,
+        0,
+        'a',
+        0,
+        { models: [{ id: 'craft/wing-suit', kind: 'craft' }] },
+        { sendCraftAttitude },
+      );
+    };
+    try {
+      expect(pack(false)).toBe(0);
+      expect(pack(true)).toBe(1);
+      expect(out[0]).toBeCloseTo(0.75);
+      expect(sendCraftAttitude).toHaveBeenCalledWith('a', 0, 0, 0.18, -1);
+      expect(pack(false)).toBe(0);
+      expect(driver.visible('a')).toBe(false);
+    } finally {
+      driver.stop();
+    }
   });
   it('matches minimum sink trim and snaps without bank in reduced motion', () => {
     expect(wingTrim(0, INPUT_BUTTONS.jump)).toBe(1);

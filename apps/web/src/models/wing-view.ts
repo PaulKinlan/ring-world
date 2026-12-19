@@ -34,7 +34,7 @@ export interface WingFrame {
 }
 
 /** One outstanding sample at most. Drop in-flight replies on switch, including A→B→A. */
-export function inspectWing(port: MessagePort, refresh: () => void) {
+export function inspectWing(port: MessagePort, refresh: () => void, inspection: boolean) {
   let epoch = 0;
   let frame: WingFrame | null = null;
   const motion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -51,8 +51,10 @@ export function inspectWing(port: MessagePort, refresh: () => void) {
   port.onmessage = ({ data }: MessageEvent<WingFrame>) => {
     clearTimeout(timer);
     if (data.epoch === epoch) {
-      const changed = frame?.pose || data.pose;
-      frame = data;
+      // With the pilot hidden the folded rig has no visible geometry.
+      const next = inspection || data.pose?.open ? data : null;
+      const changed = frame?.pose || next?.pose;
+      frame = next;
       if (changed) refresh();
     }
     timer = setTimeout(poll, frame?.pose ? 32 : 100);
@@ -95,12 +97,14 @@ export function inspectWing(port: MessagePort, refresh: () => void) {
       const open = motion?.matches ? Math.ceil(frame.pose.open) : frame.pose.open;
       // Same chase convention as the two hulls. Never change the sim camera or
       // seat: boots at eye minus capsule height, wider framing as the sails open.
-      const ahead = 3 + 4 * open;
+      // In first person only the inner leading edges flank the view. The
+      // negative hinge value masks the whole pilot, never just the helmet.
+      const ahead = inspection ? 3 + 4 * open : 0.75;
       out.set(
         [ahead * Math.cos(yaw), ahead * Math.sin(yaw), -frame.eyeHeight, yaw, 1, index, 0.5, 1],
         count * MODEL_INSTANCE_STRIDE,
       );
-      sender.sendCraftAttitude(key, index, flare * 0.38, bank, open);
+      sender.sendCraftAttitude(key, index, flare * 0.38, bank, inspection ? open : -open);
       return count + 1;
     },
   };

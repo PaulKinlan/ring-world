@@ -74,6 +74,7 @@ export interface ModelsController {
 
 export interface AttachModelsOptions extends ModelSiteTileCacheOptions {
   readonly wingPort?: MessagePort | null;
+  readonly inspectSuit?: boolean;
   /** Dedicated MessagePort connected to the render worker. */
   readonly renderPort?: MessagePort | null;
   /** Injectable render sender (tests). */
@@ -367,7 +368,9 @@ export function attachModels(
     return count;
   };
 
-  const wing = safeOpts.wingPort ? inspectWing(safeOpts.wingPort, refresh) : null;
+  const wing = safeOpts.wingPort
+    ? inspectWing(safeOpts.wingPort, refresh, safeOpts.inspectSuit === true)
+    : null;
   const berths = berthSource(app, refresh);
 
   let manifestRequest: Promise<void> | null = null;

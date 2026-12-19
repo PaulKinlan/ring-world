@@ -32,7 +32,12 @@ fn modelHasCraftAttitude(inst: ModelInstance) -> bool {
 // tools/models/generate/wing-suit.ts partitions solids at the two spar bearings.
 // Transform normals by inverse scale then the same hinge/flare/bank rotations.
 fn wingJoint(v: vec3<f32>, x: f32, isNormal: bool, pr: vec2<f32>, openness: f32) -> vec3<f32> {
-  let t = clamp(openness, 0.0, 1.0);
+  // Negative opening selects first person. The hinge cut never crosses a
+  // triangle, so collapsing the pilot removes it in all passes, shadows too.
+  if (openness < 0.0 && abs(x) <= 0.35) {
+    return select(vec3<f32>(0.0), v, isNormal);
+  }
+  let t = min(abs(openness), 1.0);
   let root = select(vec3<f32>(0.0, 1.48, -0.28), vec3<f32>(0.0), isNormal);
   var p = v - root;
   if (abs(x) > 0.35) {
