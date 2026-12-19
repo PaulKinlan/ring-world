@@ -90,7 +90,7 @@ describe('mode', () => {
     ).toBe(false);
   });
 
-  it('wires fly speed presets (clearing highlight on wheel/speed key) and debug hops', () => {
+  it('wires fly speed presets and debug hops without guessing changes from raw input', () => {
     const { panel, api } = mountFake({ initial: fakeState({ mode: 'fly' }) });
     panel('mode').querySelector<HTMLButtonElement>('[data-role="fly-tools-toggle"]')?.click();
     const speedBtn = panel('mode').querySelector<HTMLButtonElement>('button[data-speed-log10="4"]');
@@ -106,7 +106,7 @@ describe('mode', () => {
     expect(api.callsOf('setFlySpeedLog10')).toEqual([[4]]);
 
     window.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
-    expect(speedBtn?.getAttribute('aria-checked')).toBe('false');
+    expect(speedBtn?.getAttribute('aria-checked')).toBe('true');
 
     const maxBtn = panel('mode').querySelector<HTMLButtonElement>('button[data-speed-log10="6"]');
     maxBtn?.focus();
@@ -114,7 +114,7 @@ describe('mode', () => {
     expect(document.activeElement).toBe(maxBtn);
     expect(maxBtn?.getAttribute('aria-checked')).toBe('true');
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'BracketLeft' }));
-    expect(maxBtn?.getAttribute('aria-checked')).toBe('false');
+    expect(maxBtn?.getAttribute('aria-checked')).toBe('true');
 
     const hopIds = [
       'ground',
@@ -150,24 +150,21 @@ describe('mode', () => {
     ui.flush();
     expect(modePanel.querySelector('[data-role="mode-readout"]')).toBe(readout);
     expect(readout?.getAttribute('data-mode')).toBe('fly');
-    expect(readout?.textContent).toBe('1.0 km/s · h 2.5 km · kalo');
+    expect(readout?.textContent).toBe('Target 1.0 km/s · h 2.5 km · kalo');
 
     ui.update({ altitudeM: 50_000, speedMps: 12_400 });
     ui.flush();
     expect(modePanel.querySelector('[data-role="mode-readout"]')).toBe(readout);
-    expect(readout?.textContent).toBe('12 km/s · h 50.0 km · kalo');
+    expect(readout?.textContent).toBe('Target 1.0 km/s · 12 km/s · h 50.0 km · kalo');
 
     ui.toggleCleanView?.(true);
     expect(readout?.closest('.aw-clean')).not.toBeNull();
   });
 
-  it('steps fly speed with /10 and 10x chips, clamps [0, 6], and delegates after manual wheel nudge', () => {
-    const stepCalls: (-1 | 1)[] = [];
+  it('steps and clamps with /10 and 10x chips on preset-only hosts', () => {
     const { panel, api, ui } = mountFake({
       initial: fakeState({ mode: 'fly', altitudeM: 200, speedMps: 0, flySpeedLog10: 5 }),
-      adjustFlySpeedDecade(delta) {
-        stepCalls.push(delta);
-      },
+      adjustFlySpeedDecade: undefined,
     });
     const modePanel = panel('mode');
     modePanel.querySelector<HTMLButtonElement>('[data-role="fly-tools-toggle"]')?.click();
@@ -188,14 +185,38 @@ describe('mode', () => {
     expect(
       modePanel.querySelector('button[data-speed-log10="5"]')?.getAttribute('aria-checked'),
     ).toBe('true');
-    expect(readout?.textContent).toBe('100 km/s · h 200 m · kalo');
+    expect(readout?.textContent).toBe('Target 100 km/s · h 200 m · kalo');
+  });
 
-    // Manual wheel input clears known preset so subsequent steppers delegate relative notches.
-    window.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+  it('routes decades once through sim even between wheel input and the next stationary view', () => {
+    const steps: number[] = [];
+    const { panel, api, ui } = mountFake({
+      initial: fakeState({ mode: 'fly', speedMps: 0, flySpeedLog10: 1 }),
+      adjustFlySpeedDecade: (delta) => steps.push(delta),
+    });
+    const readout = panel('mode').querySelector('[data-role="mode-readout"]');
+    const key = (code: string, repeat = false) =>
+      window.dispatchEvent(new KeyboardEvent('keydown', { code, repeat, cancelable: true }));
+    key('PageUp');
+    key('PageUp', true);
+    key('PageUp');
+    ui.update({ flySpeedLog10: 3 });
     ui.flush();
-    upBtn?.click();
-    downBtn?.click();
-    expect(stepCalls).toEqual([1, -1]);
+    expect(readout?.textContent).toContain('Target 1.0 km/s');
+    key('PageUp');
+    key('PageUp');
+    ui.update({ flySpeedLog10: 5 });
+    ui.flush();
+    expect(readout?.textContent).toContain('Target 100 km/s');
+    key('Home');
+    expect(readout?.textContent).toContain('Target 10 m/s');
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+    key('PageDown');
+    expect(steps).toEqual([1, 1, 1, 1, -1]);
+    expect(api.callsOf('setFlySpeedLog10')).toEqual([[1]]);
+    ui.update({ flySpeedLog10: 0.25 });
+    ui.flush();
+    expect(readout?.textContent).toContain('Target 2 m/s');
   });
 
   it('ignores speed shortcut keys while typing in an input or outside fly mode (#697)', () => {

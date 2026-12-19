@@ -176,6 +176,52 @@ describe('ui-onboarding-and-privacy four-tier quality bridge (#4603)', () => {
     for (const c of cleanups) c();
   });
 
+  it('keeps the sim target separate from stationary velocity and sends four notches per decade', () => {
+    const { spec } = buildRing('glasshouse', {});
+    const pos = fromAbsS(0, spec.circumferenceM, 0, 2);
+    const notches: number[] = [];
+    const sent: MainToSim[] = [];
+    const updates: Array<Record<string, unknown>> = [];
+    const handlers: Array<(m: SimToMain) => void> = [];
+    const app = {
+      address: { ring: 'glasshouse', overrides: {}, flags: [], t: 0.5 },
+      flags: [],
+      adjustSpeed: (n: number) => notches.push(n),
+      sim: {
+        send: (m: MainToSim) => sent.push(m),
+        on(kind: string, cb: (m: SimToMain) => void) {
+          if (kind === 'view') handlers.push(cb);
+        },
+      },
+    } as unknown as App;
+    const binding = createViewBinding(
+      app,
+      () => spec,
+      false,
+      () => false,
+    );
+    binding.attach({ update: (patch) => updates.push(patch) } as UiHandle, []);
+    for (const flySpeedLog10 of [1, 1.25, 2.25, 6, 0]) {
+      for (const fn of handlers) {
+        fn({
+          v: PROTOCOL_VERSION,
+          type: 'view',
+          pos,
+          look: [0, 0],
+          timeS: 1,
+          mode: 'fly',
+          flySpeedLog10,
+        });
+      }
+      expect(updates.at(-1)?.flySpeedLog10).toBe(flySpeedLog10);
+    }
+    binding.api.adjustFlySpeedDecade(1);
+    binding.api.adjustFlySpeedDecade(-1);
+    binding.api.setFlySpeedLog10(1);
+    expect(notches).toEqual([4, -4]);
+    expect(sent).toEqual([{ v: PROTOCOL_VERSION, type: 'setFlySpeed', speedLog10: 1 }]);
+  });
+
   it('displays and scrubs active frame light clock on source-lit cylinders in createViewBinding (#6271)', () => {
     const bandedSpec = buildOneillCylinderRingSpec(
       buildRing('glasshouse', {}).spec,
