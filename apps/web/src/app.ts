@@ -31,10 +31,10 @@ import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
 import {
-  classifyRenderFatal,
-  GPU_HELP_NOTE,
+  gpuHelpNote,
   gpuHelpPlatform,
   needsGpuHelp,
+  renderFatalReport,
 } from './gpu-help/classify.ts';
 import { attachLazyInput } from './lazy-input.ts';
 import {
@@ -982,8 +982,8 @@ export function startApp(opts: AppOptions): App {
       });
       render.on('fatal', (m) => {
         if (stopped) return;
-        const category = classifyRenderFatal(m.reason);
-        obs.event('render.fatal', { reason: m.reason, category });
+        const { category, reason } = renderFatalReport(m.reason);
+        obs.event('render.fatal', { category, reason });
         const doc = opts.message?.ownerDocument ?? globalThis.document;
         if (category === 'device-lost') {
           showDeviceLost(opts.message, doc, m.reason, opts.reload);
@@ -995,7 +995,7 @@ export function startApp(opts: AppOptions): App {
         }
         // No adapter or no device (#4834): a calm note at once, then the troubleshooting
         // panel in its place. If the panel cannot load, the note stays.
-        show(opts.message, GPU_HELP_NOTE, 'warning');
+        show(opts.message, gpuHelpNote(reason), 'warning');
         const userAgent = globalThis.navigator?.userAgent ?? '';
         void import('./gpu-help/panel.ts').then(
           ({ showGpuHelpPanel }) => {
