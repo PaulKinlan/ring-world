@@ -28,7 +28,7 @@ Status: **approved roadmap** (Paul selected Bundles B, C, D + Crash Reporting & 
 - **WebGPU `texture-compression-astc`, `uniform-buffer-standard-layout`, `texture-formats-tier1/2`, and `Immediates` (`setImmediateData()`, Chrome 150):** Negotiate ASTC alongside BC in `packages/render/src/device/device.ts` and evaluate immediate data for hot per-draw CDLOD tile constants.
 
 ### 4. Modern HUD & Accessibility (`#4799`)
-- **CSS Anchor Positioning (`anchor-name`, `position-anchor`, `position-try-fallbacks`):** Declarative edge-aware HUD popover positioning in `apps/web/src/hud/launcher-dock.ts` and flyouts without JS geometry polling.
+- **CSS Anchor Positioning (`anchor-name`, `position-anchor`, `position-try-fallbacks`):** The goal is to keep HUD popovers and flyouts within the viewport without JS geometry polling. The HUD does not currently use anchor positioning; #6324 removed the unused launcher dock that implemented it.
 - **`<dialog closedby="any">` & Invoker Commands (`command` / `commandfor`):** Declarative modal/popover wiring and native light-dismiss across Options Drawer, World Lab, and Controls Guide.
 - **`@starting-style`, `content-visibility: auto`, `@container scroll-state()`, `text-box-trim`, `appearance: base-select`, `interestfor`, and `startViewTransition`:** Smooth GPU-composited transitions, skipped offscreen list layout, and styled native Ring Picker dropdowns (all honoring `prefers-reduced-motion`).
 - **Accessibility:** CSS `contrast-color()` (`@supports`), `reading-flow` / `reading-order` matching visual HUD order across breakpoints, `focusgroup` declarative roving focus for HUD dock & toolbars, and `scroll-marker-group` tabs.
