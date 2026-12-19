@@ -85,7 +85,7 @@ describe('phone scene', () => {
   });
 });
 
-describe('the bench.phone event', () => {
+describe('the local phone report', () => {
   it('carries the report and nothing that names the device beyond the adapter', () => {
     const r = buildPhoneReport({
       run: 'abc234',
