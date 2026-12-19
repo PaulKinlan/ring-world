@@ -437,16 +437,13 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
       if (ev.code !== 'Space' && !ev.repeat) lastSpaceTapMs = -1;
       return;
     }
-    if (action === 'toggle-cruise') {
+    if (action === 'toggle-cruise' || action === 'toggle-lock') {
       lastSpaceTapMs = -1;
+      // Leave bound codes uncancelled for gameplay input in the bubble phase.
+      if (app.input?.hasBinding(ev.code)) return;
       ev.preventDefault();
-      setCruise(!cruising);
-      return;
-    }
-    if (action === 'toggle-lock') {
-      lastSpaceTapMs = -1;
-      ev.preventDefault();
-      togglePointerLock();
+      if (action === 'toggle-cruise') setCruise(!cruising);
+      else togglePointerLock();
       return;
     }
     if (action === 'space-tap') {
