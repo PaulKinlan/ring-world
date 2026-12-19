@@ -191,7 +191,7 @@ function samePlacedPart(
   return ds < 0.25 && du < 0.25 && dh < 0.25;
 }
 
-export type ModifyPlanResult =
+type ModifyPlanResult =
   | {
       readonly ok: true;
       readonly targetBlueprint: Blueprint;

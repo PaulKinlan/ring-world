@@ -69,7 +69,7 @@ export interface BuildInstance {
 }
 
 /** Shared-world agent token-bucket configuration (design 37 §4, design 77 §9.4). */
-export interface SidekickBuildRateLimit {
+interface SidekickBuildRateLimit {
   readonly burstParts: number;
   readonly partsPerMinute: number;
 }
