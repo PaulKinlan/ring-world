@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { stripNonImportCode } from './imports.ts';
+import { isSharedAsset } from './shared-inputs.ts';
 import { readWorkspace } from './workspace.ts';
 
 const IMPORT_SPECIFIER_RE =
@@ -10,7 +11,6 @@ const IMPORT_SPECIFIER_RE =
 const SOURCE_FILE_RE = /\.(?:ts|tsx|mts|cts)$/;
 const BROWSER_TEST_RE = /\.browser\.test\.(?:ts|tsx|mts)$/;
 const ANY_TEST_FILE_RE = /\.(?:test|spec)\.(?:ts|tsx|mts)$/;
-const ASSET_PATH_RE = /^assets\/(?:models|surfaces)\//;
 const DOC_ONLY_FILE_RE = /(?:^docs\/|\.md$|^AGENTS\.md$)/;
 
 function hasControlChar(value: string): boolean {
@@ -350,7 +350,7 @@ export function planAffectedBrowserTests(
   }
 
   const normalizedChanges = opts.changedFiles.map(toPosix);
-  if (normalizedChanges.some((f) => ASSET_PATH_RE.test(f))) {
+  if (normalizedChanges.some(isSharedAsset)) {
     return fullPlan('shared asset files changed');
   }
 
