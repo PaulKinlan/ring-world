@@ -105,8 +105,9 @@ merged in: run `pnpm install --frozen-lockfile`, then `pnpm check`. It runs only
 your change needs: repo checks; typecheck and lint of affected packages; browser
 (Chromium/WebGPU) tests only in packages whose own files you changed; Node tests in the
 packages that depend on them. "Affected" is measured from the merge base with
-`origin/main`, so fetch it first. Turbo's cache makes a re-run on unchanged code take
-seconds. `pnpm check --all` runs everything. If it passes, comment on the pull request:
+`origin/main`, so fetch it first. On re-runs, the native DAG runner uses its cache
+(`tools/check/src/dag/cache.ts`) to skip tasks whose inputs haven't changed.
+`pnpm check --all` runs everything. If it passes, comment on the pull request:
 `pnpm check passed on <short sha>` and its last line (which prints the time). It also
 lists the slowest test files: if you touch one, make it faster. Browser tests need Playwright's
 Chromium; if only another build is installed, set `ARCWARD_CHROMIUM` to its binary. If you push again, run it again and comment again. Render work that
