@@ -10,8 +10,8 @@ import {
 import { flushObs, initObs, obs, stopObs } from '@arcward/obs';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from './debug/ring.ts';
-import { FramePacingController, PACING_METRIC_EVENT } from './frame/pacing.ts';
 import { NoWebGpuError } from './device/device.ts';
+import { FramePacingController, PACING_METRIC_EVENT } from './frame/pacing.ts';
 import { Renderer } from './frame/renderer.ts';
 import { RENDER_DYNRES_EVENT, RENDER_TIER_HEAVY_EVENT, ResolvePass } from './resolve/pass.ts';
 import {

@@ -9,6 +9,14 @@ import { obs } from './recorder.ts';
 const DEVICE_LOSS_MESSAGE =
   /instance dropped|valid external instance reference no longer exists|device (?:is|was) lost|device lost/i;
 
+// Design 32 allows vendor-level grouping, never free-form driver identity.
+const VENDORS = new Set(['amd', 'apple', 'arm', 'intel', 'nvidia', 'qualcomm', 'samsung']);
+
+export function gpuVendorGroup(value: unknown): string {
+  const vendor = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return VENDORS.has(vendor) ? vendor : 'unknown';
+}
+
 const intentionallyDestroyedDevices = new WeakSet<object>();
 
 function isIntentionallyDestroyed(device: GPUDevice | null | undefined): boolean {
@@ -133,7 +141,7 @@ export function watchDevice(device: GPUDevice): void {
         if (info?.reason === 'destroyed' || isIntentionallyDestroyed(device)) {
           obs.event('gpu.destroyed');
         } else {
-          obs.error(`GPU device lost: ${info?.message ?? 'unknown reason'}`, {
+          obs.error('GPU device lost', {
             kind: 'gpu.lost',
             reason: info?.reason ?? 'unknown',
           });

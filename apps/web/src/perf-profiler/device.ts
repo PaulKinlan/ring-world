@@ -1,6 +1,7 @@
 // Shared device capability, backing/internal size, WebGPU adapter limit, and `perf.device`
 // telemetry helpers for `?flags=perf-profiler`, bare-`/` Options export, and first-frame obs (#4575).
 import type { Quality } from '@arcward/core';
+import { gpuVendorGroup } from '@arcward/obs';
 
 export const PERF_DEVICE_EVENT = 'perf.device';
 
@@ -235,6 +236,7 @@ export function buildPerfDeviceInfo(
 
 /** Formats flat primitive telemetry fields for `obs.event('perf.device', ...)`. */
 export function formatPerfDeviceEventFields(info: PerfDeviceInfo): Record<string, unknown> {
+  const vendor = gpuVendorGroup(info.adapter.vendor);
   const fields: Record<string, unknown> = {
     quality: info.quality,
     tier: info.tier,
@@ -242,9 +244,8 @@ export function formatPerfDeviceEventFields(info: PerfDeviceInfo): Record<string
     bh: info.backingSize.height,
     dpr: Math.round(info.backingSize.dpr * 100) / 100,
     cores: info.hardwareConcurrency ?? 0,
-    gpu: info.adapter.description || info.adapter.vendor || 'unknown',
-    vendor: info.adapter.vendor,
-    arch: info.adapter.architecture,
+    gpu: vendor,
+    vendor,
   };
   if (info.deviceMemory !== null) fields.memGb = info.deviceMemory;
   if (info.internalSize) {

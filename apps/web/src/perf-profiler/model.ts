@@ -419,7 +419,10 @@ export class FrameProfilerRing {
         if (typeof hasF16 === 'boolean') this.#deviceState.hasShaderF16 = hasF16;
         if (typeof hasTs === 'boolean') this.#deviceState.hasTimestampQuery = hasTs;
       } else if (name === 'gpu') {
-        this.#deviceState.adapter = parsePerfAdapterSummary(d);
+        // New telemetry omits identity. Don't shadow the local ready-channel summary.
+        if (ownProp(d, 'vendorGroup') === undefined) {
+          this.#deviceState.adapter = parsePerfAdapterSummary(d);
+        }
         const featuresRaw = ownProp<unknown>(d, 'features');
         if (typeof featuresRaw === 'string') {
           const list = featuresRaw

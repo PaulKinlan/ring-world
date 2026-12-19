@@ -12,7 +12,7 @@ Status: **approved roadmap** (Paul selected Bundles B, C, D + Crash Reporting & 
 ## Approved tracks & linked issues
 
 ### 1. Crash Reporting & LoAF Telemetry (`#4796`)
-- **`window.crashReport` Key-Value API:** `apps/collector/src/headers.ts` already sends `Document-Policy: include-js-call-stacks-in-crash-reports` and `Reporting-Endpoints`. Attach bounded diagnostic keys (`ringClass`, `habitat`, `qualityTier`, `gpuVendor`, `gpuArch`, `mode`, `activeFlags`) via `window.crashReport` when available and telemetry is opted in.
+- **`window.crashReport` Key-Value API:** `apps/collector/src/headers.ts` already sends `Document-Policy: include-js-call-stacks-in-crash-reports` and `Reporting-Endpoints`. Attach bounded diagnostic keys (`ringClass`, `habitat`, `qualityTier`, `gpuVendor` (allowlisted group only), `mode`, `activeFlags`) via `window.crashReport` when available and telemetry is opted in.
 - **LoAF (`long-animation-frame`) Attribution:** Capture `styleDuration`, `forcedStyleDuration`, and sanitized same-origin top script invoker/source metadata in `packages/obs/src/browser-sources.ts` so `/admin` separates HUD style/layout thrash from JS/worker overhead.
 
 ### 2. Scheduling, Hardware Tier, Network & Storage (`#4797`)

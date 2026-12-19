@@ -27,7 +27,15 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import type { InputHandle, InputOptions } from '@arcward/input';
-import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
+import {
+  applyTelemetryQuery,
+  gpuVendorGroup,
+  type Hub,
+  initObs,
+  obs,
+  type Sink,
+  startHub,
+} from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
 import {
@@ -978,12 +986,12 @@ export function startApp(opts: AppOptions): App {
       render.on('ready', (m) => {
         if (stopped) return;
         qPerf((mod) => mod.recordAppRenderReady(app, m.adapter, m.features));
-        hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
+        hub.setContext({ gpu: gpuVendorGroup(m.adapter.vendor) });
       });
       render.on('fatal', (m) => {
         if (stopped) return;
         const category = classifyRenderFatal(m.reason);
-        obs.event('render.fatal', { reason: m.reason, category });
+        obs.event('render.fatal', { category });
         const doc = opts.message?.ownerDocument ?? globalThis.document;
         if (category === 'device-lost') {
           showDeviceLost(opts.message, doc, m.reason, opts.reload);
