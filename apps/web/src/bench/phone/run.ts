@@ -18,6 +18,7 @@ import {
   phoneScene,
   windowsInRun,
 } from './summary.ts';
+import { phoneAdapterGroups } from './upload.ts';
 
 export interface PhoneProbe {
   /** Runs the walk once and resolves with the report, already sent as an obs event. */
@@ -142,7 +143,7 @@ export function attachPhoneProbe(app: App, canvas: HTMLCanvasElement): PhoneProb
         grants: o.grants,
         errors,
       });
-      obs.event(PHONE_EVENT, report as unknown as Record<string, unknown>);
+      obs.event(PHONE_EVENT, { ...report, adapter: phoneAdapterGroups(report.adapter) });
       app.hub.flush();
       return report;
     },
