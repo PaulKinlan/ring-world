@@ -25,7 +25,18 @@ it('starts the diagnostic render entry and finishes without a game init or obs p
       worker.postMessage(canvas, [canvas]);
     });
     expect(lines[0]).toBe('worker: started');
-    expect(lines.at(-1)).toMatch(/^(worker.gpu: absent|adapter: (null|rejected)|configure: ok)$/);
+    expect(
+      lines.some((line) =>
+        /^(worker.gpu: absent|adapter: (null|rejected)|configure: ok)/.test(line),
+      ),
+    ).toBe(true);
+    if (lines.includes('worker.gpu: present')) {
+      for (const label of ['default', 'low-power', 'forceFallbackAdapter=true']) {
+        expect(
+          lines.some((line) => line.startsWith(`${label}: `) && /: (ok|null|rejected)/.test(line)),
+        ).toBe(true);
+      }
+    }
   } finally {
     worker.terminate();
   }

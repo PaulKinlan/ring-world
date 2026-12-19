@@ -27,9 +27,12 @@ function fixture() {
   const run = async () => {
     await traceGpu(gpu as unknown as GPU, canvas, (line) => lines.push(line));
     expect(lines.join('\n')).not.toContain(secret);
-    expect(gpu.requestAdapter).toHaveBeenCalledExactlyOnceWith({
-      powerPreference: 'high-performance',
-    });
+    expect(gpu.requestAdapter.mock.calls).toEqual([
+      [{ powerPreference: 'high-performance' }],
+      [],
+      [{ powerPreference: 'low-power' }],
+      [{ forceFallbackAdapter: true }],
+    ]);
     return lines.join('\n');
   };
   return { run, gpu, adapter, device, canvas, configure };
@@ -47,6 +50,19 @@ describe('local worker GPU trace', () => {
     b.gpu.requestAdapter.mockRejectedValueOnce(new Error(secret));
     expect(await b.run()).toContain('adapter: rejected');
     expect(b.adapter.requestDevice).not.toHaveBeenCalled();
+  });
+  it('keeps comparison failures separate and does not start a device on a control adapter', async () => {
+    const a = fixture();
+    a.gpu.requestAdapter
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce(null as never)
+      .mockRejectedValueOnce(new DOMException(secret, 'OperationError'));
+    const trace = await a.run();
+    expect(trace).toContain('default: null');
+    expect(trace).toContain('low-power: rejected (OperationError)');
+    expect(trace).toContain('forceFallbackAdapter=true: ok info=true fallback=true');
+    expect(trace).toContain('shader-f16');
+    expect(a.adapter.requestDevice).not.toHaveBeenCalled();
   });
   it('records failed feature/limit retries, not a missing adapter', async () => {
     const a = fixture();
