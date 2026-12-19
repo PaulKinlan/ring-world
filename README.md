@@ -12,13 +12,15 @@ the architecture leaves room for them from the start.
 
 *Live WebGPU screenshot captured in Chrome (`1600×900`, default settings) overlooking a lake valley on ring `delvor-furraszen` with the ringworld arch rising overhead — [open this view in Arcward](https://arcward.app/r/delvor-furraszen/ba-bil/-2.5,1?look=15,-8&t=0.38).*
 
-**Status (2026-12-14):** M1 "Stand on the ring", M1.5 "It looks right", M1.6 "Something
-to find" and the mobile first slice are done and live at <https://arcward.app>. M2 (digging,
-craft, sound, 3D models) is closing. M3 "The Living Ring" passed its exit gate on 2026-12-14
+**Status (2026-12-19):** M1 "Stand on the ring", M1.5 "It looks right", M1.6 "Something
+to find" and the mobile first slice are done and live at <https://arcward.app>. M2 covers digging,
+craft, sound and 3D models (see [Milestones](#milestones) for exit criteria).
+M3 "The Living Ring" passed its exit gate on 2026-12-14
 and is on by default at High quality (`docs/reviews/2026-12-11-m3-living-ring-exit-gate.md`).
-Next is M4 "Shared Worlds" (decision `docs/decisions/2026-12-09-m3-living-ring-before-m4.md`). Later-milestone features
-already exist behind `?flags=`, off by default. Work is split into tasks that agents pick up
-as GitHub issues; see `AGENTS.md`.
+[M4 "Shared Worlds"](docs/decisions/2026-12-09-m3-living-ring-before-m4.md) is in progress:
+players can build and dig together on `/w/`. Later-milestone features already exist behind
+`?flags=`, off by default. Work is split into tasks that agents pick up as GitHub issues;
+see `AGENTS.md`.
 
 ## Start here
 
@@ -92,9 +94,9 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | --- | --- | --- |
 | M1 "Stand on the ring" | Done (closed with known perf issues) | `docs/plan/2026-12-08-implementation-plan.md` |
 | M1.5 "It looks right", M1.6 "Something to find", mobile first slice | Done, on by default | same, and `docs/design/33-visual-target.md` |
-| M2 digging, craft, sound, 3D models | Closing | `docs/plan/2026-12-09-future-milestones.md` section 2 |
+| M2 digging, craft, sound, 3D models | All six listed issues closed; the [exit gate](docs/plan/2026-12-09-future-milestones.md#recommended-m2-exit-gate) also requires visual and performance checks | `docs/plan/2026-12-09-future-milestones.md` section 2 |
 | M3 "The Living Ring" | Done, on by default at High (exit gate passed 2026-12-14) | same, section 3 |
-| M4 "Shared Worlds" | Next | same, section 4 |
+| M4 "Shared Worlds" | [Exit gate open](docs/reviews/2026-12-13-m4-shared-worlds-exit-gate.md): Paul’s two-device trial is pending | same, section 4 |
 | M5 survival, M6 beyond the ring | Later; flag-only work | same, sections 5 and 6 |
 
 ## All feature flags
