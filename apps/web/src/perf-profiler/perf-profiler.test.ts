@@ -674,6 +674,8 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     expect(info.adapter.limits.maxTextureDimension2D).toBe(16384);
 
     const fields = formatPerfDeviceEventFields(info);
+    expect(JSON.stringify(fields)).not.toMatch(/Apple M4 Max|metal-3/);
+    expect(fields).not.toHaveProperty('arch');
     expect(fields).toMatchObject({
       quality: 'low',
       tier: 'laptop',
@@ -685,7 +687,8 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
       cap: true,
       cores: 16,
       memGb: 8,
-      gpu: 'Apple M4 Max',
+      gpu: 'apple',
+      vendor: 'apple',
       maxTex2d: 16384,
       maxBufMb: 4096,
       maxUniformKb: 64,

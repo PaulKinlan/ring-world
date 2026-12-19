@@ -1,6 +1,6 @@
 // Unit tests for WebGPU adapter feature negotiation in createGpu (#1088).
-import { stopObs } from '@arcward/obs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { obs, stopObs } from '@arcward/obs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createGpu, deviceSubgroupInfo, NoWebGpuError } from './device.ts';
 
 function makeMockGpu(adapterFeatures: readonly string[]) {
@@ -49,10 +49,23 @@ function makeMockGpu(adapterFeatures: readonly string[]) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   stopObs();
 });
 
 describe('createGpu feature negotiation', () => {
+  it('keeps adapter identity local while reporting bounded vendor and capabilities', async () => {
+    const event = vi.spyOn(obs, 'event');
+    const { info } = await createGpu(makeMockGpu([]).gpu);
+    expect(info.description).toBe('test');
+    const data = event.mock.calls.find(([name]) => name === 'gpu')?.[1];
+    expect(data).toMatchObject({ vendorGroup: 'unknown', maxBindGroups: '4' });
+    expect(JSON.stringify(data)).not.toContain('test');
+    for (const key of ['vendor', 'device', 'architecture', 'description']) {
+      expect(data).not.toHaveProperty(key);
+    }
+  });
+
   it('requests texture-compression-bc and timestamp-query whenever the adapter supports them (#1088)', async () => {
     const { gpu, requested } = makeMockGpu(['timestamp-query', 'texture-compression-bc']);
     const result = await createGpu(gpu);
