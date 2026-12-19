@@ -166,6 +166,44 @@ function makeFakeApp(initialName = 'verdant-halo') {
 }
 
 describe('building/boot (#1382)', () => {
+  it('gates direct choices, placement and both cycle directions, not saved materials', () => {
+    const store = createMemoryBuildingStore();
+    const pos = { ts0: 0, s: 10, u: 0, h: 10 };
+    for (const flags of [
+      ['building', 'sidekick', 'sidekick-build'],
+      ['building'],
+      ['building', 'sidekick'],
+      ['building', 'sidekick-build'],
+      ['sidekick', 'sidekick-build'],
+    ]) {
+      const expanded = flags.length === 3;
+      const env = makeStubEnv(false);
+      const { app } = makeFakeApp();
+      const ctrl = attachBuildingBridge(
+        { ...app, flags },
+        { doc: env.doc as unknown as Document, win: env.win as unknown as Window, store },
+      );
+      const hud = () =>
+        env.events.filter((e) => e.type === BUILDING_HUD_EVENT).at(-1)?.detail as BuildingHudDetail;
+      if (flags.includes('building')) {
+        if (!ctrl.panelOpen) env.win.dispatchKey({ code: 'KeyB', shiftKey: true });
+        env.dispatchAction({ action: 'select-part', partKind: 'timber-beam' });
+        env.win.dispatchKey({ code: 'BracketLeft' });
+        expect(hud().selectedPart).toBe(expanded ? 'canopy' : 'shelter-beacon');
+        env.win.dispatchKey({ code: 'BracketRight' });
+        expect(hud().selectedPart).toBe('timber-beam');
+        env.dispatchAction({ action: 'select-part', partKind: 'arch' });
+        expect(hud().selectedPart).toBe(expanded ? 'arch' : 'timber-beam');
+      } else expect(ctrl.placePartAt('stone-wall', pos)).toBe(false);
+      expect(ctrl.placePartAt('arch', pos, 0, 99)).toBe(false);
+      expect(ctrl.placePartAt('arch', pos, 0, 1)).toBe(expanded);
+      if (flags.includes('building')) {
+        expect(ctrl.getState().parts.partKindId[0]).toBe(9);
+        expect(ctrl.getState().parts.mat?.[0]).toBe(1);
+      }
+      ctrl.stop();
+    }
+  });
   it('snaps coordinates onto the 2 m / 1.5 m ring-wrapping grid cleanly across s = 0', () => {
     const spec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
     const raw = fromAbsS(spec.circumferenceM - 0.5, spec.circumferenceM);
