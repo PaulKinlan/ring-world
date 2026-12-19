@@ -208,6 +208,19 @@ describe('planAffectedBrowserTests', () => {
     expect(plan.smokeFiles).toEqual([...(CORE_BROWSER_SMOKE_FILES['@arcward/web'] ?? [])]);
   });
 
+  it('recognizes shared frond inputs even without a root change hint', () => {
+    expect(
+      planAffectedBrowserTests({
+        pkgName: '@arcward/render',
+        pkgDir: 'packages/render',
+        changedFiles: ['assets/flora/fronds/manifest.json'],
+        base: 'origin/main',
+        all: false,
+        rootChanged: false,
+      }),
+    ).toMatchObject({ mode: 'full', reason: 'shared asset files changed' });
+  });
+
   it('falls back conservatively to full suite for shared core, configs, assets, multi-package, --all, and --full-tests', () => {
     const root = makeTempRepo();
     seedSyntheticWorkspace(root);

@@ -39,6 +39,7 @@ import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
 import { withRenderSlot } from './render-slot.ts';
 import { runStreaming } from './run-streaming.ts';
 import { type SharedBrowserHandle, startSharedBrowserServer } from './shared-browser.ts';
+import { isSharedAsset, ROOT_INPUT_PREFIXES } from './shared-inputs.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const WORKSPACE_DIRS = ['packages', 'apps', 'tools'];
@@ -55,7 +56,7 @@ export const ROOT_INPUTS = [
 ] as const;
 
 // Repo-wide asset/hook directories whose edits should trigger broad verification.
-export const ROOT_INPUT_PREFIXES = ['assets/models/', 'assets/surfaces/', '.githooks/'] as const;
+export { ROOT_INPUT_PREFIXES };
 
 export type BrowserMode = 'changed' | 'affected' | 'all' | 'none';
 
@@ -286,7 +287,7 @@ export function resolveChangedBrowserNames(
 ): string[] {
   if (browser !== 'changed') return [];
   const dirs = new Set(changedBrowserPackageDirs(files, repoRoot));
-  if (files.some((f) => f.startsWith('assets/models/') || f.startsWith('assets/surfaces/'))) {
+  if (files.some(isSharedAsset)) {
     dirs.add('packages/render');
     dirs.add('apps/web');
   }
