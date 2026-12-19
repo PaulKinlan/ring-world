@@ -156,6 +156,7 @@
           "*.config.ts",
           "*.config.test.ts",
           "package.json",
+          "$ROOT$/assets/flora/fronds/**",
           "$ROOT$/assets/surfaces/**",
           "$ROOT$/assets/models/**",
           "$ROOT$/apps/collector/src/**",
@@ -172,6 +173,7 @@
           "*.config.ts",
           "*.config.test.ts",
           "package.json",
+          "$ROOT$/assets/flora/fronds/**",
           "$ROOT$/assets/surfaces/**",
           "$ROOT$/assets/models/**",
           "$ROOT$/apps/collector/src/**",
@@ -187,6 +189,7 @@
           "index.html",
           "*.config.ts",
           "package.json",
+          "$ROOT$/assets/flora/fronds/**",
           "$ROOT$/assets/surfaces/**",
           "$ROOT$/assets/models/**",
           "$ROOT$/apps/collector/src/**",
@@ -205,6 +208,7 @@
           "tsconfig.node.json",
           "package.json",
           "$ROOT$/tsconfig.base.json",
+          "$ROOT$/assets/flora/fronds/**",
           "$ROOT$/assets/surfaces/**",
           "$ROOT$/assets/models/**",
           "$ROOT$/apps/collector/src/**",
@@ -302,6 +306,7 @@
           "fixtures/**",
           "*.config.ts",
           "package.json",
+          "$ROOT$/assets/flora/fronds/**",
           "$ROOT$/assets/surfaces/**",
           "$ROOT$/assets/models/**"
         ]
@@ -313,6 +318,7 @@
           "fixtures/**",
           "*.config.ts",
           "package.json",
+          "$ROOT$/assets/flora/fronds/**",
           "$ROOT$/assets/surfaces/**",
           "$ROOT$/assets/models/**"
         ]
@@ -324,6 +330,7 @@
           "fixtures/**",
           "*.config.ts",
           "package.json",
+          "$ROOT$/assets/flora/fronds/**",
           "$ROOT$/assets/surfaces/**",
           "$ROOT$/assets/models/**"
         ]
