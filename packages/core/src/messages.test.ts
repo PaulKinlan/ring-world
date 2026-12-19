@@ -303,6 +303,23 @@ describe('messages', () => {
     expect(isMessage(toRender)).toBe(true);
   });
 
+  it('allows a fly view to report the selected speed even while hovering (#7260)', () => {
+    type View = Extract<SimToMain, { type: 'view' }>;
+    const hover: View = {
+      v: PROTOCOL_VERSION,
+      type: 'view',
+      pos: { ts0: 1, s: 2, u: 0, h: 10 },
+      look: [0, 0],
+      timeS: 42,
+      mode: 'fly',
+    };
+    const selected: View = { ...hover, flySpeedLog10: Math.log10(25) };
+    expect(isMessage(hover)).toBe(true);
+    expect(isMessage(selected)).toBe(true);
+    expect(hover.flySpeedLog10).toBeUndefined();
+    expect(selected.flySpeedLog10).toBe(Math.log10(25));
+  });
+
   it('supports optional droppedPack marker on SimToMain view messages (#5965)', () => {
     const viewWithPack: Extract<SimToMain, { type: 'view' }> = {
       v: PROTOCOL_VERSION,
