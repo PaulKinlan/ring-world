@@ -240,6 +240,25 @@ describe('startApp lifecycle and guards (#693)', () => {
     simW.dispatch('message', { data: viewMsg });
     expect(setCtxSpy).toHaveBeenCalledTimes(1);
 
+    renderW.dispatch('message', {
+      data: {
+        v: 1,
+        type: 'ready',
+        adapter: { vendor: 'Apple', description: 'private-model' },
+        features: [],
+      },
+    });
+    expect(setCtxSpy).toHaveBeenLastCalledWith({ gpu: 'apple' });
+    renderW.dispatch('message', {
+      data: {
+        v: 1,
+        type: 'ready',
+        adapter: { description: 'Mesa llvmpipe private-model' },
+        features: [],
+      },
+    });
+    expect(setCtxSpy).toHaveBeenLastCalledWith({ gpu: 'software' });
+
     // Stopping cleans up all channels, worker listeners, terminates workers, and suppresses post-stop messages.
     app.stop();
     expect(await app.started).toBe(false);
@@ -1302,6 +1321,7 @@ describe('startApp lifecycle and guards (#693)', () => {
     try {
       await app.started;
       const renderW = workersList.find((w) => w.kind === 'render');
+      const events = vi.spyOn(obs, 'event');
       renderW?.dispatch('message', {
         data: {
           v: 1,
@@ -1313,12 +1333,20 @@ describe('startApp lifecycle and guards (#693)', () => {
       expect(message.hidden).toBe(false);
       expect(message.dataset.kind).toBe('error');
       expect(message.textContent).toMatch(/^The renderer stopped:/);
+      expect(events).toHaveBeenCalledWith('render.fatal', {
+        category: 'device-lost',
+        reason: 'device-lost',
+      });
       expect(appended).toContain(fakeBtn);
       expect(fakeBtn.dataset.action).toBe('reload-recover');
       expect(fakeBtn.textContent).toBe('Reload to recover');
       expect(clickListeners).toHaveLength(1);
       clickListeners[0]?.();
       expect(reloadCalls).toBe(1);
+      renderW?.dispatch('message', {
+        data: { v: 1, type: 'fatal', reason: 'private unknown driver details' },
+      });
+      expect(events).toHaveBeenCalledWith('render.fatal', { category: 'other', reason: 'other' });
     } finally {
       app.stop();
     }

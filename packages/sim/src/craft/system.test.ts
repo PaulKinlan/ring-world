@@ -22,6 +22,7 @@ import {
   dismountCraft,
   getCraftReducedMotion,
   getCraftState,
+  getCraftVehicleAttitude,
   isCraftMounted,
   mountCraft,
   setCraftGround,
@@ -927,5 +928,52 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
     }
     expect(getCraftState(w)?.velH ?? -99).toBeGreaterThanOrEqual(-0.25);
     expect(getCraftState(w)?.pos.h ?? 0).toBeGreaterThan(h0);
+  });
+
+  it('banks and carves curved turns with real vehicle heading inertia instead of snapping to mouse look (#7184)', () => {
+    const { spec } = ringSpecFromName('craft-bank-to-turn', presets.small);
+    const flat = createFlatGround(spec.circumferenceM, 0);
+    const systems = discoverSystems();
+
+    for (const tier of ['flycycle', 'ship'] as const) {
+      const w = createWorld([CRAFT_FLAG]);
+      setRing(w, spec, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+      setPlayerGround(w, flat);
+      setCraftGround(w, flat);
+      mountCraft(w, tier);
+
+      const consumed = { x: 0, y: 0 };
+      // Accelerate straight ahead (+s, yaw = 0) for 1 s so craft is flying at speed.
+      for (let t = 0; t < 60; t++) {
+        stepWorld(w, systems, input({ moveY: 1 }), consumed, 1 / 60);
+      }
+
+      // Snap camera look 90° right (+pi/2) — vehicle nose must NOT teleport instantaneously!
+      w.view.yaw = Math.PI / 2;
+      stepWorld(w, systems, input({ moveY: 1 }), consumed, 1 / 60);
+      const after1 = getCraftVehicleAttitude(w);
+      expect(after1).not.toBeNull();
+      expect(after1?.headingYawRad ?? 99).toBeLessThan(0.25);
+      expect(after1?.bankRollRad ?? 0).toBeGreaterThan(0.03);
+
+      // Over the next 1.5 s, craft banks steeply into the right turn and sweeps smoothly toward +pi/2.
+      let peakBank = 0;
+      for (let t = 0; t < 90; t++) {
+        w.view.yaw = Math.PI / 2;
+        stepWorld(w, systems, input({ moveY: 1 }), consumed, 1 / 60);
+        const att = getCraftVehicleAttitude(w);
+        if (att && att.bankRollRad > peakBank) peakBank = att.bankRollRad;
+      }
+      expect(peakBank).toBeGreaterThan(tier === 'ship' ? 0.55 : 0.35);
+
+      // Hold straight on +pi/2 for another 2 s -> heading converges and bank levels back near 0.
+      for (let t = 0; t < 120; t++) {
+        w.view.yaw = Math.PI / 2;
+        stepWorld(w, systems, input({ moveY: 1 }), consumed, 1 / 60);
+      }
+      const settled = getCraftVehicleAttitude(w);
+      expect(Math.abs((settled?.headingYawRad ?? 0) - Math.PI / 2)).toBeLessThan(0.15);
+      expect(Math.abs(settled?.bankRollRad ?? 99)).toBeLessThan(0.15);
+    }
   });
 });

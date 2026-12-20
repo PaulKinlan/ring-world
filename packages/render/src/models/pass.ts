@@ -29,6 +29,7 @@ import {
 } from '../frame/hifi-hooks.ts';
 import type { CascadeFrame } from '../shadows/cascades.ts';
 import type { ShadowCaster } from '../shadows/casters.ts';
+import { type BatchOrigin, WorldOffsets } from './batch-origin.ts';
 import { MODEL_LOD_BAND_OCTAVES, MODEL_LOD_THRESHOLDS_PX } from './lod.ts';
 import type { ModelMaterialParams } from './material/index.ts';
 import { modelMaterialRolesWord } from './material/names.ts';
@@ -75,6 +76,7 @@ import {
   createModelPassDescriptors,
   MAX_MODEL_INSTANCES,
   MAX_MODELS,
+  MODEL_ROLES_WORDS,
   MODELS_PASS_ORDER,
   type ModelDrawState,
   type ModelManifestOptions,
@@ -82,6 +84,7 @@ import {
   type ModelPassOptions,
   type ModelPassStats,
   type ModelSource,
+  writeCraftAttitudeRoles,
 } from './pass-shared.ts';
 
 export {
@@ -118,13 +121,14 @@ export class ModelPass implements FrameHookPass {
   readonly #cull: ModelCullState = createModelCullState();
   readonly #drawState: ModelDrawState = { vb: null, ib: null };
   readonly #rolesState: ModelRoleState = {
-    roles: new Uint32Array(MAX_MODELS + 1),
+    roles: new Uint32Array(MODEL_ROLES_WORDS),
     rolesAny: false,
     rolesDirty: true,
     rolesBuffer: null,
   };
 
   #instances = new Float32Array(0);
+  readonly #worldOffsets = new WorldOffsets();
   #count = 0;
   readonly #resolveRadius = (mi: number): number => resolveModelRadius(this.#mesh, mi);
   #preparedFor: GPUCommandEncoder | null = null;
@@ -214,7 +218,7 @@ export class ModelPass implements FrameHookPass {
    * of `setModelSource` call it themselves. Null, or a model left out, keeps the base order.
    */
   setModelMaterials(models: readonly { readonly materials: readonly string[] }[] | null): void {
-    this.#rolesState.roles.fill(0);
+    this.#rolesState.roles.fill(0, 0, MAX_MODELS + 1);
     let any = false;
     const n = models ? Math.min(models.length, MAX_MODELS) : 0;
     for (let m = 0; m < n; m++) {
@@ -225,6 +229,23 @@ export class ModelPass implements FrameHookPass {
     this.#rolesState.rolesAny = any;
     this.#rolesState.rolesDirty = true;
     this.#preparedFor = null;
+  }
+
+  /** Sets optional 3D pitch/roll/yawOffset attitude for the mounted craft model (`< 0` clears). */
+  setCraftAttitude(modelIndex: number, pitchRad: number, rollRad: number, yawOffsetRad = 0): void {
+    if (
+      writeCraftAttitudeRoles(
+        this.#rolesState.roles,
+        modelIndex,
+        pitchRad,
+        rollRad,
+        yawOffsetRad,
+        this.#mesh.manifest?.models[modelIndex]?.id === 'craft/wing-suit',
+      )
+    ) {
+      this.#rolesState.rolesDirty = true;
+      this.#preparedFor = null;
+    }
   }
 
   /** Where models come from. Clears the cached model sizes; uploaded meshes stay. */
@@ -239,7 +260,7 @@ export class ModelPass implements FrameHookPass {
    * Copied, so the caller may reuse `packed`. Grows internal arrays only when `count`
    * exceeds what was seen before.
    */
-  setInstances(packed: Float32Array, count: number): void {
+  setInstances(packed: Float32Array, count: number, origin?: BatchOrigin): void {
     const n = Math.max(0, Math.min(Math.floor(count), MAX_MODEL_INSTANCES));
     const floats = n * MODEL_INSTANCE_STRIDE;
     if (packed.length < floats) {
@@ -250,6 +271,7 @@ export class ModelPass implements FrameHookPass {
     }
     this.#instances.set(packed.subarray(0, floats));
     this.#count = n;
+    this.#worldOffsets.capture(packed, n, origin);
     this.#preparedFor = null;
     if (n === 0) this.#shadowCascadeMask = 0;
   }
@@ -494,6 +516,8 @@ export class ModelPass implements FrameHookPass {
       this.#publish(0);
       return;
     }
+    // Rebase before culling so shadows, LOD and the screen upload agree.
+    this.#worldOffsets.rebase(this.#instances, ctx.view, ctx.ring.circumferenceM);
     const t0 = prepareModelsFrame(
       ctx,
       device,

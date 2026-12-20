@@ -42,8 +42,9 @@ deploys from `deploy-pipeline`.
   edit, 09). This task adds the folder, the loader (`skeleton/flags.ts`) and a first
   flag for the copy fallback. Each later task adds only its own file, and
   `m1-integration` deletes them one at a time.
-- `apps/web/src/skeleton/skeleton.browser.test.ts`: starts the page headless, sends
-  key and pointer events, and checks that the view snapshot's position and look
+- `apps/web/src/skeleton/skeleton-{copy,defaults,shared}.browser.test.ts` (split from
+  `skeleton.browser.test.ts` by #4616): start the page headless, send
+  key and pointer events, and check that the view snapshot's position and look
   change and that a frame is presented.
 - `docs/ops/skeleton.md`: how a task switches itself on behind `?flags=<name>` and
   how to check it on its preview URL.

@@ -49,7 +49,7 @@ export interface SafePlacementOptions {
 export interface PlacementResult {
   /** Placed foot position on ground (`mode === 'walk'`) or flight altitude (`mode === 'fly'`). */
   pos: RingPos;
-  /** `'fly'` if `altM` was clear above ground and water; `'walk'` otherwise. */
+  /** `'fly'` for a clear requested altitude or when no supported walking spot was found. */
   mode: ViewMode;
   /** True if `target` itself was accepted without relocating or falling back from `altM`. */
   exact: boolean;
@@ -164,39 +164,30 @@ function evaluateGroundCandidate(
   try {
     hit = ground.sweepCapsule(from, to, radiusM, heightM);
   } catch {
-    return {
-      safe: false,
-      pos: { ts0: cand.ts0, s: cand.s, u: cand.u, h },
-      grad,
-      heightM: h,
-    };
+    // A failed query cannot establish support either.
   }
   if (hit?.hitNormal) {
     const nLen = Math.hypot(hit.hitNormal[0], hit.hitNormal[1], hit.hitNormal[2]);
     const nh = Number.isFinite(nLen) && nLen > 1e-9 ? hit.hitNormal[2] / nLen : 0;
     if (
-      !isFiniteRingPos(hit.pos) ||
-      !Number.isFinite(nh) ||
-      nh < minNormalH ||
-      hit.pos.h <= waterLevelM
+      isFiniteRingPos(hit.pos) &&
+      Number.isFinite(nh) &&
+      nh >= minNormalH &&
+      hit.pos.h > waterLevelM
     ) {
+      const footH = Math.max(h, hit.pos.h);
       return {
-        safe: false,
-        pos: { ts0: cand.ts0, s: cand.s, u: cand.u, h },
+        safe: true,
+        pos: { ts0: hit.pos.ts0, s: hit.pos.s, u: hit.pos.u, h: footH },
         grad,
-        heightM: h,
+        heightM: footH,
       };
     }
-    return {
-      safe: true,
-      pos: { ts0: hit.pos.ts0, s: hit.pos.s, u: hit.pos.u, h: Math.max(h, hit.pos.h) },
-      grad,
-      heightM: Math.max(h, hit.pos.h),
-    };
   }
 
+  // Excavation can remove support without changing the sampled terrain height.
   return {
-    safe: true,
+    safe: false,
     pos: { ts0: cand.ts0, s: cand.s, u: cand.u, h },
     grad,
     heightM: h,

@@ -67,6 +67,18 @@ describe('/bench/phone/ standardized upload (#5449)', () => {
     });
   });
 
+  it('keeps recognized families but never forwards arbitrary adapter strings', () => {
+    for (const [vendor, architecture, gpuVendor, gpuArch] of [
+      [' Qualcomm ', 'ADRENO-7XX ', 'qualcomm', 'adreno-7xx'],
+      ['arm', 'mali-device-42', 'arm', 'unknown'],
+      ['apple-private', 'apple-gpu-private', 'unknown', 'unknown'],
+      ['', ' ', 'unknown', 'unknown'],
+    ] as const) {
+      const report = samplePhoneReport({ adapter: { vendor, architecture, description: '' } });
+      expect(serializePhonePerfRun(report)).toMatchObject({ gpuVendor, gpuArch });
+    }
+  });
+
   it('skips network POST completely when telemetryAllowed is false', async () => {
     let called = 0;
     const res: PhoneUploadResult = await submitPhonePerfRun(samplePhoneReport(), {
@@ -84,7 +96,15 @@ describe('/bench/phone/ standardized upload (#5449)', () => {
     let seenUrl = '';
     let seenMethod = '';
     let seenBody = '';
-    const okRes = await submitPhonePerfRun(samplePhoneReport(), {
+    const report = samplePhoneReport({
+      adapter: {
+        vendor: 'private-vendor',
+        architecture: 'private-architecture',
+        description: 'private-description',
+        device: 'private-device',
+      },
+    });
+    const okRes = await submitPhonePerfRun(report, {
       telemetryAllowed: true,
       build: 'abc9999',
       fetcher: (async (url: string | URL | Request, init?: RequestInit) => {
@@ -96,7 +116,10 @@ describe('/bench/phone/ standardized upload (#5449)', () => {
     });
     expect(seenUrl).toBe(PERF_RUN_ENDPOINT);
     expect(seenMethod).toBe('POST');
-    expect(JSON.parse(seenBody).build).toBe('abc9999');
+    const body = JSON.parse(seenBody);
+    expect(body).toMatchObject({ build: 'abc9999', gpuVendor: 'unknown', gpuArch: 'unknown' });
+    expect(body).not.toHaveProperty('adapter');
+    expect(seenBody).not.toContain('private-');
     expect(okRes).toEqual({ ok: true, status: 201 });
 
     const notFoundRes = await submitPhonePerfRun(samplePhoneReport(), {

@@ -3,6 +3,7 @@ import {
   type DecodedModel,
   MODEL_LOD_COUNT,
   MODEL_VERTEX_LAYOUT,
+  type ModelId,
   type ModelManifest,
 } from '@arcward/core';
 import {
@@ -28,8 +29,8 @@ export interface ModelMeshState {
   manifest: ModelManifest | null;
   manifestOpts: ModelManifestOptions | null;
   store: ModelStore | null;
-  lastEvictions: number;
-  readonly requested: Uint8Array;
+  readonly retryAt: Float64Array;
+  readonly failures: Uint8Array;
   readonly radius: Float32Array;
   readonly radiusKnown: Uint8Array;
   readonly wasmRadii: Float32Array;
@@ -45,8 +46,8 @@ export function createModelMeshState(getModel: ModelSource | null): ModelMeshSta
     manifest: null,
     manifestOpts: null,
     store: null,
-    lastEvictions: 0,
-    requested: new Uint8Array(MAX_MODELS),
+    retryAt: new Float64Array(MAX_MODELS),
+    failures: new Uint8Array(MAX_MODELS),
     radius: new Float32Array(MAX_MODELS),
     radiusKnown: new Uint8Array(MAX_MODELS),
     wasmRadii: new Float32Array(MAX_MODELS).fill(-1),
@@ -82,8 +83,8 @@ export function interleaveModelVertices(m: DecodedModel): ArrayBuffer {
 export function rebuildModelStore(state: ModelMeshState): void {
   state.store?.destroy();
   state.store = null;
-  state.lastEvictions = 0;
-  state.requested.fill(0);
+  state.retryAt.fill(0);
+  state.failures.fill(0);
   state.radiusKnown.fill(0);
   state.wasmRadii.fill(-1);
   const device = state.device;
@@ -112,10 +113,33 @@ export function destroyModelMeshResources(state: ModelMeshState): void {
   state.meshBytes = 0;
   state.store?.destroy();
   state.store = null;
-  state.lastEvictions = 0;
-  state.requested.fill(0);
+  state.retryAt.fill(0);
+  state.failures.fill(0);
   state.radiusKnown.fill(0);
   state.wasmRadii.fill(-1);
+}
+
+const RETRY_DELAYS_MS = [1000, 2000, 4000];
+
+/** All LODs share one GLB. Retry only on demand; Infinity means pending or exhausted. */
+function requestMissing(state: ModelMeshState, store: ModelStore, m: number, id: ModelId): void {
+  const due = state.retryAt[m];
+  if (due === undefined || due === Infinity || (due > 0 && performance.now() < due)) return;
+  state.retryAt[m] = Infinity;
+  void store.request(id, 0).then((buf) => {
+    if (state.store !== store) return;
+    if (buf) {
+      // A later miss after LRU eviction starts a fresh attempt without resetting other models.
+      state.failures[m] = 0;
+      state.retryAt[m] = 0;
+      return;
+    }
+    const failures = state.failures[m] as number;
+    const delay = RETRY_DELAYS_MS[failures];
+    if (delay === undefined) return;
+    state.failures[m] = failures + 1;
+    state.retryAt[m] = performance.now() + delay;
+  });
 }
 
 /** Bounding radius of model `m` in metres, from whichever level is loaded; 0 if none. */
@@ -151,10 +175,7 @@ export function resolveModelRadius(state: ModelMeshState, m: number): number {
         return buf.boundsM.radius;
       }
     }
-    if (state.requested[m] === 0) {
-      state.requested[m] = 1;
-      void store.request(entry.id, 0);
-    }
+    requestMissing(state, store, m, entry.id);
   }
   return 0;
 }
@@ -176,10 +197,7 @@ export function hasDrawableShadowMesh(state: ModelMeshState, m: number): boolean
     const buf = store.get(entry.id, lod);
     if (buf && buf.indexCount > 0) return true;
   }
-  if (state.requested[m] === 0) {
-    state.requested[m] = 1;
-    void store.request(entry.id, 0);
-  }
+  requestMissing(state, store, m, entry.id);
   return false;
 }
 
@@ -200,10 +218,7 @@ export function storeBuffersFor(
     }
   }
   if (!buf) {
-    if (state.requested[m] === 0) {
-      state.requested[m] = 1;
-      void store.request(entry.id, lod);
-    }
+    requestMissing(state, store, m, entry.id);
     return null;
   }
   return buf;

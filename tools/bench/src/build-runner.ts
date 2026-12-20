@@ -1,7 +1,41 @@
 // Also run as a short-lived child for visual comparisons (#7107).
 import { resolve } from 'node:path';
-import { build } from 'vite';
+import { build, type Plugin } from 'vite';
 import { benchFlagManifestPlugin } from './flag-manifest.ts';
+
+// Vite starts independent Rolldown builds for ?worker&url imports. Even a small
+// Rayon pool can hold several complete render/sim graphs at once (#7177).
+export function workerBuildQueue() {
+  let tail = Promise.resolve();
+  return () => {
+    let topLevel = false;
+    let release: (() => void) | undefined;
+    return [
+      {
+        name: 'arcward-bench-worker-queue',
+        configResolved(config: object) {
+          // Vite's internal bundleChain includes the worker itself. If unavailable,
+          // skip queuing: a nested worker must never wait for its own parent.
+          topLevel =
+            'bundleChain' in config &&
+            Array.isArray(config.bundleChain) &&
+            config.bundleChain.length === 1;
+        },
+        async buildStart() {
+          if (!topLevel) return;
+          const previous = tail;
+          tail = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          await previous;
+        },
+        closeBundle() {
+          release?.();
+        },
+      },
+    ] satisfies [Plugin];
+  };
+}
 
 export async function buildRunner(repoRoot: string, outDir: string): Promise<void> {
   const webRoot = resolve(repoRoot, 'apps/web');
@@ -10,7 +44,7 @@ export async function buildRunner(repoRoot: string, outDir: string): Promise<voi
     configFile: false,
     logLevel: 'error',
     define: { 'import.meta.env.ARCWARD_BUILD': JSON.stringify('bench') },
-    worker: { format: 'es' },
+    worker: { format: 'es', plugins: workerBuildQueue() },
     plugins: [benchFlagManifestPlugin(repoRoot)],
     build: {
       outDir,

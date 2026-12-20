@@ -36,6 +36,37 @@ describe('messages', () => {
     void [incomplete, list, unscoped];
   });
 
+  it('separates page world context from job bounds and transfers both views or neither', () => {
+    type Setup = Extract<MainToRender, { type: 'setRing' }>;
+    type Request = Extract<MainToRender, { type: 'captureSidekickBuild' }>;
+    type Reply = Extract<RenderToMain, { type: 'sidekickBuildCapture' }>;
+    const context: Setup['buildCaptureContext'] = { solo: true, pathname: '/' };
+    const request: Request = {
+      v: PROTOCOL_VERSION,
+      type: 'captureSidekickBuild',
+      id: 7,
+      ringKey: 'ring-a',
+      job: { id: 'job-a', phase: 'checking', partsPlaced: 1 },
+      parts: [{ ts0: 123, s: 4, u: 5, h: 6, radius: 2 }],
+    };
+    const webps = [new ArrayBuffer(3), new ArrayBuffer(5)] as const;
+    const reply: Reply = { v: 1, type: 'sidekickBuildCapture', id: request.id, webps };
+    const denied: Reply = { ...reply, webps: null };
+    for (const message of [request, reply, denied]) {
+      expect(isMessage(message)).toBe(true);
+      expect(isMessage({ ...message, v: 2 })).toBe(false);
+    }
+    expect(
+      structuredClone(reply, { transfer: [...webps] }).webps?.map((b) => b.byteLength),
+    ).toEqual([3, 5]);
+    expect(webps.map((b) => b.byteLength)).toEqual([0, 0]);
+    // @ts-expect-error A capture request cannot declare its own solo permission.
+    const selfAuthorized: Request = { ...request, buildCaptureContext: context };
+    // @ts-expect-error Never deliver a partial pair.
+    const partial: Reply = { ...reply, webps: [new ArrayBuffer(1)] };
+    void [selfAuthorized, partial];
+  });
+
   it('recognises current-version messages only', () => {
     const m: SimToMain = { v: 1, type: 'survey', kind: 'arch', distanceM: 1.5e11 };
     expect(isMessage(m)).toBe(true);
@@ -301,6 +332,23 @@ describe('messages', () => {
       type: 'setCraftState',
     };
     expect(isMessage(toRender)).toBe(true);
+  });
+
+  it('allows a fly view to report the selected speed even while hovering (#7260)', () => {
+    type View = Extract<SimToMain, { type: 'view' }>;
+    const hover: View = {
+      v: PROTOCOL_VERSION,
+      type: 'view',
+      pos: { ts0: 1, s: 2, u: 0, h: 10 },
+      look: [0, 0],
+      timeS: 42,
+      mode: 'fly',
+    };
+    const selected: View = { ...hover, flySpeedLog10: Math.log10(25) };
+    expect(isMessage(hover)).toBe(true);
+    expect(isMessage(selected)).toBe(true);
+    expect(hover.flySpeedLog10).toBeUndefined();
+    expect(selected.flySpeedLog10).toBe(Math.log10(25));
   });
 
   it('supports optional droppedPack marker on SimToMain view messages (#5965)', () => {

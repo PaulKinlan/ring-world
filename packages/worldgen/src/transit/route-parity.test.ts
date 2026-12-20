@@ -7,6 +7,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { type RingContext, ringContext } from '../context/ring-context.ts';
+import { ensureGeneratorForSpec } from '../generators/lazy.ts';
 import {
   getTransitLayout,
   materializeStation,
@@ -326,9 +327,11 @@ describe('findTransitRoute contracted junction-graph differential parity', () =>
     }
   });
 
-  it('matches uncontracted A* across O’Neill cylinders (including Option B banded glass strips)', () => {
+  it('matches uncontracted A* across O’Neill cylinders (including Option B banded glass strips)', async () => {
     for (const [name, preset] of Object.entries(cylinderPresets)) {
-      const baseCtx = ringContext(ringSpecFromName(`parity-cyl-${name}`, preset).spec);
+      const { spec } = ringSpecFromName(`parity-cyl-${name}`, preset);
+      await ensureGeneratorForSpec(spec);
+      const baseCtx = ringContext(spec);
       for (const condition of ['pristine', 'failing', 'wrecked'] as const) {
         const ctx: RingContext = {
           ...baseCtx,

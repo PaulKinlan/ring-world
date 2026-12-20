@@ -4,6 +4,7 @@ import { mountBuildingPanel } from './panel.ts';
 import {
   BUILDING_ACTION_EVENT,
   BUILDING_HUD_EVENT,
+  BUILDING_PART_KINDS,
   BUILDING_READY_EVENT,
   type BuildingActionDetail,
   type BuildingHudDetail,
@@ -139,6 +140,30 @@ describe('ui/panels/building Chromium', () => {
       }),
     );
     expect(host.querySelector('.aw-bld-shelter')?.textContent).toContain('Sheltered');
+
+    document.dispatchEvent(
+      new CustomEvent(BUILDING_HUD_EVENT, {
+        detail: sampleDetail({
+          unlockedKinds: BUILDING_PART_KINDS,
+          selectedPart: 'arch',
+          selectedMat: 1,
+        }),
+      }),
+    );
+    expect(
+      Array.from(
+        host.querySelectorAll<HTMLButtonElement>('.aw-bld-part'),
+        (btn) => btn.dataset.part,
+      ),
+    ).toEqual([...BUILDING_PART_KINDS]);
+    expect(host.querySelector('[data-part="arch"]')?.getAttribute('aria-pressed')).toBe('true');
+    const finish = host.querySelector<HTMLButtonElement>('.aw-bld-finish');
+    expect(finish?.textContent).toContain('Verdigris');
+    finish?.click();
+    expect(actions.at(-1)).toEqual({ action: 'select-part', partKind: 'arch', mat: 2 });
+    document.dispatchEvent(new CustomEvent(BUILDING_HUD_EVENT, { detail: sampleDetail() }));
+    expect(host.querySelectorAll('.aw-bld-part')).toHaveLength(5);
+    expect(host.querySelector('.aw-bld-finish')).toBeNull();
 
     // .aw-clean hides host cleanly.
     uiRoot.classList.add('aw-clean');

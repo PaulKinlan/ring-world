@@ -128,9 +128,9 @@ export function parseRelayStage(raw: unknown): WebTransitRelayStage | undefined 
 export function defaultRelayStageForSpec(
   spec: Pick<RingSpec, 'condition'> | null | undefined,
 ): WebTransitRelayStage {
-  if (spec?.condition === 'failing') return 'damaged';
+  if (spec?.condition === 'pristine') return 'online';
   if (spec?.condition === 'weathered') return 'salvaged';
-  return 'online';
+  return 'damaged';
 }
 
 /**

@@ -21,7 +21,7 @@ The structure below removes each cause.
 - **No hand-maintained indexes.** Tables of contents and lists of decisions are
   generated or left out.
 - **Logs and decisions are add-only.** Log files are named by date and topic
-  (`docs/log/2026-12-08-terrain-lod.md`). Decision files are named by date and topic,
+  (`docs/log/2026-12-14-fix-6278-terrain-lod-popin.md`). Decision files are named by date and topic,
   not by a running number, because two agents would pick the same next number.
 - **Formatting is automatic** and enforced, so there are no style-only differences.
 - **Generated files are never committed.**

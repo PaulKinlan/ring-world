@@ -105,6 +105,7 @@ describe('phone report page', () => {
     expect(report.wakeLock).toBe('granted');
     expect(sent).toHaveLength(1);
     expect(sent[0]?.run).toBe('test42');
+    expect(sent[0]?.adapter).toEqual({ vendor: 'unknown', architecture: 'unknown' });
 
     const copied: string[] = [];
     const downloaded: Array<{ filename: string; text: string }> = [];

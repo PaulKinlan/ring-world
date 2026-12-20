@@ -11,6 +11,7 @@
 //   - Velocity-envelope anti-cheat clamp (`clampPoseVelocityEnvelope`).
 //   - Per-actor sliding 1-second rate buckets (`<= 20/s` ok, `21..40/s` warn+drop, `> 40/s` kick `1008`).
 import type { Env } from '../env.ts';
+import type { HarborHome } from '../harbor/home.ts';
 import { readLimited, TooLarge } from '../lib/body.ts';
 import { createRegionNotifier, REGION_CHANGE_PATH } from '../lib/region-notify.ts';
 import {
@@ -45,11 +46,11 @@ import {
   isValidPersistedVirtualAgent,
   noStoreJson,
   noStoreMethodNotAllowed,
-  parseBoolParam,
   type ShardSocketAttachment,
   safeClose,
   safeSend,
-  socketAuthor,
+  shardSocketPair,
+  shardUpgrade,
   utf8ByteLength,
   type VirtualAgentSession,
 } from './shard-helpers.ts';
@@ -89,6 +90,8 @@ export interface RegionShardDoOptions
   readonly createSocketPair?: () => { client: unknown; server: DoWebSocketLike };
   readonly env?: Partial<Env>;
   readonly sharedEditDb?: D1Database;
+  /** Internal host only. No production movement or boarding protocol yet. */
+  readonly createHarbor?: (storage: NonNullable<DoStateLike['storage']>) => HarborHome;
 }
 
 const VIRTUAL_AGENTS_STORAGE_KEY = 'presence:virtualAgents:v1';
@@ -113,6 +116,7 @@ type OptionalBlockConcurrencyState = DoStateLike & {
  */
 export class RegionShardDO {
   readonly #state: DoStateLike;
+  readonly #harbor?: HarborHome;
   readonly #now: () => number;
   readonly #createSocketPair?: () => { client: unknown; server: DoWebSocketLike };
   readonly #sharedEditEndpoint?: ReturnType<typeof createSidekickSharedShardEndpoint>;
@@ -139,6 +143,9 @@ export class RegionShardDO {
         ? (opts as Partial<RegionShardDoOptions>)
         : {};
     this.#state = state;
+    if (state.storage && typeof safeOpts.createHarbor === 'function') {
+      this.#harbor = safeOpts.createHarbor(state.storage);
+    }
     this.#now = typeof safeOpts.now === 'function' ? safeOpts.now : () => Date.now();
     this.#notify = createRegionNotifier(state, this.#now, (ws) => this.#readAttachment(ws));
     if (typeof safeOpts.createSocketPair === 'function') {
@@ -335,40 +342,17 @@ export class RegionShardDO {
       return noStoreJson({ error: 'expected WebSocket upgrade or /status' }, 426);
     }
 
-    const author = socketAuthor(request, url);
-    if (!author) {
+    const options = shardUpgrade(request, url);
+    if (!options) {
       return noStoreJson(
         { error: 'invalid authorId or actorKind (agents must use agent:<provider>:<slug>)' },
         400,
       );
     }
-    const hideAgents = parseBoolParam(url.searchParams.get('hideAgents'));
-    const readOnly = parseBoolParam(url.searchParams.get('readOnly') ?? url.searchParams.get('ro'));
-
-    let client: unknown;
-    let server: DoWebSocketLike;
-    if (this.#createSocketPair) {
-      const pair = this.#createSocketPair();
-      client = pair.client;
-      server = pair.server;
-    } else {
-      const PairCtor = (
-        globalThis as unknown as { WebSocketPair?: new () => Record<number, unknown> }
-      ).WebSocketPair;
-      if (typeof PairCtor !== 'function') {
-        return noStoreJson({ error: 'WebSocketPair unavailable in this runtime' }, 501);
-      }
-      const pair = new PairCtor();
-      client = pair[0];
-      server = pair[1] as DoWebSocketLike;
-    }
-
-    const attachment = this.attachSocket(server, {
-      authorId: author.authorId,
-      actorKind: author.actorKind,
-      hideAgents,
-      readOnly,
-    });
+    const pair = this.#createSocketPair?.() ?? shardSocketPair();
+    if (!pair) return noStoreJson({ error: 'WebSocketPair unavailable in this runtime' }, 501);
+    const { client, server } = pair;
+    const attachment = this.attachSocket(server, options);
     if (!attachment) {
       safeClose(server, 1013, 'shard capacity reached');
       return noStoreJson({ error: 'shard capacity reached' }, 503);
@@ -385,6 +369,7 @@ export class RegionShardDO {
     opts: {
       readonly authorId: string;
       readonly actorKind: PresenceActorKind;
+      readonly authenticatedShard?: string | null;
       readonly hideAgents?: boolean;
       readonly readOnly?: boolean;
     },
@@ -401,6 +386,10 @@ export class RegionShardDO {
     this.#state.acceptWebSocket(ws, [opts.actorKind]);
     ws.serializeAttachment(attachment);
     this.#attachmentCache.set(ws, { ...attachment });
+    // Never reconstruct this binding from hibernated presence attachments.
+    if (opts.authenticatedShard && !attachment.readOnly && attachment.actorKind === 'human') {
+      this.#harbor?.bind(ws, opts.authenticatedShard, attachment.authorId);
+    }
     this.#actorState(entityId);
     this.#schedulePersistVirtualAgents();
     safeSend(
@@ -798,6 +787,7 @@ export class RegionShardDO {
   /** Cloudflare Hibernation API close handler (echoes RFC 6455 close frame so clients close immediately). */
   webSocketClose(ws: DoWebSocketLike, code = 1000, reason = ''): void {
     const att = this.#readAttachment(ws);
+    this.#harbor?.disconnect(ws);
     this.#attachmentCache.delete(ws);
     const echoCode = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000;
     safeClose(ws, echoCode, reason);

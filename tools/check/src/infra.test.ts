@@ -65,10 +65,16 @@ describe('workspace-tasks.json & workspace script architecture', () => {
     for (const task of Object.values(manifest.tasks)) {
       expect(task.inputs ?? []).not.toContain('$ROOT$/assets/surfaces/**');
       expect(task.inputs ?? []).not.toContain('$ROOT$/assets/models/**');
+      expect(task.inputs ?? []).not.toContain('$ROOT$/assets/flora/fronds/**');
     }
 
+    const fronds = '$ROOT$/assets/flora/fronds/**';
+    for (const task of ['test', 'test:node']) {
+      expect(manifest.packages['@arcward/tool-surfaces']?.[task]?.inputs).toContain(fronds);
+    }
     const webTasks = manifest.packages['@arcward/web'];
     for (const task of ['test', 'test:node', 'test:browser', 'build']) {
+      expect(webTasks?.[task]?.inputs).toContain(fronds);
       expect(webTasks?.[task]?.inputs).toEqual(
         expect.arrayContaining(['$ROOT$/assets/surfaces/**', '$ROOT$/assets/models/**']),
       );
@@ -76,6 +82,7 @@ describe('workspace-tasks.json & workspace script architecture', () => {
 
     const renderTasks = manifest.packages['@arcward/render'];
     for (const task of ['test', 'test:node', 'test:browser']) {
+      expect(renderTasks?.[task]?.inputs).toContain(fronds);
       expect(renderTasks?.[task]?.inputs).toEqual(
         expect.arrayContaining(['$ROOT$/assets/surfaces/**', '$ROOT$/assets/models/**']),
       );
@@ -152,7 +159,9 @@ describe('workspace-tasks.json & workspace script architecture', () => {
 });
 
 describe('run-check root inputs & split-task timing parser', () => {
-  it('treats assets/models, assets/surfaces, and .githooks as global root inputs', () => {
+  it('treats shared asset libraries and .githooks as global root inputs', () => {
+    expect(isRootInputChanged(['assets/flora/fronds/manifest.json'])).toBe(true);
+    expect(isRootInputChanged(['assets/flora/fronds-other/manifest.json'])).toBe(false);
     expect(isRootInputChanged(['workspace-tasks.json'])).toBe(true);
     expect(isRootInputChanged(['assets/models/manifest.json'])).toBe(true);
     expect(isRootInputChanged(['assets/surfaces/1k/bc/rock.ktx2'])).toBe(true);

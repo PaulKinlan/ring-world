@@ -1,6 +1,6 @@
 // `pnpm check`: the local merge gate every agent and contributor runs (decision 2026-12-10-agents-run-the-check).
 //   1. Repo checks (`tools/check/src/cli.ts --skip-bundle-budget`) using a shared file snapshot;
-//   2. Turbo DAG (`typecheck`, `lint`, `test:node`, `build`) + post-build `bundle-budget` ratchet (#5477),
+//   2. Native DAG runner (`typecheck`, `lint`, `test:node`, `build`) + post-build `bundle-budget` ratchet (#5477),
 //      followed by serialized `test:browser` (`--concurrency=1`, #4620) with shared Playwright Chromium;
 //   3. Writes a SHA-bound `.git/arcward-check-receipt.json` on pass for pre-push / `pnpm pr:merge`.
 //
@@ -14,8 +14,8 @@
 //   pnpm check --browser=none  Node tests + build only
 //   pnpm check --no-build      skip build tasks during fast local iteration
 //   pnpm check --no-shared-browser  disable shared Chromium server reuse
-//   ARCWARD_TURBO_CACHE_DIR=/abs/dir  opt-in shared cross-worktree Turbo cache
-import { spawn, spawnSync } from 'node:child_process';
+//   ARCWARD_TURBO_CACHE_DIR=/abs/dir  share the native DAG cache across worktrees
+import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,7 +37,9 @@ import { stripNonImportCode } from './imports.ts';
 import { runPostBuildBundleBudget } from './ratchets/bundle-budget.ts';
 import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
 import { withRenderSlot } from './render-slot.ts';
+import { runStreaming } from './run-streaming.ts';
 import { type SharedBrowserHandle, startSharedBrowserServer } from './shared-browser.ts';
+import { isSharedAsset, ROOT_INPUT_PREFIXES } from './shared-inputs.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const WORKSPACE_DIRS = ['packages', 'apps', 'tools'];
@@ -54,7 +56,7 @@ export const ROOT_INPUTS = [
 ] as const;
 
 // Repo-wide asset/hook directories whose edits should trigger broad verification.
-export const ROOT_INPUT_PREFIXES = ['assets/models/', 'assets/surfaces/', '.githooks/'] as const;
+export { ROOT_INPUT_PREFIXES };
 
 export type BrowserMode = 'changed' | 'affected' | 'all' | 'none';
 
@@ -285,7 +287,7 @@ export function resolveChangedBrowserNames(
 ): string[] {
   if (browser !== 'changed') return [];
   const dirs = new Set(changedBrowserPackageDirs(files, repoRoot));
-  if (files.some((f) => f.startsWith('assets/models/') || f.startsWith('assets/surfaces/'))) {
+  if (files.some(isSharedAsset)) {
     dirs.add('packages/render');
     dirs.add('apps/web');
   }
@@ -331,7 +333,7 @@ export interface FileTime {
 }
 
 // Vitest's default reporter prints "✓ [|project|] src/x.test.ts (12 tests) 3456ms" per file;
-// turbo prefixes each line with "<package>:test: " / "<package>:test:node: " / "<package>:test:browser: ".
+// The native DAG runner prefixes task output with "<package>:<task>: ".
 const FILE_LINE =
   /^(\S+):test(?::(?:node|browser))?:\s+[✓❯×↓]\s+(?:\|[^|]+\|\s+|\S+\s+)?(\S+\.test\.ts)\s+\(\d+ tests?[^)]*\)\s+([\d.]+)(ms|s)\s*$/;
 
@@ -345,44 +347,6 @@ export function parseFileTimes(output: string): FileTime[] {
     times.push({ pkg: m[1], file: m[2], seconds: m[4] === 'ms' ? value / 1000 : value });
   }
   return times;
-}
-
-function runStreaming(
-  label: string,
-  cmd: string,
-  args: readonly string[],
-  env: NodeJS.ProcessEnv = {},
-): Promise<{ ok: boolean; output: string; seconds: number }> {
-  const start = performance.now();
-  console.log(`\n▶ ${label}`);
-  return new Promise((resolve) => {
-    const chunks: string[] = [];
-    const child = spawn(cmd, args, {
-      cwd: ROOT,
-      env: { ...process.env, ...env },
-      stdio: ['inherit', 'pipe', 'pipe'],
-      shell: process.platform === 'win32',
-    });
-    child.stdout?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
-      chunks.push(text);
-      process.stdout.write(text);
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      process.stderr.write(chunk);
-    });
-    child.on('error', (err) => {
-      const seconds = (performance.now() - start) / 1000;
-      console.error(`  ${label}: FAILED to spawn (${err.message})`);
-      resolve({ ok: false, output: chunks.join(''), seconds });
-    });
-    child.on('close', (code) => {
-      const seconds = (performance.now() - start) / 1000;
-      const ok = code === 0;
-      console.log(`  ${label}: ${ok ? 'passed' : 'FAILED'} in ${seconds.toFixed(1)} s`);
-      resolve({ ok, output: chunks.join(''), seconds });
-    });
-  });
 }
 
 /** Serial browser commands share a launch until admission actually has to wait. */
@@ -474,7 +438,7 @@ async function main() {
   if (sharedCache.warning) {
     console.warn(`⚠ ${sharedCache.warning}`);
   } else if (sharedCache.cacheDir) {
-    console.log(`  [turbo-cache] using shared cache dir: ${sharedCache.cacheDir}`);
+    console.log(`  [dag-cache] using shared cache dir: ${sharedCache.cacheDir}`);
   }
 
   const base = all ? undefined : findBase();
@@ -521,8 +485,10 @@ async function main() {
     checkLease = null;
     lease?.release();
   };
+  const browserAbort = new AbortController();
   const onSignal = () => {
     cancelled = true;
+    browserAbort.abort();
     releaseCheckLease();
     void session.close().finally(() => process.exit(130));
   };
@@ -612,7 +578,13 @@ async function main() {
           for (const cmd of schedule.commands) {
             if (cancelled) break;
             const browserRes = await session.run(cmd.renderOnly, admission, (browserEnv) =>
-              runStreaming(cmd.label, cmd.cmd ?? 'pnpm', cmd.args, { ...phaseEnv, ...browserEnv }),
+              runStreaming(
+                cmd.label,
+                cmd.cmd ?? 'pnpm',
+                cmd.args,
+                { ...phaseEnv, ...browserEnv },
+                browserAbort.signal,
+              ),
             );
             ok = browserRes.ok && ok;
             outputs.push(browserRes.output);
