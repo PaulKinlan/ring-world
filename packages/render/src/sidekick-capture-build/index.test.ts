@@ -10,10 +10,10 @@ import { FakeView } from '../frame/testing.ts';
 import { createBuildCapture } from './index.ts';
 
 const job: SidekickBuildCaptureRequest['job'] = { id: 'bridge', phase: 'done', partsPlaced: 2 };
-const parts: SidekickBuildCaptureRequest['parts'] = [
+const parts = [
   { ts0: 9, s: TILE_BASE_M - 4, u: 8, h: 2, radius: 2 },
   { ts0: 0, s: 4, u: 12, h: 6, radius: 2 },
-];
+] as const satisfies SidekickBuildCaptureRequest['parts'];
 function setup() {
   const view = new FakeView();
   view.set({ h: 100, yaw: 1 }, true);
