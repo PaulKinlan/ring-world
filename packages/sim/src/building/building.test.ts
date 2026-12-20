@@ -10,7 +10,9 @@ import {
   BUILDING_FLAG,
   BUILDING_GRID_M,
   BUILDING_PART_KIND_ID,
+  BUILDING_PART_KINDS,
   BUILDING_PART_SPECS,
+  BUILDING_PART_WEAR_FACTOR,
   BUILDING_STEP_H_M,
   buildingEnabled,
   system as buildingSystem,
@@ -40,6 +42,56 @@ function makeRing() {
 }
 
 describe('sim/building (#1370)', () => {
+  it('keeps v1 IDs and snapshots, and retains validated finishes through replay', () => {
+    expect(BUILDING_PART_KINDS.slice(0, 5)).toEqual([
+      'timber-beam',
+      'stone-wall',
+      'roof-slate',
+      'alloy-strut',
+      'shelter-beacon',
+    ]);
+    expect(BUILDING_PART_KINDS).toHaveLength(20);
+    for (const [id, kind] of BUILDING_PART_KINDS.entries()) {
+      expect(BUILDING_PART_KIND_ID[kind]).toBe(id);
+      expect(Number.isFinite(BUILDING_PART_WEAR_FACTOR[kind])).toBe(true);
+      expect(getBuildingPartSpec(kind).materials.length).toBeGreaterThanOrEqual(2);
+    }
+    const spec = makeRing();
+    const pos = { ts0: 0, s: 2, u: 0, h: 0 };
+    const log = new RingBuildingLog();
+    const old = {
+      id: 1,
+      kind: 'stone-wall',
+      pos,
+      yawRad: 0,
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1,
+      seed: 1,
+      weathering: 0,
+      placedTick: 0,
+    };
+    expect(log.importSnapshot({ v: 1, nextId: 2, parts: [old] }, spec.circumferenceM)).toBe(true);
+    expect(log.exportSnapshot().parts[0]).toMatchObject({ kind: 'stone-wall', pos });
+    expect(log.exportSnapshot().parts[0]).not.toHaveProperty('mat');
+    const place = (mat: number) =>
+      log.place(
+        { kind: 'arch', mat, pos: { ...pos, s: 4 } },
+        spec,
+        { ...pos, h: 1.8 },
+        createFlatGround(spec.circumferenceM, 0),
+        1,
+      );
+    for (const bad of [-1, 0.5, NaN, Infinity, 99]) expect(place(bad).placed).toBe(false);
+    expect(place(1).placed).toBe(true);
+    const copy = new RingBuildingLog();
+    expect(copy.importSnapshot(log.exportSnapshot(), spec.circumferenceM)).toBe(true);
+    const snap = copy.exportSnapshot();
+    expect(snap.parts[1]).toMatchObject({ kind: 'arch', mat: 1 });
+    expect(replayBuildingOps(snap.ops ?? [], spec.circumferenceM)).toContainEqual(
+      expect.objectContaining({ kind: 'arch', mat: 1 }),
+    );
+  });
   it('stays dormant unless ?flags=building is set and snaps cleanly across the ts0 = 0 seam', () => {
     const spec = makeRing();
     const explore = createWorld();

@@ -95,22 +95,22 @@
     {
       "id": "craft/flycycle",
       "kind": "craft",
-      "file": "craft/flycycle/flycycle.f8081e4c.glb",
-      "bytes": 132696,
-      "vertexCount": 8683,
+      "file": "craft/flycycle/flycycle.c07335a5.glb",
+      "bytes": 138308,
+      "vertexCount": 9053,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 42252,
+          "indexCount": 43404,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 42252,
+          "firstIndex": 43404,
           "indexCount": 12000,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 54252,
+          "firstIndex": 55404,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
@@ -368,22 +368,22 @@
     {
       "id": "craft/personal-ship",
       "kind": "craft",
-      "file": "craft/personal-ship/personal-ship.b0b87e41.glb",
-      "bytes": 70452,
-      "vertexCount": 3486,
+      "file": "craft/personal-ship/personal-ship.adee1c66.glb",
+      "bytes": 91956,
+      "vertexCount": 4780,
       "lods": [
         {
           "firstIndex": 0,
-          "indexCount": 9132,
+          "indexCount": 12516,
           "maxDistanceM": 60
         },
         {
-          "firstIndex": 9132,
-          "indexCount": 9132,
+          "firstIndex": 12516,
+          "indexCount": 12000,
           "maxDistanceM": 220
         },
         {
-          "firstIndex": 18264,
+          "firstIndex": 24516,
           "indexCount": 2400,
           "maxDistanceM": 700
         }
