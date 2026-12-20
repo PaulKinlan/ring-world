@@ -11,7 +11,7 @@ import { BUILDING_PART_KINDS } from '../building/types.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import { createFlatGround } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
-import { checkSite, instantiateBlueprint, validateBlueprint } from './index.ts';
+import { checkSite, instantiateBlueprint, type SiteOptions, validateBlueprint } from './index.ts';
 
 const part = { kind: 'timber-beam', s: 0, u: 0, h: 0, rot: 0 } as const;
 const plan = { v: 1, parts: [{ ...part, s: 2 }, part], footprintM: [6, 2] } as const;
@@ -102,7 +102,7 @@ it('snaps and wraps across the seam, preserving input and stable order within ea
 
 it('checks the entire rectangle, including an empty claimed cell and protected far edge', () => {
   const world = site();
-  const canBuild = (pos: typeof anchor, owner: string) =>
+  const canBuild: SiteOptions['canBuild'] = (pos, owner) =>
     pos.ts0 !== 0 || pos.s !== 0 || owner === 'pilot';
   expect(checkSite(world, plan, anchor, 'other', { ...options, canBuild })).toMatchObject({
     reason: 'claimed',
