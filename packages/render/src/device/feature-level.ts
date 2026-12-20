@@ -17,7 +17,7 @@ export type FeatureLevel = 'core' | 'compatibility';
 export const CORE_FEATURES_AND_LIMITS = 'core-features-and-limits';
 
 /** What one pass binds in its vertex shaders. Absent counts are 0. */
-export interface VertexStorageNeed {
+interface VertexStorageNeed {
   readonly buffers?: number;
   readonly textures?: number;
 }
@@ -76,7 +76,7 @@ export const PASS_VERTEX_STORAGE: Readonly<Record<string, VertexStorageNeed>> = 
 });
 
 /** The limits this module asks for. */
-export interface VertexStorageLimits {
+interface VertexStorageLimits {
   readonly maxStorageBuffersInVertexStage: number;
   readonly maxStorageTexturesInVertexStage: number;
 }
