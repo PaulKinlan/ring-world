@@ -212,17 +212,10 @@ export function canStandExactly(
   } catch {
     return false;
   }
-  if (hit?.hitNormal) {
-    const nLen = Math.hypot(hit.hitNormal[0], hit.hitNormal[1], hit.hitNormal[2]);
-    const nh = Number.isFinite(nLen) && nLen > 1e-9 ? hit.hitNormal[2] / nLen : 0;
-    if (
-      !isFiniteRingPos(hit.pos) ||
-      !Number.isFinite(nh) ||
-      nh < minNormalH ||
-      hit.pos.h <= waterLevelM
-    ) {
-      return false;
-    }
-  }
-  return true;
+  if (!hit?.hitNormal) return false;
+  const nLen = Math.hypot(hit.hitNormal[0], hit.hitNormal[1], hit.hitNormal[2]);
+  const nh = Number.isFinite(nLen) && nLen > 1e-9 ? hit.hitNormal[2] / nLen : 0;
+  return (
+    isFiniteRingPos(hit.pos) && Number.isFinite(nh) && nh >= minNormalH && hit.pos.h > waterLevelM
+  );
 }

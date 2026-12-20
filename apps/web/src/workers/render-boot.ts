@@ -9,6 +9,10 @@ import { linkWorldgen } from '../integration/worldgen-link.ts';
 import { attachOverviewPlantsRenderBridge } from '../overview-plants/bridge.ts';
 import { composeLazyRenderWorkerBridges } from './render-bridges-lazy.ts';
 
+// Keep CanvasOutput in this single Stage-0 graph. A second lazy renderer
+// entry would hoist it into the much larger Stage-1 render-shared chunk.
+export { traceGpu } from '../gpu-trace/probe.ts';
+
 export function bootRenderWorker(
   scope: WorkerScope,
   getWorker: () => RenderWorker | null,

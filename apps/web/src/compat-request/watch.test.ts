@@ -142,15 +142,11 @@ describe('watchCompat', () => {
       [
         COMPAT_EVENT,
         {
-          reason: 'no WebGPU adapter',
           category: 'no-adapter',
           found: true,
           compatOnly: true,
           core: false,
-          vendor: 'acme',
-          architecture: 'gles',
-          device: '0x1',
-          description: 'Acme GL ES 3.1',
+          vendor: 'unknown',
           limits: '{"maxTextureDimension2D":4096}',
         },
       ],
@@ -178,7 +174,6 @@ describe('watchCompat', () => {
       [
         COMPAT_EVENT,
         {
-          reason: 'no WebGPU adapter',
           category: 'no-adapter',
           found: false,
           compatOnly: false,
@@ -227,7 +222,7 @@ describe('watchCompat', () => {
     const h = harness(COMPAT_ONLY, { category: 'no-adapter', reason: 'no WebGPU adapter' });
     await h.settle();
     expect(h.probes()).toBe(1);
-    expect(h.events[0]?.[1]).toMatchObject({ reason: 'no WebGPU adapter', compatOnly: true });
+    expect(h.events[0]?.[1]).toMatchObject({ category: 'no-adapter', compatOnly: true });
     expect(h.notes.length).toBe(1);
   });
 

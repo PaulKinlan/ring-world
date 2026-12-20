@@ -122,7 +122,6 @@ describe('skeleton crash-report diagnostic tags (#4796)', () => {
       mode: 'walk',
       activeFlagCount: '18',
       gpuVendor: 'apple',
-      gpuArch: 'metal-3',
     });
 
     // Live quality tier switch
@@ -150,7 +149,7 @@ describe('skeleton crash-report diagnostic tags (#4796)', () => {
       fn({ adapter: { vendor: 'nvidia', architecture: 'ada' } });
     }
     expect(tags.get('gpuVendor')).toBe('nvidia');
-    expect(tags.get('gpuArch')).toBe('ada');
+    expect(tags.has('gpuArch')).toBe(false);
 
     // Teardown detaches all listeners cleanly
     stop();

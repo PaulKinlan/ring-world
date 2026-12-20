@@ -12,8 +12,8 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { createMountedCraftChaseDriver } from '../models/chase-driver.ts';
 import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from '../models/mounted-view.ts';
-import { appendCraftModelInstance, type MountedCraftModelPose } from '../models/packer.ts';
 import { createModelsSender, type ModelsSender } from '../models/render-bridge.ts';
 import { readLatestCraftTelemetry, subscribeCraftTelemetry } from './bridge.ts';
 
@@ -118,22 +118,26 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
   let activeRingKey = safeRingKey(activeSpec);
   let lastViewPos: RingPos | null = null;
   let lastYawRad = 0;
+  let lastPitchRad = 0;
   const craftView = trackCraftView();
   const initialCraft = readLatestCraftTelemetry(app);
   let activeCraft: { tier: CraftTier; mounted: boolean } | null = initialCraft
     ? { tier: initialCraft.tier, mounted: initialCraft.mounted }
     : null;
+  let latestTelemetry = initialCraft ?? null;
   let manifest: ModelManifest | null = null;
   let lastSentCount = -1;
   let lastSentRingKey = '';
   const scratch = new Float32Array(MODEL_INSTANCE_STRIDE);
 
-  const readYaw = (): number => {
+  const readLook = (): readonly [number, number] => {
     try {
       const live = app?.readLiveView?.();
       if (live && isFinitePos(live.pos)) {
         lastViewPos = live.pos;
-        return safeYaw(live.look, lastYawRad);
+        const p =
+          Array.isArray(live.look) && Number.isFinite(live.look[1]) ? live.look[1] : lastPitchRad;
+        return [safeYaw(live.look, lastYawRad), p];
       }
     } catch {
       // Ignore partial test stub errors.
@@ -142,25 +146,36 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
       const snap = app?.readCurrentView?.();
       if (snap && isFinitePos(snap.pos)) {
         lastViewPos = snap.pos;
-        return safeYaw(snap.look, lastYawRad);
+        const p =
+          Array.isArray(snap.look) && Number.isFinite(snap.look[1]) ? snap.look[1] : lastPitchRad;
+        return [safeYaw(snap.look, lastYawRad), p];
       }
     } catch {
       // Ignore partial test stub errors.
     }
-    return lastYawRad;
+    return [lastYawRad, lastPitchRad];
   };
+
+  let chaseDriver: ReturnType<typeof createMountedCraftChaseDriver> | null = null;
 
   const refresh = (): number => {
     if (stopped || !sender || !manifest || !activeRingKey) return 0;
-    let count = 0;
-    if (activeCraft?.mounted && craftView.visible) {
-      const pose: MountedCraftModelPose = {
-        tier: activeCraft.tier,
-        mounted: true,
-        yawRad: readYaw(),
-      };
-      count = appendCraftModelInstance(scratch, 0, pose, manifest);
-    }
+    const [camYawRad, camPitchRad] = readLook();
+    const count = chaseDriver
+      ? chaseDriver.appendAndSync({
+          out: scratch,
+          count: 0,
+          ringKey: activeRingKey,
+          tier: activeCraft?.tier,
+          mounted: Boolean(activeCraft?.mounted),
+          visible: craftView.visible,
+          camYawRad,
+          camPitchRad,
+          telemetry: latestTelemetry ?? readLatestCraftTelemetry(app),
+          manifest,
+          sender,
+        })
+      : 0;
     if (count === 0 && lastSentCount === 0 && lastSentRingKey === activeRingKey) {
       return 0;
     }
@@ -173,6 +188,10 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
     }
     return count;
   };
+
+  chaseDriver = createMountedCraftChaseDriver(() => {
+    if (!stopped && activeCraft?.mounted && craftView.visible) refresh();
+  });
 
   const loadManifestFn =
     typeof safeOpts.fetchManifest === 'function' ? safeOpts.fetchManifest : defaultFetchManifest;
@@ -221,17 +240,22 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
     if (stopped || !m || !isFinitePos(m.pos)) return;
     craftView.update(m.mode);
     lastViewPos = m.pos;
-    if (Array.isArray(m.look) && Number.isFinite(m.look[0])) lastYawRad = m.look[0];
+    if (Array.isArray(m.look)) {
+      if (Number.isFinite(m.look[0])) lastYawRad = m.look[0];
+      if (Number.isFinite(m.look[1])) lastPitchRad = m.look[1];
+    }
     if (activeCraft?.mounted) refresh();
   });
 
   const offCraft = app?.sim?.on?.('craft', (m) => {
     if (!m) return;
+    latestTelemetry = m;
     updateCraft(m.tier, m.mounted);
   });
 
   const offBridge = subscribeCraftTelemetry(app, (m) => {
     if (!m) return;
+    latestTelemetry = m;
     updateCraft(m.tier, m.mounted);
   });
 
@@ -241,11 +265,14 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
       if (stopped || !next?.spec) return;
       const prevRing = activeRingKey;
       activeCraft = null;
+      latestTelemetry = null;
       craftView.reset();
       activeSpec = next.spec;
       activeRingKey = safeRingKey(next.spec);
       if (isFinitePos(next.spawn)) lastViewPos = next.spawn;
       lastYawRad = safeYaw(next.look, 0);
+      lastPitchRad = Array.isArray(next.look) && Number.isFinite(next.look[1]) ? next.look[1] : 0;
+      chaseDriver?.reset(lastYawRad);
       lastSentCount = -1;
       lastSentRingKey = '';
       if (prevRing) sender?.clear(prevRing);
@@ -272,6 +299,7 @@ export function attachCraftModels(app: App, opts: CraftModelsOptions = {}): Craf
       safeCall(offView);
       safeCall(offCraft);
       safeCall(offBridge);
+      chaseDriver?.stop();
       craftView.stop();
       safeCall(offRing);
       lastSentCount = -1;

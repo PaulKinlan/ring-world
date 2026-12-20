@@ -10,6 +10,7 @@ import {
   BUILDING_HUD_EVENT,
   BUILDING_READY_EVENT,
   type BuildingActionDetail,
+  isValidBuildingMaterial,
   normalizeBuildingYawDeg,
 } from '../types.ts';
 import type { BuildingAimRenderHelpers } from './aim-render.ts';
@@ -60,14 +61,25 @@ export function attachBuildingListeners(ctx: BuildingListenersContext): () => vo
     ) {
       return;
     }
+    if (detail.action === 'select-part' || detail.action === 'place-part') {
+      if (
+        !Object.hasOwn(detail, 'partKind') ||
+        !isValidBuildingPartKind(detail.partKind) ||
+        !state.choices.includes(detail.partKind)
+      )
+        return;
+      if (Object.hasOwn(detail, 'mat')) {
+        if (state.choices.length <= 5 || !isValidBuildingMaterial(detail.partKind, detail.mat))
+          return;
+        state.selectedMat = detail.mat;
+      }
+    }
     if (detail.action === 'select-part') {
-      if (!Object.hasOwn(detail, 'partKind') || !isValidBuildingPartKind(detail.partKind)) return;
       state.selectedPart = detail.partKind;
       state.statusMessage = '';
       aimRender.recomputeAndPublish(false);
       if (state.panelOpen) aimRender.refreshAim();
     } else if (detail.action === 'place-part') {
-      if (!Object.hasOwn(detail, 'partKind') || !isValidBuildingPartKind(detail.partKind)) return;
       audioBridge.unlock();
       state.selectedPart = detail.partKind;
       state.yawDeg = normalizeBuildingYawDeg(

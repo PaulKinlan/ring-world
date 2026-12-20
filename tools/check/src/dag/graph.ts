@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ROOT_INPUT_PREFIXES } from '../shared-inputs.ts';
 import { type Pkg, readWorkspace } from '../workspace.ts';
 
 const ROOT_INPUTS = new Set([
@@ -15,8 +16,6 @@ const ROOT_INPUTS = new Set([
   'biome.json',
   '.nvmrc',
 ]);
-
-const ROOT_INPUT_PREFIXES = ['assets/models/', 'assets/surfaces/', '.githooks/'] as const;
 
 interface TaskRule {
   readonly inputs: readonly string[];

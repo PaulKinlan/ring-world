@@ -264,7 +264,7 @@ describe('shared names', () => {
           n: 'gpu',
           th: 'render',
           t: 1000,
-          d: { vendor: 'apple', architecture: 'metal-3' },
+          d: { vendor: 'apple', isSoftware: false, maxBindGroups: '4', timestamps: true },
         },
         { k: 'event', n: 'quality.start', th: 'main', t: 1000, d: { quality: 'low' } },
       ]),
@@ -298,7 +298,12 @@ describe('shared names', () => {
       4096,
     );
     expect(snap.url).toContain('https://arcward.example/r/test-ring');
-    expect(snap.adapter).toEqual({ vendor: 'apple', architecture: 'metal-3' });
+    expect(snap.adapter).toEqual({
+      vendor: 'apple',
+      isSoftware: false,
+      maxBindGroups: '4',
+      timestamps: true,
+    });
     expect(snap.quality).toBe('low');
     expect(snap.mainThread.count).toBe(2);
     expect(snap.histograms['gpu.atmosphere']?.p95).toBe(1.4);

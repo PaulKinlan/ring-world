@@ -21,6 +21,7 @@ import { SHADOW_CASTER_WGSL } from '../shadows/casters.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { modelMaterialWgsl } from './material/index.ts';
+import { MODEL_ATTITUDE_WGSL } from './model-attitude.wgsl.ts';
 
 /** Bind groups of the lit and prepass pipelines. */
 export const MODEL_GROUP = 0;
@@ -82,6 +83,7 @@ fn modelToLocalBasis(v: vec3<f32>, c: f32, sn: f32) -> vec3<f32> {
 fn modelToLocal(v: vec3<f32>, yaw: f32) -> vec3<f32> {
   return modelToLocalBasis(v, cos(yaw), sin(yaw));
 }
+${MODEL_ATTITUDE_WGSL}
 
 // Evaluates (cos(theta), sin(theta)) once per vertex for arc ds / R (matching cylinderRotateNormal).
 fn modelRingBasis(ds: f32, radiusM: f32) -> vec2<f32> {
@@ -107,16 +109,14 @@ fn modelDecodeNormal(e: vec2<f32>) -> vec3<f32> {
 }
 
 fn modelPlacePos(inst: ModelInstance, position: vec3<f32>) -> vec3<f32> {
-  let local = modelToLocal(position, inst.yaw) * inst.scale;
+  let local = modelPlaceLocalPos(inst, position);
   let ringCs = modelRingBasis(inst.pos.x, frame.ring.x);
   return modelRotateRing(local, ringCs) + inst.pos;
 }
 
 fn modelPlace(inst: ModelInstance, position: vec3<f32>, normalOct: vec2<f32>) -> ModelPlaced {
-  let cy = cos(inst.yaw);
-  let sy = sin(inst.yaw);
-  let local = modelToLocalBasis(position, cy, sy) * inst.scale;
-  let localN = modelToLocalBasis(modelDecodeNormal(normalOct), cy, sy);
+  let local = modelPlaceLocalPos(inst, position);
+  let localN = modelPlaceLocalNormal(inst, modelDecodeNormal(normalOct), position.x);
   let ringCs = modelRingBasis(inst.pos.x, frame.ring.x);
   var out: ModelPlaced;
   out.camRelPos = modelRotateRing(local, ringCs) + inst.pos;
@@ -228,7 +228,7 @@ fn vs(v: ModelVertexIn) -> ModelVOut {
   out.modelPos = v.position;
   let roleSlot = u32(max(floor(inst.tintSeed), 0.0));
   out.inst = vec3<f32>(inst.keepLo, inst.keepHi, inst.tintSeed - f32(roleSlot));
-  out.roles = modelRoles[min(roleSlot, arrayLength(&modelRoles) - 1u)];
+  out.roles = modelRoles[min(roleSlot, min(256u, arrayLength(&modelRoles) - 1u))];
   out.up = mvec3(placed.up);
 ${jitInit}
   return out;

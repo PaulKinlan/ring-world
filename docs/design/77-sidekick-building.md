@@ -2,8 +2,8 @@
 
 Status: **design, accepted in scope by Paul 2026-12-17** (card WC1 "Everything", decision
 `2026-12-17-sidekick-building-everything`; WC3 private first, decision
-`2026-12-17-blueprints-private-first`). WC2 (which brain builds) is open: decision
-`2026-12-17-which-brain-builds` (proposed). Tasks: waves 57 to 60, issues #7187 to #7205, flag `?flags=sidekick-build`.
+`2026-12-17-blueprints-private-first`). WC2 (which brain builds) is accepted with option (b): decision
+`2026-12-17-which-brain-builds` (accepted 2026-12-19). Tasks: waves 57 to 60, issues #7187 to #7205, flag `?flags=sidekick-build`.
 
 Builds on: `39-ai-sidekicks.md` (sidekick, registry, resolver, brains, §9 security),
 `40-security-and-agent-threat-model.md`, `10-digging-and-building.md`,
@@ -94,7 +94,7 @@ command before anything else is read (39 §9).
 
 - **On-device** (Prompt API): commands and small builds (up to about 40 parts), placing and
   modifying, library placement.
-- **Hosted build brain** (if WC2 is (b)): a `POST /_/sidekick/build` route in the collector
+- **Hosted build brain** (WC2 option (b), accepted 2026-12-19): a `POST /_/sidekick/build` route in the collector
   Worker that streams NDJSON steps. Requests carry only the owner's command, the allow-listed
   context card, and on solo worlds the capture. The route needs server identity (#5568),
   enforces a per-player daily cap in D1 (count and cost), uses prompt caching for the fixed

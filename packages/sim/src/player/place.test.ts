@@ -63,6 +63,21 @@ describe('safePlacement', () => {
     expect(signedS(underWater.pos.ts0, underWater.pos.s)).toBeGreaterThanOrEqual(10);
   });
 
+  it('skips excavated candidates until the capsule finds support', () => {
+    const flat = createFlatGround(C, 15);
+    const dug: Ground = {
+      heightAt: flat.heightAt,
+      sweepCapsule: (from, to, radius, height) =>
+        to.s < 10 ? { pos: to } : flat.sweepCapsule(from, to, radius, height),
+    };
+    const target = { ts0: 0, s: 8, u: 0, h: 0 };
+    expect(resolvePlacement(dug, target, { circumferenceM: C })).toEqual({
+      mode: 'walk',
+      exact: false,
+      pos: { ...target, s: 10, h: 15 },
+    });
+  });
+
   it('moves out of water to nearest dry walkable ground', () => {
     // Sea for s < 15 (h = -10), dry flat beach for s >= 15 (h = 5).
     const coast = createHeightFieldGround((ts0, s) => (signedS(ts0, s) < 15 ? -10 : 5), C);

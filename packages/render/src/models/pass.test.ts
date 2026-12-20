@@ -2,6 +2,7 @@
 // 2-frame deferred instanceBuffer retirement, and initGen/OOM rollback tests for ModelPass (#1432).
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import {
   type DecodedModel,
   emptyViewState,
@@ -37,6 +38,20 @@ import {
   ModelPass,
   modelOneillBandPairCount,
 } from './pass.ts';
+import {
+  createModelMeshState,
+  destroyModelMeshResources,
+  hasDrawableShadowMesh,
+  rebuildModelStore,
+  resolveModelRadius,
+  storeBuffersFor,
+} from './pass-mesh.ts';
+import {
+  CRAFT_ATTITUDE_PR_IDX,
+  CRAFT_ATTITUDE_SLOT_IDX,
+  CRAFT_ATTITUDE_YO_IDX,
+  pack2x16SnormAnglePair,
+} from './pass-shared.ts';
 
 const RING: RingSpec = skyPresetById('tuned').spec;
 
@@ -292,6 +307,38 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     vi.unstubAllGlobals();
   });
 
+  it('rebases world uploads across the seam every frame without moving the chase hull', async () => {
+    const gpu = makeMockGpu();
+    const model = makeUnitTriangleModel();
+    const pass = new ModelPass({ getModel: () => model });
+    await pass.init(gpu.device, RING);
+    const packed = packInstances(2);
+    pass.setInstances(packed, 2, {
+      ts0: RING.circumferenceM / TILE_BASE_M - 1,
+      s: TILE_BASE_M - 0.25,
+      u: 1,
+      h: 9,
+      worldCount: 1,
+    });
+    packed.fill(0);
+    for (const frameSeq of [1, 2]) {
+      const ctx = gpu.makeCtx({ frameSeq });
+      ctx.view.s = frameSeq / 4;
+      pass.encode(ctx);
+      const upload = gpu.writes.filter((w) => w.label === 'models.instances').at(-1);
+      if (!upload) throw new Error('Missing world upload');
+      const data = new Float32Array(upload.bytes.buffer);
+      expect([...data.slice(0, 3)]).toEqual([19.75 - frameSeq / 4, 1, -1]);
+      expect([...data.slice(8, 11)]).toEqual([20, 0, 0]);
+    }
+    pass.setInstances(packInstances(1), 1);
+    pass.encode(gpu.makeCtx({ frameSeq: 3 }));
+    const last = gpu.writes.filter((w) => w.label === 'models.instances').at(-1);
+    if (!last) throw new Error('Missing camera-relative upload');
+    expect(new Float32Array(last.bytes.buffer)[0]).toBe(20);
+    pass.destroy();
+  });
+
   it('coalesces into depth-attached sharedColorPass with internal TAA dynres viewport/scissor and clears standalone attachment views in try/finally', async () => {
     const gpu = makeMockGpu();
     const model = makeUnitTriangleModel();
@@ -441,6 +488,94 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(pass.stats.drawsLit).toBe(2);
 
     pass.destroy();
+  });
+
+  it.each(['reject', 'throw'])(
+    'recovers a visible GLB after a fetch %s without rebuilding',
+    async (failure) => {
+      const dir = resolve(import.meta.dirname, '../../../../assets/models');
+      const manifest = JSON.parse(
+        readFileSync(resolve(dir, 'manifest.json'), 'utf8'),
+      ) as ModelManifest;
+      const gpu = makeMockGpu();
+      const pass = new ModelPass({ lodBandOctaves: 0 });
+      await pass.init(gpu.device, RING);
+      let attempts = 0;
+      pass.setManifest(manifest, {
+        fetchBytes(file) {
+          if (++attempts === 1) {
+            if (failure === 'throw') throw new Error('offline');
+            return Promise.reject(new Error('offline'));
+          }
+          return Promise.resolve(Uint8Array.from(readFileSync(resolve(dir, file))).buffer);
+        },
+      });
+      pass.setInstances(packInstances(1), 1);
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(10);
+      try {
+        pass.encode(gpu.makeCtx({ frameSeq: 1 }));
+        await setImmediate();
+        clock.mockReturnValue(1009);
+        pass.encode(gpu.makeCtx({ frameSeq: 2 }));
+        expect(attempts).toBe(1);
+        expect(pass.stats.drawsLit).toBe(0);
+        clock.mockReturnValue(1010);
+        pass.encode(gpu.makeCtx({ frameSeq: 3 }));
+        await setImmediate();
+        pass.encode(gpu.makeCtx({ frameSeq: 4 }));
+        expect(attempts).toBe(2);
+        expect(pass.stats.drawsLit).toBe(1);
+      } finally {
+        clock.mockRestore();
+        pass.destroy();
+      }
+    },
+  );
+
+  it('shares bounded retries across lookups and ignores late failures from replaced stores', async () => {
+    const state = createModelMeshState(null);
+    state.device = makeMockGpu().device;
+    const path = resolve(import.meta.dirname, '../../../../assets/models/manifest.json');
+    state.manifest = JSON.parse(readFileSync(path, 'utf8')) as ModelManifest;
+    let rejectStale!: (err: Error) => void;
+    const stale = new Promise<ArrayBuffer>((_, reject) => {
+      rejectStale = reject;
+    });
+    state.manifestOpts = { fetchBytes: () => stale };
+    rebuildModelStore(state);
+    resolveModelRadius(state, 0);
+    const fetchBytes = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    state.manifestOpts = { fetchBytes };
+    rebuildModelStore(state);
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    try {
+      storeBuffersFor(state, 0, 1);
+      await setImmediate();
+      clock.mockReturnValue(500);
+      rejectStale(new Error('old store'));
+      await setImmediate();
+      for (const [attempt, due] of [1000, 3000, 7000].entries()) {
+        clock.mockReturnValue(due - 1);
+        resolveModelRadius(state, 0);
+        expect(fetchBytes).toHaveBeenCalledTimes(attempt + 1);
+        clock.mockReturnValue(due);
+        hasDrawableShadowMesh(state, 0);
+        storeBuffersFor(state, 0, 0);
+        await setImmediate();
+        expect(fetchBytes).toHaveBeenCalledTimes(attempt + 2);
+      }
+      clock.mockReturnValue(1_000_000);
+      resolveModelRadius(state, 0);
+      expect(fetchBytes).toHaveBeenCalledTimes(4);
+      rebuildModelStore(state);
+      resolveModelRadius(state, 0);
+      expect(fetchBytes).toHaveBeenCalledTimes(5);
+    } finally {
+      clock.mockRestore();
+      destroyModelMeshResources(state);
+    }
   });
 
   it('streams real published .glb models via setManifest() + ModelStore and draws directly from GPU buffers (#1434)', async () => {
@@ -1096,5 +1231,69 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     await expect(initP).rejects.toThrow('aborted f16');
     expect(pass.usingF16).toBe(false);
     expect(moduleLabels).toEqual(['models.shadow', 'models.f16']);
+  });
+
+  it('packs 3D craft pitch/roll/yawOffset attitude into modelRoles tail and preserves it across material updates (#7184)', async () => {
+    const packed = pack2x16SnormAnglePair(0.42, -0.68);
+    const lo = ((packed & 0xffff) << 16) >> 16;
+    const hi = ((packed >>> 16) << 16) >> 16;
+    expect(Math.abs((lo / 32767) * Math.PI - 0.42)).toBeLessThan(2e-4);
+    expect(Math.abs((hi / 32767) * Math.PI - -0.68)).toBeLessThan(2e-4);
+
+    const gpu = makeMockGpu();
+    const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
+    await pass.init(gpu.device, RING);
+    pass.setInstances(packInstances(1), 1);
+    pass.setCraftAttitude(0, 0.35, 0.72, -Math.PI / 2);
+    // Updating material roles must preserve the active craft attitude tail words.
+    pass.setModelMaterials([{ materials: [] }]);
+
+    const writes: Uint32Array[] = [];
+    const origWrite = gpu.device.queue.writeBuffer.bind(gpu.device.queue);
+    (gpu.device.queue as { writeBuffer: typeof origWrite }).writeBuffer = (buf, off, data) => {
+      if ((buf as { label?: string }).label === 'models.roles' && data instanceof Uint32Array) {
+        writes.push(new Uint32Array(data));
+      }
+      origWrite(buf, off, data);
+    };
+
+    pass.encode(gpu.makeCtx({ frameSeq: 1 }));
+    expect(writes.length).toBeGreaterThanOrEqual(1);
+    const roles = writes.at(-1) as Uint32Array;
+    expect(roles[CRAFT_ATTITUDE_SLOT_IDX]).toBe(1);
+    expect(roles[CRAFT_ATTITUDE_PR_IDX]).toBe(pack2x16SnormAnglePair(0.35, 0.72));
+    expect(roles[CRAFT_ATTITUDE_YO_IDX]).toBe(pack2x16SnormAnglePair(-Math.PI / 2, 0));
+
+    // Clearing craft attitude resets slot index to 0.
+    pass.setCraftAttitude(-1, 0, 0, 0);
+    pass.encode(gpu.makeCtx({ frameSeq: 2 }));
+    expect(writes.at(-1)?.[CRAFT_ATTITUDE_SLOT_IDX]).toBe(0);
+
+    // Only the lazy wing mesh uses a signed opening in place of authored yaw.
+    const dir = resolve(import.meta.dirname, '../../../../assets/models');
+    const json = readFileSync(resolve(dir, 'manifest.json'), 'utf8');
+    const manifest: ModelManifest = JSON.parse(json);
+    const wing = manifest.models.findIndex((m) => m.id === 'craft/wing-suit');
+    expect(wing).toBeGreaterThan(0);
+    const load = (file: string) => new Uint8Array(readFileSync(resolve(dir, file))).buffer;
+    const fetchBytes = vi.fn(async (file: string) => load(file));
+    pass.setModelSource(null);
+    pass.setManifest(manifest, { fetchBytes });
+    expect(fetchBytes).not.toHaveBeenCalled();
+    const batch = packInstances(1);
+    batch[F.modelIndex] = wing;
+    pass.setInstances(batch, 1);
+    pass.setCraftAttitude(wing, 0, 0, -1);
+    pass.encode(gpu.makeCtx({ frameSeq: 3 }));
+    expect(pass.stats.drawsLit).toBe(0);
+    await setImmediate();
+    pass.encode(gpu.makeCtx({ frameSeq: 4 }));
+    expect(fetchBytes).toHaveBeenCalledTimes(1);
+    expect(pass.stats.drawsLit).toBe(1);
+    expect(writes.at(-1)?.[CRAFT_ATTITUDE_YO_IDX]).toBe(pack2x16SnormAnglePair(-1, 1));
+    pass.setCraftAttitude(0, 0, 0, -1);
+    pass.encode(gpu.makeCtx({ frameSeq: 5 }));
+    expect(writes.at(-1)?.[CRAFT_ATTITUDE_YO_IDX]).toBe(pack2x16SnormAnglePair(-1, 0));
+    pass.destroy();
   });
 });

@@ -132,9 +132,9 @@ describe('craft/craft-models lazy craft GLB loader (#4854)', () => {
     const flycycle = craftOnly.models.find((m) => m.id === 'craft/flycycle');
     const ship = craftOnly.models.find((m) => m.id === 'craft/personal-ship');
     expect(flycycle?.file).toMatch(/^craft\/flycycle\/flycycle\.[0-9a-f]+\.glb$/);
-    expect(flycycle?.vertexCount).toBe(8683);
+    expect(flycycle?.vertexCount).toBe(9053);
     expect(ship?.file).toMatch(/^craft\/personal-ship\/personal-ship\.[0-9a-f]+\.glb$/);
-    expect(ship?.vertexCount).toBe(3486);
+    expect(ship?.vertexCount).toBe(4780);
     expect(craftOnly.models.some((m) => m.kind === 'ruin' || m.kind === 'station')).toBe(false);
     expect(filterCraftManifest(null)).toBeNull();
   });

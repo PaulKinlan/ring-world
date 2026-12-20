@@ -18,6 +18,21 @@ export const BUILDING_PART_KINDS = [
   'roof-slate',
   'alloy-strut',
   'shelter-beacon',
+  'floor',
+  'stair',
+  'door-frame',
+  'window-wall',
+  'arch',
+  'post',
+  'fence',
+  'railing',
+  'bridge-deck',
+  'lamp',
+  'roof-ridge',
+  'ramp',
+  'column',
+  'platform',
+  'canopy',
 ] as const;
 
 export type BuildingPartKind = (typeof BUILDING_PART_KINDS)[number];
@@ -60,6 +75,31 @@ export const BUILDING_PART_META: Readonly<Record<BuildingPartKind, BuildingPartM
     glyph: 'Beacon',
     role: 'Respawn anchor',
   },
+  floor: { kind: 'floor', label: 'Floor', glyph: 'Floor', role: 'Planked surface' },
+  stair: { kind: 'stair', label: 'Stair', glyph: 'Stair', role: 'Half-storey rise' },
+  'door-frame': { kind: 'door-frame', label: 'Door Frame', glyph: 'Door', role: 'Open threshold' },
+  'window-wall': {
+    kind: 'window-wall',
+    label: 'Window Wall',
+    glyph: 'Window',
+    role: 'Framed opening',
+  },
+  arch: { kind: 'arch', label: 'Arch', glyph: 'Arch', role: 'Vaulted entry' },
+  post: { kind: 'post', label: 'Post', glyph: 'Post', role: 'Frame upright' },
+  fence: { kind: 'fence', label: 'Fence', glyph: 'Fence', role: 'Boundary' },
+  railing: { kind: 'railing', label: 'Railing', glyph: 'Rail', role: 'Edge guard' },
+  'bridge-deck': {
+    kind: 'bridge-deck',
+    label: 'Bridge Deck',
+    glyph: 'Deck',
+    role: 'Crossing span',
+  },
+  lamp: { kind: 'lamp', label: 'Lamp', glyph: 'Lamp', role: 'Wayfinding' },
+  'roof-ridge': { kind: 'roof-ridge', label: 'Roof Ridge', glyph: 'Ridge', role: 'Roof seam' },
+  ramp: { kind: 'ramp', label: 'Ramp', glyph: 'Ramp', role: 'Sloping access' },
+  column: { kind: 'column', label: 'Column', glyph: 'Column', role: 'Fluted pier' },
+  platform: { kind: 'platform', label: 'Platform', glyph: 'Stage', role: 'Raised landing' },
+  canopy: { kind: 'canopy', label: 'Canopy', glyph: 'Shade', role: 'Sun shade' },
 };
 
 export interface BuildingEnclosedSummary {
@@ -73,6 +113,7 @@ export interface BuildingHudDetail {
   readonly active: boolean;
   readonly visible?: boolean;
   readonly selectedPart: BuildingPartKind;
+  readonly selectedMat?: number;
   readonly yawDeg: number;
   readonly snapEnabled: boolean;
   readonly count: number;
@@ -85,12 +126,13 @@ export interface BuildingHudDetail {
 }
 
 export type BuildingActionDetail =
-  | { readonly action: 'select-part'; readonly partKind: BuildingPartKind }
+  | { readonly action: 'select-part'; readonly partKind: BuildingPartKind; readonly mat?: number }
   | { readonly action: 'rotate-step'; readonly deltaDeg: number }
   | { readonly action: 'toggle-snap'; readonly snapEnabled: boolean }
   | {
       readonly action: 'place-part';
       readonly partKind: BuildingPartKind;
+      readonly mat?: number;
       readonly yawDeg: number;
       readonly snapEnabled: boolean;
     }
@@ -131,6 +173,7 @@ function sanitizeBuildingText(raw: unknown, maxLen = MAX_BUILDING_TEXT_LEN): str
 
 export function normalizeBuildingHudDetail(raw: unknown): BuildingHudDetail | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rawMat = own(raw, 'selectedMat');
   const rawPart = own(raw, 'selectedPart');
   const selectedPart: BuildingPartKind =
     typeof rawPart === 'string' && VALID_KINDS.has(rawPart)
@@ -149,6 +192,7 @@ export function normalizeBuildingHudDetail(raw: unknown): BuildingHudDetail | nu
     active: Boolean(own(raw, 'active')),
     visible: typeof rawVisible === 'boolean' ? rawVisible : true,
     selectedPart,
+    selectedMat: rawMat === 1 || rawMat === 2 ? rawMat : 0,
     yawDeg: normalizeBuildingYawDeg(typeof rawYaw === 'number' ? rawYaw : 0),
     snapEnabled: own(raw, 'snapEnabled') !== false,
     count: Math.round(finiteNonNeg(own(raw, 'count'), 0)),

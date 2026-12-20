@@ -3,13 +3,14 @@
 // `apps/web/src/bench/runner.html` once into static immutable ES bundles & workers,
 // eliminating ~9,600 unbundled ESM requests per `pnpm bench` run).
 import { execFile } from 'node:child_process';
-import { createReadStream, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, rmSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { createServer as createViteServer, type Plugin, type ViteDevServer } from 'vite';
 import { buildRunner } from './build-runner.ts';
+import { createBundleDir } from './bundle-dir.ts';
 import { REPO_ROOT } from './discover.ts';
 import { benchFlagManifestPlugin } from './flag-manifest.ts';
 import { BENCH_MODELS_URL_PREFIX, benchModelsPlugin, resolveBenchModelAsset } from './models.ts';
@@ -127,6 +128,33 @@ function isolationAndSpaPlugin(): Plugin {
   };
 }
 
+async function buildIsolatedRunner(repoRoot: string, outDir: string): Promise<void> {
+  // Set native pool sizes before Node loads Rolldown. Host CPU count overstates the
+  // memory available per build on shared VMs (#7177). Leave the parent untouched.
+  const capped = (value: string | undefined) => (value && /^[1-3]$/.test(value) ? value : '4');
+  const env = {
+    ...process.env,
+    RAYON_NUM_THREADS: capped(process.env.RAYON_NUM_THREADS),
+    TOKIO_WORKER_THREADS: capped(process.env.TOKIO_WORKER_THREADS),
+    MALLOC_ARENA_MAX: capped(process.env.MALLOC_ARENA_MAX),
+  };
+  try {
+    // Wait for process exit, not just Vite completion: Rolldown can retain GiBs (#7107).
+    await promisify(execFile)(
+      process.execPath,
+      [join(import.meta.dirname, 'build-runner.ts'), repoRoot, outDir],
+      { env },
+    );
+  } catch (error) {
+    if (error instanceof Error && 'signal' in error && error.signal) {
+      throw new Error(`Bench prebundle killed by ${error.signal}: ${error.message}`, {
+        cause: error,
+      });
+    }
+    throw error;
+  }
+}
+
 /**
  * Builds `apps/web/src/bench/runner.html` once into a temporary directory and serves the
  * compiled static ES bundles, workers, `/assets/surfaces/`, and `/assets/models/` with
@@ -143,16 +171,11 @@ export async function startPrebundledBenchServer(
   }
   const surfacesRoot = resolve(repoRoot, 'assets', 'surfaces');
   const modelsRoot = resolve(repoRoot, 'assets', 'models');
-  const outDir = mkdtempSync(join(tmpdir(), opts.tempPrefix ?? 'arcward-bench-bundle-'));
+  const outDir = createBundleDir(tmpdir(), opts.tempPrefix);
 
   try {
     if (opts.isolateBuild) {
-      // Wait for process exit, not just Vite completion: Rolldown can retain GiBs (#7107).
-      await promisify(execFile)(process.execPath, [
-        join(import.meta.dirname, 'build-runner.ts'),
-        repoRoot,
-        outDir,
-      ]);
+      await buildIsolatedRunner(repoRoot, outDir);
     } else {
       await buildRunner(repoRoot, outDir);
     }

@@ -1,5 +1,6 @@
 // Runs every repository check. Exit code 1 on any problem. Used by `pnpm check` and CI.
 import { resolve } from 'node:path';
+import { checkBinaryEvidence } from './binary-evidence.ts';
 import { checkContentManifest } from './content-manifest.ts';
 import { checkDecisions } from './decisions.ts';
 import { checkDeterminism } from './determinism.ts';
@@ -57,6 +58,7 @@ export function runAll(
       ...checkFlagLifecycle(root),
       ...checkSharedBrowserSync(root),
       ...checkNoModelNames(root),
+      ...checkBinaryEvidence(root),
       ...runRatchets(root, { skipBundleBudget: options.skipBundleBudget === true }),
     ];
   });
@@ -72,6 +74,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, wasm-bounds, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, flag-lifecycle, shared-browser-sync, no-model-names, ratchets',
+    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, wasm-bounds, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, flag-lifecycle, shared-browser-sync, no-model-names, binary-evidence, ratchets',
   );
 }
