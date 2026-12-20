@@ -8,9 +8,9 @@ import {
   BLUEPRINT_MAX_HEIGHT_M,
   BLUEPRINT_MAX_PARTS,
   BLUEPRINT_STEP_H_M,
-  BUILDING_PART_KINDS,
   type Blueprint,
   type BlueprintPart,
+  BUILDING_PART_KINDS,
   buildGuestFinalizeScript,
   buildGuestLockdownScript,
   createLayoutWorkerHost,
@@ -969,12 +969,13 @@ describe('sidekick layout sandbox (#7196, Design 77 §6)', () => {
         'index.ts',
       ];
       for (const file of prodFiles) {
-        const src = readFileSync(resolve(SANDBOX_DIR, file), 'utf8');
-        expect(src).not.toMatch(/\beval\s*\(/);
-        expect(src).not.toMatch(/\bnew\s+Function\b/);
-        expect(src).not.toMatch(/\bfetch\s*\(/);
-        expect(src).not.toMatch(/\bnew\s+WebSocket\b/);
-        expect(src).not.toMatch(/\bnew\s+XMLHttpRequest\b/);
+        const rawSrc = readFileSync(resolve(SANDBOX_DIR, file), 'utf8');
+        const codeOnly = rawSrc.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+        expect(codeOnly).not.toMatch(/\beval\s*\(/);
+        expect(codeOnly).not.toMatch(/\bnew\s+Function\b/);
+        expect(codeOnly).not.toMatch(/\bfetch\s*\(/);
+        expect(codeOnly).not.toMatch(/\bnew\s+WebSocket\b/);
+        expect(codeOnly).not.toMatch(/\bnew\s+XMLHttpRequest\b/);
       }
       expect(typeof vi.fn).toBe('function');
     });

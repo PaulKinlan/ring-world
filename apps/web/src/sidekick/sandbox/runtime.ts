@@ -118,6 +118,7 @@ export function buildGuestLockdownScript(inputJson: string): string {
     '  const freeze = Object.freeze;',
     '  const keys = Object.keys;',
     '  const defineProp = Object.defineProperty;',
+    '  const fnProto = Function.prototype;',
     '  const g = globalThis;',
     `  const strip = ${stripListLiteral};`,
     '  for (let i = 0; i < strip.length; i++) {',
@@ -166,7 +167,7 @@ export function buildGuestLockdownScript(inputJson: string): string {
     '  const protos = [',
     '    Object.prototype,',
     '    Array.prototype,',
-    '    Function.prototype,',
+    '    fnProto,',
     '    String.prototype,',
     '    Number.prototype,',
     '    Boolean.prototype,',
@@ -243,7 +244,9 @@ function evalAndDumpStep(
   vm: QuickJsContextLike,
   code: string,
   filename: string,
-): { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly detail: string } {
+):
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly detail: string } {
   const res = vm.evalCode(code, filename);
   if (res.error) {
     let detail = 'guest script error';

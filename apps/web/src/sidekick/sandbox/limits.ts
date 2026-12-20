@@ -5,8 +5,8 @@ import {
   BLUEPRINT_MAX_FOOTPRINT_M,
   BLUEPRINT_MAX_PARTS,
   BLUEPRINT_STEP_H_M,
-  BUILDING_PART_KINDS,
   type Blueprint,
+  BUILDING_PART_KINDS,
   type BuildingPartKind,
 } from './contract-mirror.ts';
 

@@ -236,9 +236,7 @@ export async function runLayoutScript(
       // Defense in depth: re-validate the blueprint on the host side before returning to caller.
       const hostCheck = validateSandboxBlueprint(res.blueprint);
       if (!hostCheck.ok) {
-        finish(
-          makeFailure(hostCheck.code, hostCheck.reason, res.coldStartMs, res.runMs, totalMs),
-        );
+        finish(makeFailure(hostCheck.code, hostCheck.reason, res.coldStartMs, res.runMs, totalMs));
         return;
       }
       finish({
