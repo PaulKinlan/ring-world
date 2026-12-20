@@ -1,12 +1,12 @@
 # Keep binary media evidence out of git (forward-only guard and external hosting)
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-19
-- Decided by: antigravity (binary-guard), pending Paul ([choice](../questions/2026-12-19-no-binary-evidence-in-git.md))
+- Decided by: Paul Kinlan, 2026-12-20
 
 ## Context
 
-`AGENTS.md` rule 3 requires a working log (`docs/log/YYYY-MM-DD-<topic>.md`) and measurements for every session, but sets no storage boundary for screenshots and screen recordings. As a result, contributors and agents have committed hundreds of `.png`, `.jpg`, and `.webm` files under `docs/log/**` (#5306).
+`AGENTS.md` rule 3 requires a working log (`docs/log/YYYY-MM-DD-<topic>.md`) and measurements for every session, but previously set no storage boundary for screenshots and screen recordings. As a result, contributors and agents committed hundreds of `.png`, `.jpg`, and `.webm` files under `docs/log/**` (#5306).
 
 Measured on `main` (`aa9d542f`, 2026-12-19):
 
@@ -19,18 +19,22 @@ Nothing in `pnpm check`, `bench`, or the runtime game reads `docs/log/**` media 
 
 ## Decision
 
+Paul ratified **Option (a)** from [2026-12-19-no-binary-evidence-in-git.md](../questions/2026-12-19-no-binary-evidence-in-git.md) on 2026-12-20:
+
 1. **Forward-only `pnpm check` guard (`tools/check/src/binary-evidence.ts`).**
    - Reject any new binary media file (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.mp4`, `.webm`, `.mov`) under `docs/**`.
    - Reject any new binary file larger than `1 MiB` (`1,048,576` bytes) outside `assets/**` (legitimate runtime game assets such as `.glb` and `.ktx2` remain allowed under `assets/**`).
    - Freeze all pre-existing files on `aa9d542f` in `tools/check/src/binary-evidence-allowlist.json` (418 `docs/**` media paths and 28 `> 1 MiB` binary caps). No history rewrite; frozen legacy files may stay unchanged or be removed, never grow or gain new entries.
 2. **External evidence hosting (`docs/ops/evidence-hosting.md` and `tools/check/src/upload-evidence-cli.ts`).**
-   - Contributors upload screenshots and recordings externally — to a dedicated Cloudflare R2 evidence bucket via `wrangler r2 object put` once provisioned, to GitHub PR attachments (`user-attachments`), or to GitHub Release assets — and paste only the resulting markdown links and metadata into `docs/log/*.md` and PR bodies.
-3. **Proposed `AGENTS.md` rule-3 amendment (awaiting Paul's ratification).**
-   - Per `AGENTS.md`, unrequested edits to `AGENTS.md` wait for Paul or the planning agent. Once Paul accepts this decision, update `AGENTS.md` rule 3 ("Everything is written down" / "What you did") to add:
-     > Logs in `docs/log/` are text-only: never commit binary screenshots or videos under `docs/**` (enforced by `pnpm check` `binary-evidence`). Upload visual evidence externally via `node tools/check/src/upload-evidence-cli.ts` (`docs/ops/evidence-hosting.md`) and commit only the markdown links and measurements.
+   - **Primary host:** Dedicated Cloudflare R2 bucket `arcward-evidence` (uploaded via `wrangler r2 object put --remote` using `node tools/check/src/upload-evidence-cli.ts --target r2`).
+   - **Fallback hosts:** GitHub PR attachments (`user-attachments`, `--target pr-guide`) and GitHub Release assets (`--target github-release`) whenever R2 credentials are unavailable or ad-hoc browser upload is more convenient.
+   - Contributors commit only text, measurements, and external markdown links in `docs/log/*.md` and PR bodies.
+3. **`AGENTS.md` rule-3 amendment (applied).**
+   - Rule 3 in `AGENTS.md` ("Log your work") is updated to state that logs under `docs/log/` are text-only, binary media under `docs/**` and new binaries `> 1 MiB` outside `assets/**` are blocked by `pnpm check` `binary-evidence`, and visual evidence is uploaded externally via `node tools/check/src/upload-evidence-cli.ts` (`arcward-evidence` R2 bucket primary, GitHub PR attachments/Releases fallback; see `docs/ops/evidence-hosting.md`).
 
 ## Consequences
 
 - Git pack growth from review screenshots and videos stops immediately on `main` without rewriting history or disrupting existing worktrees.
 - Existing 418 legacy `docs/**` media files and 3 hardware baselines remain valid on `main` until an optional follow-up migrates or prunes them forward.
-- `AGENTS.md` is intentionally left untouched in `#5306` until Paul picks the primary external host and ratifies the rule-3 update in [2026-12-19-no-binary-evidence-in-git.md](../questions/2026-12-19-no-binary-evidence-in-git.md).
+- Contributor documentation (`AGENTS.md` rule 3 and `docs/ops/evidence-hosting.md`) matches the active `pnpm check` gate.
+- One-time manual Cloudflare infra follow-up remains for Paul: create the remote `arcward-evidence` R2 bucket (`npx wrangler r2 bucket create arcward-evidence`) and attach its public custom domain (e.g. `https://evidence.arcward.app`) in Cloudflare R2 settings.

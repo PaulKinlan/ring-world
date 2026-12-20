@@ -1,6 +1,6 @@
 # Evidence hosting: keeping binary screenshots and videos out of git
 
-Owner: `#5306`. Decision (proposed): [no binary evidence in git](../decisions/2026-12-19-no-binary-evidence-in-git.md).
+Owner: `#5306`. Decision (accepted): [no binary evidence in git](../decisions/2026-12-19-no-binary-evidence-in-git.md).
 
 ## Why
 

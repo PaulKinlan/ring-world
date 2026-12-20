@@ -30,9 +30,11 @@
    - Always executes external CLIs with `shell: false` and validates option values against flag/path injection.
    - Supports `--dry-run` and `--json` for safe testing and automation.
    - Unit tests in `tools/check/src/upload-evidence.test.ts` (4 tests covering R2 dry-run + live runner execution, GitHub Release dry-run + PR-guide fallback, security input validation, and end-to-end CLI `--dry-run --json`).
-3. **Proposed decision record & clickable question for Paul (no direct edit to `AGENTS.md`):**
-   - `docs/decisions/2026-12-19-no-binary-evidence-in-git.md` (`- Status: proposed`).
-   - `docs/questions/2026-12-19-no-binary-evidence-in-git.md` (`- Status: open`, clickable choices for primary external host and ratifying the `AGENTS.md` rule-3 update).
+3. **Accepted decision record, answered question, and `AGENTS.md` rule-3 update (Paul ratified Option (a), 2026-12-20):**
+   - `docs/decisions/2026-12-19-no-binary-evidence-in-git.md` (`- Status: accepted`, `- Decided by: Paul Kinlan, 2026-12-20`): `arcward-evidence` R2 bucket as primary external host, GitHub PR attachments/Releases as fallback, forward-only guard, and `AGENTS.md` rule-3 amendment.
+   - `docs/questions/2026-12-19-no-binary-evidence-in-git.md` (`- Status: answered (see ../decisions/2026-12-19-no-binary-evidence-in-git.md)`).
+   - `AGENTS.md` rule 3 ("Log your work"): minimal surgical update referencing decision `2026-12-19-no-binary-evidence-in-git`, `pnpm check` `binary-evidence`, `node tools/check/src/upload-evidence-cli.ts`, and `docs/ops/evidence-hosting.md`.
+   - Remaining one-time manual infra step for Paul: create the remote `arcward-evidence` R2 bucket (`npx wrangler r2 bucket create arcward-evidence`) and attach its public custom domain (e.g. `https://evidence.arcward.app`) in Cloudflare R2 settings.
 
 ## Verification
 
