@@ -7,6 +7,7 @@ import {
   placeWorldBuildingPart,
   rollbackWorldBuildingByAuthor,
 } from '../building/system.ts';
+import { BUILDING_PART_KINDS } from '../building/types.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import { createFlatGround } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
@@ -64,6 +65,20 @@ it('bounds untrusted records and rejects hidden oversized layouts', () => {
     { h: Number.MAX_SAFE_INTEGER },
   ])
     expect(validateBlueprint({ ...plan, parts: [{ ...part, ...patch }] }).ok).toBe(false);
+});
+
+it('accepts the full catalogue and preserves material variants through placement', () => {
+  for (const kind of BUILDING_PART_KINDS) {
+    const bp = { ...plan, parts: [{ ...part, kind, mat: 2 }] };
+    expect(instantiateBlueprint(bp, anchor, C, 'pilot')[0]).toMatchObject({ kind, mat: 2 });
+    expect(validateBlueprint({ ...plan, parts: [{ ...part, kind, mat: 3 }] }).ok).toBe(false);
+  }
+  const world = site();
+  const bp = { ...plan, parts: [{ ...part, kind: 'floor', mat: 1 }] };
+  const result = checkSite(world, bp, anchor, 'pilot', options);
+  if (!result.ok) throw new Error(result.reason);
+  for (const op of result.ops) expect(placeWorldBuildingPart(world, op).placed).toBe(true);
+  expect(getBuildingLog(world).parts[0]).toMatchObject({ kind: 'floor', mat: 1 });
 });
 
 it('snaps and wraps across the seam, preserving input and stable order within each layer', () => {
