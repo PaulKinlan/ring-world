@@ -1,14 +1,19 @@
-import { emptyViewState, readView, TILE_BASE_M } from '@arcward/core';
+import {
+  emptyViewState,
+  readView,
+  type SidekickBuildCaptureRequest,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { expect, it, vi } from 'vitest';
 import type { Renderer, SnapshotSource } from '../frame/renderer.ts';
 import { FakeView } from '../frame/testing.ts';
 import { createBuildCapture } from './index.ts';
 
-const job = { phase: 'done', partsPlaced: 2 } as const;
-const parts = [
+const job: SidekickBuildCaptureRequest['job'] = { id: 'bridge', phase: 'done', partsPlaced: 2 };
+const parts: SidekickBuildCaptureRequest['parts'] = [
   { ts0: 9, s: TILE_BASE_M - 4, u: 8, h: 2, radius: 2 },
   { ts0: 0, s: 4, u: 12, h: 6, radius: 2 },
-] as const;
+];
 function setup() {
   const view = new FakeView();
   view.set({ h: 100, yaw: 1 }, true);

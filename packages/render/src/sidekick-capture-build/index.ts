@@ -1,4 +1,9 @@
-import { PROTOCOL_VERSION, type ViewState } from '@arcward/core';
+import {
+  type BuildJob,
+  PROTOCOL_VERSION,
+  type SidekickBuildCaptureRequest,
+  type ViewState,
+} from '@arcward/core';
 import type { Renderer, SnapshotSource } from '../frame/renderer.ts';
 import { deltaAlong } from '../frame/view.ts';
 import {
@@ -7,22 +12,8 @@ import {
   type SidekickCaptureHost,
 } from '../sidekick-capture/index.ts';
 
-// Temporary projection of Pick<BuildJob, 'phase' | 'partsPlaced'> until #7187 lands.
-interface Job {
-  phase:
-    | 'waiting'
-    | 'thinking'
-    | 'building'
-    | 'checking'
-    | 'done'
-    | 'partial'
-    | 'failed'
-    | 'stopped';
-  partsPlaced: number;
-}
-
-/** Bounding spheres in ring metres for this job's committed placements only. */
-type Part = Pick<ViewState, 'ts0' | 's' | 'u' | 'h'> & { radius: number };
+type Job = Pick<BuildJob, 'phase' | 'partsPlaced'>;
+type Part = SidekickBuildCaptureRequest['parts'][number];
 interface Scene {
   /** Resolved ?flags=sidekick-build from the page's flag registry (#7205). */
   buildEnabled: boolean;
