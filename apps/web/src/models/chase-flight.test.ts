@@ -290,7 +290,11 @@ describe('chase-cam roll coupling, 1st-person eye placement, and V view toggle (
       );
       expect(
         shouldToggleCraftCameraView(
-          { code: 'KeyV', key: 'v', target: { tagName: 'INPUT', type: 'text' } as EventTarget },
+          {
+            code: 'KeyV',
+            key: 'v',
+            target: { tagName: 'INPUT', type: 'text' } as unknown as EventTarget,
+          },
           null,
         ),
       ).toBe(false);
