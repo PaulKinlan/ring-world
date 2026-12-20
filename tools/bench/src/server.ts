@@ -3,13 +3,14 @@
 // `apps/web/src/bench/runner.html` once into static immutable ES bundles & workers,
 // eliminating ~9,600 unbundled ESM requests per `pnpm bench` run).
 import { execFile } from 'node:child_process';
-import { createReadStream, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, rmSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { createServer as createViteServer, type Plugin, type ViteDevServer } from 'vite';
 import { buildRunner } from './build-runner.ts';
+import { createBundleDir } from './bundle-dir.ts';
 import { REPO_ROOT } from './discover.ts';
 import { benchFlagManifestPlugin } from './flag-manifest.ts';
 import { BENCH_MODELS_URL_PREFIX, benchModelsPlugin, resolveBenchModelAsset } from './models.ts';
@@ -170,7 +171,7 @@ export async function startPrebundledBenchServer(
   }
   const surfacesRoot = resolve(repoRoot, 'assets', 'surfaces');
   const modelsRoot = resolve(repoRoot, 'assets', 'models');
-  const outDir = mkdtempSync(join(tmpdir(), opts.tempPrefix ?? 'arcward-bench-bundle-'));
+  const outDir = createBundleDir(tmpdir(), opts.tempPrefix);
 
   try {
     if (opts.isolateBuild) {

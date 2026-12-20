@@ -22,7 +22,7 @@ import {
 } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
-import { ringContext, ringFaults } from '@arcward/worldgen';
+import { needsWorldGeneratorLoad, ringContext, ringFaults } from '@arcward/worldgen';
 import type { World } from '../core/types.ts';
 import { checkSiteProximity, isValidRingPos, resolveFaultTuning } from './steps.ts';
 import {
@@ -621,10 +621,10 @@ export function getRingRepairLog(world: World, options?: RingRepairLogOptions): 
   if (cached && cached.key === key) {
     return cached.log;
   }
-  const ctx = ringContext(spec);
-  const faults = ringFaults(ctx);
+  const faults = ringFaults(ringContext(spec));
   const log = createRingRepairLog(key, spec, faults, options);
-  worldLogs.set(world, { key, log });
+  // A cold survey is empty, not a pristine ring. Retry on the next lookup.
+  if (!needsWorldGeneratorLoad(spec)) worldLogs.set(world, { key, log });
   return log;
 }
 

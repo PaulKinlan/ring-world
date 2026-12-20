@@ -26,7 +26,7 @@ import {
   type WorldScreenTransferFrame,
 } from '@arcward/ui';
 import type { TransitStation } from '@arcward/worldgen';
-import { sharedMainRingContext } from '../../shared-ring-context.ts';
+import { prepareMainRingGenerator, sharedMainRingContext } from '../../shared-ring-context.ts';
 import {
   buildBoardActionDetail,
   buildTransitBoardViewModel,
@@ -373,8 +373,16 @@ export function createWorldScreenTransitBoardController(
     lastRingKey = rk;
 
     if (needsStationRescan(rk, view.pos, view.spec.circumferenceM)) {
-      const ringCtx = sharedMainRingContext(view.spec);
-      cachedVisible = selectVisibleStations(ringCtx, view.pos, visibleRadiusM, maxBoards);
+      const pending = prepareMainRingGenerator(view.spec);
+      if (pending) {
+        cachedVisible = [];
+        void pending.then((ready) => {
+          if (ready && !stopped && lastScanRing === rk) lastScanPos = null;
+        });
+      } else {
+        const ringCtx = sharedMainRingContext(view.spec);
+        cachedVisible = selectVisibleStations(ringCtx, view.pos, visibleRadiusM, maxBoards);
+      }
       lastScanRing = rk;
       lastScanPos = { ts0: view.pos.ts0, s: view.pos.s, u: view.pos.u, h: view.pos.h };
     }

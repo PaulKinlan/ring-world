@@ -49,11 +49,14 @@ export function writeCraftAttitudeRoles(
   pitchRad: number,
   rollRad: number,
   yawOffsetRad: number,
+  wearable = false,
 ): boolean {
   const nextSlot =
     Number.isInteger(modelIndex) && modelIndex >= 0 && modelIndex < MAX_MODELS ? modelIndex + 1 : 0;
   const nextPr = nextSlot > 0 ? pack2x16SnormAnglePair(pitchRad, rollRad) : 0;
-  const nextYo = nextSlot > 0 ? pack2x16SnormAnglePair(yawOffsetRad, 0) : 0;
+  // The wing has no authored yaw correction. That lane carries hinge openness;
+  // its unused partner distinguishes this rig from ordinary rigid hulls.
+  const nextYo = nextSlot > 0 ? pack2x16SnormAnglePair(yawOffsetRad, wearable ? 1 : 0) : 0;
   if (
     roles[CRAFT_ATTITUDE_SLOT_IDX] === nextSlot &&
     roles[CRAFT_ATTITUDE_PR_IDX] === nextPr &&

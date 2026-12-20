@@ -23,12 +23,7 @@ describe('probeCompatibility', () => {
     expect(r.found).toBe(true);
     expect(r.compatOnly).toBe(true);
     expect(r.core).toBe(false);
-    expect(r.info).toEqual({
-      vendor: 'acme',
-      architecture: 'gles',
-      device: '0x1',
-      description: 'Acme GL ES 3.1',
-    });
+    expect(r.info).toEqual({ vendor: 'unknown' });
     expect(r.limits.maxTextureDimension2D).toBe(4096);
     expect(r.limits.maxStorageBuffersInFragmentStage).toBe(0);
   });
@@ -58,14 +53,15 @@ describe('probeCompatibility', () => {
     const odd = await probeCompatibility({ requestAdapter: async () => ({}) });
     expect(odd.found).toBe(true);
     expect(odd.compatOnly).toBe(true);
-    expect(odd.info).toEqual({ vendor: '', architecture: '', device: '', description: '' });
+    expect(odd.info).toEqual({ vendor: 'unknown' });
     expect(odd.limits).toEqual({});
   });
 
-  it('keeps long driver strings short', async () => {
+  it('only keeps an allowlisted vendor, not driver strings', async () => {
     const a = fakeAdapter([]);
+    a.info.vendor = 'NVIDIA';
     a.info.description = 'x'.repeat(500);
     const r = await probeCompatibility({ requestAdapter: async () => a });
-    expect(r.info.description?.length).toBe(120);
+    expect(r.info).toEqual({ vendor: 'nvidia' });
   });
 });

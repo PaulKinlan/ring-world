@@ -227,6 +227,17 @@ describe('run-check smart browser filtering', () => {
     ]);
   });
 
+  it.each([
+    'assets/flora/fronds/manifest.json',
+    'assets/flora/fronds/crimson-dome-frond/crimson-dome-frond.normal.ktx2',
+  ])('selects render, web and its collector consumer for %s alone', (path) => {
+    expect(resolveChangedBrowserNames([path], 'changed', REPO_ROOT)).toEqual([
+      '@arcward/collector',
+      '@arcward/render',
+      '@arcward/web',
+    ]);
+  });
+
   it('retains asset triggers and does not treat real repo Node-only tests as browser inputs', () => {
     expect(
       resolveChangedBrowserNames(['assets/models/manifest.json'], 'changed', REPO_ROOT),

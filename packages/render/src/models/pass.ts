@@ -29,6 +29,7 @@ import {
 } from '../frame/hifi-hooks.ts';
 import type { CascadeFrame } from '../shadows/cascades.ts';
 import type { ShadowCaster } from '../shadows/casters.ts';
+import { type BatchOrigin, WorldOffsets } from './batch-origin.ts';
 import { MODEL_LOD_BAND_OCTAVES, MODEL_LOD_THRESHOLDS_PX } from './lod.ts';
 import type { ModelMaterialParams } from './material/index.ts';
 import { modelMaterialRolesWord } from './material/names.ts';
@@ -127,6 +128,7 @@ export class ModelPass implements FrameHookPass {
   };
 
   #instances = new Float32Array(0);
+  readonly #worldOffsets = new WorldOffsets();
   #count = 0;
   readonly #resolveRadius = (mi: number): number => resolveModelRadius(this.#mesh, mi);
   #preparedFor: GPUCommandEncoder | null = null;
@@ -232,7 +234,14 @@ export class ModelPass implements FrameHookPass {
   /** Sets optional 3D pitch/roll/yawOffset attitude for the mounted craft model (`< 0` clears). */
   setCraftAttitude(modelIndex: number, pitchRad: number, rollRad: number, yawOffsetRad = 0): void {
     if (
-      writeCraftAttitudeRoles(this.#rolesState.roles, modelIndex, pitchRad, rollRad, yawOffsetRad)
+      writeCraftAttitudeRoles(
+        this.#rolesState.roles,
+        modelIndex,
+        pitchRad,
+        rollRad,
+        yawOffsetRad,
+        this.#mesh.manifest?.models[modelIndex]?.id === 'craft/wing-suit',
+      )
     ) {
       this.#rolesState.rolesDirty = true;
       this.#preparedFor = null;
@@ -251,7 +260,7 @@ export class ModelPass implements FrameHookPass {
    * Copied, so the caller may reuse `packed`. Grows internal arrays only when `count`
    * exceeds what was seen before.
    */
-  setInstances(packed: Float32Array, count: number): void {
+  setInstances(packed: Float32Array, count: number, origin?: BatchOrigin): void {
     const n = Math.max(0, Math.min(Math.floor(count), MAX_MODEL_INSTANCES));
     const floats = n * MODEL_INSTANCE_STRIDE;
     if (packed.length < floats) {
@@ -262,6 +271,7 @@ export class ModelPass implements FrameHookPass {
     }
     this.#instances.set(packed.subarray(0, floats));
     this.#count = n;
+    this.#worldOffsets.capture(packed, n, origin);
     this.#preparedFor = null;
     if (n === 0) this.#shadowCascadeMask = 0;
   }
@@ -506,6 +516,8 @@ export class ModelPass implements FrameHookPass {
       this.#publish(0);
       return;
     }
+    // Rebase before culling so shadows, LOD and the screen upload agree.
+    this.#worldOffsets.rebase(this.#instances, ctx.view, ctx.ring.circumferenceM);
     const t0 = prepareModelsFrame(
       ctx,
       device,

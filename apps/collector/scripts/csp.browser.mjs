@@ -1,6 +1,7 @@
 // pnpm turbo run test:browser --filter=@arcward/collector
 // Exercise the bundled game through the collector, not Vite's injected dev scripts.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, mkdtemp, rm } from 'node:fs/promises';
@@ -14,7 +15,9 @@ import { prepareWebAssets } from './build-for-deploy.mjs';
 
 test('bundled game reaches its first frame without CSP violations', async (t) => {
   // Add deploy headers (notably worker COEP) without mutating Turbo's web build.
-  const assets = await mkdtemp(join(tmpdir(), 'arcward-csp-'));
+  const root = await mkdtemp(join(tmpdir(), 'arcward-csp-'));
+  const assets = join(root, 'assets');
+  const state = join(root, 'state');
   let worker;
   let browser;
   t.after(async () => {
@@ -24,7 +27,7 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
       try {
         await worker?.dispose();
       } finally {
-        await rm(assets, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     }
   });
@@ -43,11 +46,20 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
     'Expected compiled apps/web/dist/benchmarks/data.json from benchmarksDataPlugin',
   );
   prepareWebAssets(assets);
+  // Day boot reads the atlas from D1. Keep local database files outside served assets.
+  execFileSync(
+    fileURLToPath(new URL('../../../node_modules/.bin/wrangler', import.meta.url)),
+    ['d1', 'migrations', 'apply', 'OBS_DB', '--local', '--persist-to', state],
+    {
+      cwd: new URL('../', import.meta.url),
+      env: { ...process.env, CI: '1', WRANGLER_SEND_METRICS: 'false', NO_UPDATE_NOTIFIER: '1' },
+    },
+  );
   worker = await unstable_startWorker({
     assets,
     config: fileURLToPath(new URL('../wrangler.jsonc', import.meta.url)),
     dev: {
-      persist: false,
+      persist: state,
       server: { hostname: '127.0.0.1', port: 0 },
       inspector: false,
       logLevel: 'error',
@@ -144,7 +156,12 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
 
   // A nonce on the day rewrite changes how Chromium authorizes speculation rules.
   for (const path of ['/', '/day/today']) {
-    const response = await page.goto(new URL(`${path}?telemetry=off`, await worker.url).href);
+    const url = new URL(`${path}?telemetry=off`, await worker.url);
+    const [atlas, response] = await Promise.all([
+      path === '/day/today' ? page.waitForResponse(/\/day\/\d{4}-\d{2}-\d{2}\/atlas$/) : null,
+      page.goto(url.href),
+    ]);
+    if (atlas) assert.equal(atlas.status(), 200, `Expected 200 OK for ${atlas.url()}`);
     const headers = response.headers();
     const policy = headers['content-security-policy'] ?? '';
     assert.match(policy, /script-src 'self'/);

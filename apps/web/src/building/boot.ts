@@ -2,6 +2,8 @@
 // SoA render-buffer packer, and per-ring storage bridge (docs/tasks/web-building-flag.md, #1382).
 import type { RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
+import sidekickBuildFlag from '../flags/sidekick-build.ts';
+import { flagsOn } from '../skeleton/flag-helpers.ts';
 import { createBuildingAudioBridge } from './audio.ts';
 import {
   BUILDING_BIOME_HINTS,
@@ -48,6 +50,7 @@ import { createBrowserBuildingStore } from './store.ts';
 import {
   BUILDING_HUD_EVENT,
   BUILDING_MAX_PARTS,
+  BUILDING_PART_KINDS,
   BUILDING_RENDER_EVENT,
   createBuildingInstanceBuffer,
   type EnclosedShelterStatus,
@@ -104,7 +107,20 @@ export function attachBuildingBridge(
     wallCount: 0,
     roofCount: 0,
   };
+  const flags = app.flags ?? ['building'];
+  // Use the registered opt-in from #7249 without importing the entire page registry.
+  const expanded =
+    flags.includes('sidekick') &&
+    flagsOn(flags, opts.registeredFlags ?? [sidekickBuildFlag]).some(
+      (flag) => flag.name === sidekickBuildFlag.name,
+    );
   const state: BuildingBridgeState = {
+    choices: !flags.includes('building')
+      ? []
+      : expanded
+        ? BUILDING_PART_KINDS
+        : BUILDING_PART_KINDS.slice(0, 5),
+    selectedMat: undefined,
     stopped: false,
     panelOpen: false,
     selectedPart: 'stone-wall',

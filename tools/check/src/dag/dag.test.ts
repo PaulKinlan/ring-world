@@ -190,6 +190,9 @@ describe('DAG workspace graph, topological sort, cycles, and affected selection 
     ]);
 
     // Changing global root config or assets affects every package.
+    expect(resolveAffectedPackages(graph, ['assets/flora/fronds/manifest.json'])).toEqual(
+      resolveAffectedPackages(graph, ['assets/models/manifest.json']),
+    );
     expect([...resolveAffectedPackages(graph, ['tsconfig.base.json'])].sort()).toEqual([
       '@arcward/collector',
       '@arcward/core',

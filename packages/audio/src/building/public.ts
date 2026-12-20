@@ -15,6 +15,7 @@ export {
   type BuildingPartAudioKind,
   emptyBuildingAudioParams,
   formatBuildingCue,
+  isBuildingPartAudioKind,
   mergeBuildingAudioParams,
   sanitizeBuildingAudioParams,
 } from './types.ts';

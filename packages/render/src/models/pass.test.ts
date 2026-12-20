@@ -307,6 +307,38 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     vi.unstubAllGlobals();
   });
 
+  it('rebases world uploads across the seam every frame without moving the chase hull', async () => {
+    const gpu = makeMockGpu();
+    const model = makeUnitTriangleModel();
+    const pass = new ModelPass({ getModel: () => model });
+    await pass.init(gpu.device, RING);
+    const packed = packInstances(2);
+    pass.setInstances(packed, 2, {
+      ts0: RING.circumferenceM / TILE_BASE_M - 1,
+      s: TILE_BASE_M - 0.25,
+      u: 1,
+      h: 9,
+      worldCount: 1,
+    });
+    packed.fill(0);
+    for (const frameSeq of [1, 2]) {
+      const ctx = gpu.makeCtx({ frameSeq });
+      ctx.view.s = frameSeq / 4;
+      pass.encode(ctx);
+      const upload = gpu.writes.filter((w) => w.label === 'models.instances').at(-1);
+      if (!upload) throw new Error('Missing world upload');
+      const data = new Float32Array(upload.bytes.buffer);
+      expect([...data.slice(0, 3)]).toEqual([19.75 - frameSeq / 4, 1, -1]);
+      expect([...data.slice(8, 11)]).toEqual([20, 0, 0]);
+    }
+    pass.setInstances(packInstances(1), 1);
+    pass.encode(gpu.makeCtx({ frameSeq: 3 }));
+    const last = gpu.writes.filter((w) => w.label === 'models.instances').at(-1);
+    if (!last) throw new Error('Missing camera-relative upload');
+    expect(new Float32Array(last.bytes.buffer)[0]).toBe(20);
+    pass.destroy();
+  });
+
   it('coalesces into depth-attached sharedColorPass with internal TAA dynres viewport/scissor and clears standalone attachment views in try/finally', async () => {
     const gpu = makeMockGpu();
     const model = makeUnitTriangleModel();
@@ -1236,6 +1268,32 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     pass.setCraftAttitude(-1, 0, 0, 0);
     pass.encode(gpu.makeCtx({ frameSeq: 2 }));
     expect(writes.at(-1)?.[CRAFT_ATTITUDE_SLOT_IDX]).toBe(0);
+
+    // Only the lazy wing mesh uses a signed opening in place of authored yaw.
+    const dir = resolve(import.meta.dirname, '../../../../assets/models');
+    const json = readFileSync(resolve(dir, 'manifest.json'), 'utf8');
+    const manifest: ModelManifest = JSON.parse(json);
+    const wing = manifest.models.findIndex((m) => m.id === 'craft/wing-suit');
+    expect(wing).toBeGreaterThan(0);
+    const load = (file: string) => new Uint8Array(readFileSync(resolve(dir, file))).buffer;
+    const fetchBytes = vi.fn(async (file: string) => load(file));
+    pass.setModelSource(null);
+    pass.setManifest(manifest, { fetchBytes });
+    expect(fetchBytes).not.toHaveBeenCalled();
+    const batch = packInstances(1);
+    batch[F.modelIndex] = wing;
+    pass.setInstances(batch, 1);
+    pass.setCraftAttitude(wing, 0, 0, -1);
+    pass.encode(gpu.makeCtx({ frameSeq: 3 }));
+    expect(pass.stats.drawsLit).toBe(0);
+    await setImmediate();
+    pass.encode(gpu.makeCtx({ frameSeq: 4 }));
+    expect(fetchBytes).toHaveBeenCalledTimes(1);
+    expect(pass.stats.drawsLit).toBe(1);
+    expect(writes.at(-1)?.[CRAFT_ATTITUDE_YO_IDX]).toBe(pack2x16SnormAnglePair(-1, 1));
+    pass.setCraftAttitude(0, 0, 0, -1);
+    pass.encode(gpu.makeCtx({ frameSeq: 5 }));
+    expect(writes.at(-1)?.[CRAFT_ATTITUDE_YO_IDX]).toBe(pack2x16SnormAnglePair(-1, 0));
     pass.destroy();
   });
 });

@@ -5,12 +5,13 @@
 //
 //   node tools/bench/gpu-checks/render-models.ts
 //   node tools/bench/gpu-checks/render-models.ts --headless --no-shots
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { resolveGpuScriptHeadless, standaloneBrowserLaunchOptions } from '../src/runner.ts';
+import { assertNonUniformCapture, decodePng } from '../visual/png.ts';
 
 const FALLBACK_BUDGET_MODELS_GPU_MS = 0.8;
 
@@ -58,6 +59,7 @@ interface ModelsWbHandle {
   setState(opts: Record<string, unknown>): void;
   clearHists(): void;
   stepFrames(n: number): void;
+  capturePng(): Promise<string>;
   stats(): ModelsWbStats;
 }
 
@@ -167,13 +169,17 @@ async function main(): Promise<void> {
 
     if (outDir) {
       for (const shot of SHOTS) {
-        await page.evaluate((st) => {
+        // SwiftShader can render correctly while the compositor returns transparent black.
+        const { dataUrl, adapter } = await page.evaluate(async (st) => {
           const wb = (globalThis as { __modelsWorkbench?: ModelsWbHandle }).__modelsWorkbench;
-          wb?.setState({ ...st, width: 1920, height: 1080, quality: 'low' });
-          wb?.stepFrames(3);
+          if (!wb) throw new Error('Models workbench unavailable');
+          wb.setState({ ...st, width: 1920, height: 1080, quality: 'low' });
+          wb.stepFrames(3);
+          return { dataUrl: await wb.capturePng(), adapter: wb.stats().adapter };
         }, shot.state);
-        await page.waitForTimeout(80);
-        await page.screenshot({ path: join(outDir, shot.file) });
+        const png = Buffer.from(dataUrl.slice('data:image/png;base64,'.length), 'base64');
+        assertNonUniformCapture(decodePng(png), shot.file, adapter);
+        await writeFile(join(outDir, shot.file), png);
       }
     }
 

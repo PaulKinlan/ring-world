@@ -6,14 +6,14 @@
 //   web.gpu.compat_only  counter, +1 when a compatibility adapter exists that cannot do
 //                        full WebGPU: one visitor a compatibility level would rescue.
 //   web.gpu.compat       event, once per failed page, next to the `render.fatal` event of
-//                        the same session: { reason, category, found, compatOnly, core }
-//                        and, when found, the adapter's vendor, architecture, device and
-//                        description and its limits (as JSON).
+//                        the same session: { category, found, compatOnly, core }
+//                        and, when found, coarse vendor group and limits (as JSON).
 //
 // The share of failures that could be rescued is `web.gpu.compat` events with
 // `compatOnly: true` over `render.fatal` events with category `no-adapter` or
 // `device-create`. The names are outside the shared metric table on purpose
 // (`classifyMetric` gives null): recorded and sent, not drawn by the frame HUD.
+import { gpuVendorGroup } from '@arcward/obs';
 import {
   classifyRenderFatal,
   needsGpuHelp,
@@ -124,17 +124,16 @@ export function watchCompat(deps: CompatWatchDeps): () => void {
     run?.();
   };
 
-  const report = (reason: string, category: RenderFatalCategory, r: CompatProbeResult) => {
+  const report = (category: RenderFatalCategory, r: CompatProbeResult) => {
     if (stopped) return;
     const data: Record<string, unknown> = {
-      reason,
       category,
       found: r.found,
       compatOnly: r.compatOnly,
       core: r.core,
     };
     if (r.found) {
-      Object.assign(data, r.info);
+      data.vendor = gpuVendorGroup(r.info.vendor);
       data.limits = JSON.stringify(r.limits);
     }
     obs.event(COMPAT_EVENT, data);
@@ -150,7 +149,7 @@ export function watchCompat(deps: CompatWatchDeps): () => void {
     look();
   };
 
-  const onFailure = (reason: string, category: RenderFatalCategory) => {
+  const onFailure = (category: RenderFatalCategory) => {
     if (stopped || asked || !needsGpuHelp(category)) return;
     asked = true;
     const nothing: CompatProbeResult = {
@@ -167,8 +166,8 @@ export function watchCompat(deps: CompatWatchDeps): () => void {
       pending = Promise.resolve(nothing);
     }
     void pending.then(
-      (r) => report(reason, category, r),
-      () => report(reason, category, nothing),
+      (r) => report(category, r),
+      () => report(category, nothing),
     );
   };
 
@@ -181,14 +180,14 @@ export function watchCompat(deps: CompatWatchDeps): () => void {
     if (!panel) return;
     if (!asked) {
       const category = classifyRenderFatal(panel.reason);
-      onFailure(panel.reason, needsGpuHelp(category) ? category : asCategory(panel.category));
+      onFailure(needsGpuHelp(category) ? category : asCategory(panel.category));
     }
     if (wantNote && !panel.hasNote()) panel.addNote(COMPAT_NOTE_TEXT, COMPAT_NOTE_ATTR);
   }
 
   const off = deps.render?.on('fatal', (m) => {
     const reason = typeof m?.reason === 'string' ? m.reason : '';
-    onFailure(reason, classifyRenderFatal(reason));
+    onFailure(classifyRenderFatal(reason));
   });
   stopObserve = doc?.observe(look);
   look();

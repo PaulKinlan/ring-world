@@ -15,9 +15,9 @@ import type { BuildingStore } from '../store.ts';
 import {
   BUILDING_MAX_PARTS,
   BUILDING_PART_KIND_ID,
-  BUILDING_PART_KINDS,
   type BuildingPartKind,
   type BuildingPartRecord,
+  isValidBuildingMaterial,
   normalizeBuildingYawDeg,
 } from '../types.ts';
 import type { BuildingAimRenderHelpers } from './aim-render.ts';
@@ -51,7 +51,7 @@ interface BuildingMutationsContext {
 
 export interface BuildingMutationActions {
   loadForRing(spec: RingSpec | undefined): void;
-  placePartAt(kind: BuildingPartKind, rawPos: RingPos, partYawDeg?: number): boolean;
+  placePartAt(kind: BuildingPartKind, rawPos: RingPos, partYawDeg?: number, mat?: number): boolean;
   placeAtAim(): boolean;
   pickUpAimed(): boolean;
   cancelMove(): boolean;
@@ -184,11 +184,18 @@ export function createBuildingMutationActions(
     kind: BuildingPartKind,
     rawPos: RingPos,
     partYawDeg = state.yawDeg,
+    mat?: number,
   ): boolean {
     if (
       state.stopped ||
       !state.currentSpec ||
       !isValidBuildingPartKind(kind) ||
+      !state.choices.includes(kind) ||
+      !isValidBuildingMaterial(kind, mat) ||
+      (state.choices.length <= 5 &&
+        mat !== undefined &&
+        mat !== 0 &&
+        mat !== state.held?.rec.mat) ||
       state.parts.length >= BUILDING_MAX_PARTS ||
       !isFinitePos(rawPos) ||
       !Number.isFinite(state.currentSpec.circumferenceM) ||
@@ -211,6 +218,7 @@ export function createBuildingMutationActions(
       id: seq,
       kind,
       kindId,
+      ...(mat !== undefined ? { mat } : {}),
       pos: snapped,
       yawRad: normDeg * DEG_TO_RAD,
       scaleX: 1,
@@ -248,7 +256,14 @@ export function createBuildingMutationActions(
     state.lastAim = aim;
     if (aim.state === 'unknown') {
       const { pos } = aimRender.readLivePosAndYaw();
-      const placed = pos ? placePartAt(state.selectedPart, pos, state.yawDeg) : false;
+      const placed = pos
+        ? placePartAt(
+            state.selectedPart,
+            pos,
+            state.yawDeg,
+            state.held ? state.held.rec.mat : state.selectedMat,
+          )
+        : false;
       if (placed) finishMove();
       return placed;
     }
@@ -261,7 +276,12 @@ export function createBuildingMutationActions(
     }
     const kind = state.selectedPart;
     const moving = state.held !== null;
-    const ok = placePartAt(kind, aim.pos, state.yawDeg);
+    const ok = placePartAt(
+      kind,
+      aim.pos,
+      state.yawDeg,
+      state.held ? state.held.rec.mat : state.selectedMat,
+    );
     if (ok) {
       finishMove();
       const name = buildPartLabel(kind);
@@ -335,6 +355,8 @@ export function createBuildingMutationActions(
   function pickUpAimed(): boolean {
     const idx = aimRender.freshAimedIndex();
     if (idx < 0) return false;
+    const target = state.parts[idx];
+    if (!target || !state.choices.includes(target.kind)) return false;
     const [rec] = state.parts.splice(idx, 1);
     if (!rec) return false;
     if (rec.id === state.pulsedPartId) aimRender.clearPlacedPulse();
@@ -463,10 +485,11 @@ export function createBuildingMutationActions(
   }
 
   function cyclePart(delta: 1 | -1): void {
-    const idx = BUILDING_PART_KINDS.indexOf(state.selectedPart);
+    if (!state.choices.length) return;
+    const idx = state.choices.indexOf(state.selectedPart);
     const cur = Math.max(idx, 0);
-    const nextIdx = (cur + delta + BUILDING_PART_KINDS.length) % BUILDING_PART_KINDS.length;
-    const nextKind = BUILDING_PART_KINDS[nextIdx] ?? 'stone-wall';
+    const nextIdx = (cur + delta + state.choices.length) % state.choices.length;
+    const nextKind = state.choices[nextIdx] ?? 'stone-wall';
     state.selectedPart = nextKind;
     state.statusMessage = `Selected ${formatPartShortName(nextKind)}`;
     aimRender.recomputeAndPublish(false);
@@ -474,7 +497,7 @@ export function createBuildingMutationActions(
   }
 
   function setPanelOpen(open: boolean): void {
-    if (state.stopped) return;
+    if (state.stopped || !state.choices.length) return;
     state.panelOpen = open;
     if (open) {
       ensureBuildingReticle(ui, doc);

@@ -155,6 +155,19 @@ describe('startInput', () => {
     field.remove();
   });
 
+  it('leaves native zoom and consumed wheel events alone without spending the speed burst', () => {
+    for (const modifiers of [{ ctrlKey: true }, { metaKey: true }]) {
+      const zoom = new WheelEvent('wheel', { ...modifiers, deltaY: -100, cancelable: true });
+      expect(target.dispatchEvent(zoom)).toBe(true);
+    }
+    const consumed = new WheelEvent('wheel', { deltaY: -100, cancelable: true });
+    consumed.preventDefault();
+    target.dispatchEvent(consumed);
+    expect(read().wheelAccum).toBe(0);
+    target.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, cancelable: true }));
+    expect(read().wheelAccum).toBe(SPEED_STEP);
+  });
+
   it('accumulates look and wheel totals and never resets them', () => {
     move(5, -3);
     move(2, 1);

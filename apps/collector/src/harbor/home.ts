@@ -98,24 +98,13 @@ export class HarborHome {
     )
       return null;
     const world = this.footWorld(eye);
-    // Generic placement allows a height-only fallback (#7224); here a dug-out
-    // surface must actually stop the capsule. Keep normal sweeps for movement.
-    const strict: Ground = {
-      heightAt: (t, s, u) => this.ground.heightAt(t, s, u),
-      sweepCapsule: (from, to, radius, height) => {
-        const hit = this.ground.sweepCapsule(from, to, radius, height);
-        if (!hit.hitNormal) throw new Error('unsupported checkpoint');
-        return hit;
-      },
-    };
     try {
       const sample = this.water.waterAt(eye.ts0, eye.s, eye.u);
       if (sample.kind !== 'none' || sample.depthM !== 0) return null;
-      const placed = placePlayer(world, strict, eye, [0, 0], {
+      const placed = placePlayer(world, this.ground, eye, [0, 0], {
         maxSearchRadiusM: 0,
         water: this.water,
       });
-      setPlayerGround(world, this.ground);
       const pos = world.view.pos;
       if (
         placed.mode !== 'walk' ||

@@ -1,9 +1,9 @@
 // Low-cardinality world/device diagnostic tags for Chrome's `window.crashReport` API (#4796).
 // Keeps tags strictly bounded (`ringClass`, `habitat`, `qualityTier`, `mode`, `gpuVendor`,
-// `gpuArch`, `activeFlagCount`), honors `app.hub.telemetry` / `Sec-GPC: 1`, and degrades
+// `activeFlagCount`), honors `app.hub.telemetry` / `Sec-GPC: 1`, and degrades
 // cleanly to a no-op on browsers without `window.crashReport`.
 import type { RingSpec } from '@arcward/core';
-import { initCrashReport, setCrashReportTag } from '@arcward/obs';
+import { gpuVendorGroup, initCrashReport, setCrashReportTag } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { getRecordedAppDeviceState } from '../perf-profiler/device.ts';
 
@@ -39,8 +39,7 @@ export function attachSkeletonCrashReportTags(app: App, activeFlagCount: number)
   };
 
   const recordedAdapter = getRecordedAppDeviceState(app)?.adapter;
-  if (recordedAdapter?.vendor) initialTags.gpuVendor = recordedAdapter.vendor;
-  if (recordedAdapter?.architecture) initialTags.gpuArch = recordedAdapter.architecture;
+  if (recordedAdapter?.vendor) initialTags.gpuVendor = gpuVendorGroup(recordedAdapter.vendor);
 
   void initCrashReport(initialTags, tagOpts);
 
@@ -84,12 +83,7 @@ export function attachSkeletonCrashReportTags(app: App, activeFlagCount: number)
     stops.push(
       app.render.on('ready', (m) => {
         if (stopped || !m?.adapter) return;
-        if (typeof m.adapter.vendor === 'string' && m.adapter.vendor.length > 0) {
-          setCrashReportTag('gpuVendor', m.adapter.vendor, tagOpts);
-        }
-        if (typeof m.adapter.architecture === 'string' && m.adapter.architecture.length > 0) {
-          setCrashReportTag('gpuArch', m.adapter.architecture, tagOpts);
-        }
+        setCrashReportTag('gpuVendor', gpuVendorGroup(m.adapter.vendor), tagOpts);
       }),
     );
   }
