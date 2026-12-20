@@ -8,6 +8,7 @@ import {
   GPU_SPAN_METRIC,
   gpuPassMetric,
   memMetric,
+  RENDER_BACKEND_EVENT,
   renderPhaseMetric,
   threadBudgetKey,
   tickMetric,
@@ -135,5 +136,12 @@ describe('shared metric names', () => {
     // Neither name is ever classified as an individual pass or render CPU phase.
     expect(classifyMetric('hist', GPU_FRAME_METRIC, 'render')?.group).not.toBe('gpuPass');
     expect(classifyMetric('hist', GPU_SPAN_METRIC, 'render')?.group).not.toBe('renderPhase');
+  });
+
+  it('registers RENDER_BACKEND_EVENT without colliding with render CPU phases (#7294)', () => {
+    expect(RENDER_BACKEND_EVENT).toBe('render.backend');
+    expect(classifyMetric('hist', RENDER_BACKEND_EVENT, 'render')).toBeNull();
+    expect(classifyMetric('count', RENDER_BACKEND_EVENT, 'render')).toBeNull();
+    expect(() => renderPhaseMetric('backend')).toThrow(RangeError);
   });
 });
