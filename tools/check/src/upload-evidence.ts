@@ -76,6 +76,8 @@ const MIME_BY_EXT: Readonly<Record<string, string>> = {
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const DEFAULT_REPO = 'PaulKinlan/ring-world';
+const DEFAULT_R2_BUCKET = 'arcward-evidence';
+const DEFAULT_R2_PUBLIC_URL = 'https://pub-035e201dad5f449a9daf97ee66913182.r2.dev';
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SAFE_PREFIX_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const SAFE_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
@@ -88,8 +90,9 @@ Options:
   --target <mode>      Upload target: r2 | github-release | pr-guide
                        (default: r2 if --bucket / ARCWARD_EVIDENCE_R2_BUCKET is set,
                         github-release if --release is set, else pr-guide)
-  --bucket <name>      Cloudflare R2 bucket name (env: ARCWARD_EVIDENCE_R2_BUCKET)
-  --public-url <url>   Public HTTPS base URL for the R2 bucket (env: ARCWARD_EVIDENCE_PUBLIC_URL)
+  --bucket <name>      Cloudflare R2 bucket name (env: ARCWARD_EVIDENCE_R2_BUCKET; default with --target r2: ${DEFAULT_R2_BUCKET})
+  --public-url <url>   Public HTTPS base URL for the R2 bucket (env: ARCWARD_EVIDENCE_PUBLIC_URL;
+                       default for ${DEFAULT_R2_BUCKET}: ${DEFAULT_R2_PUBLIC_URL})
   --prefix <path>      Object key prefix for R2 uploads (default: evidence/<YYYY-MM-DD>[/issue-<n>])
   --issue <id>         Issue/PR number or task slug included in the R2 key prefix
   --release <tag>      GitHub Release tag for --target github-release
@@ -268,9 +271,10 @@ export function parseUploadArgs(
   date = assertSafeOption('--date', date, /^\d{4}-\d{2}-\d{2}$/);
 
   if (target === 'r2' && !bucket) {
-    throw new Error(
-      '--target r2 requires --bucket <name> or ARCWARD_EVIDENCE_R2_BUCKET (see docs/ops/evidence-hosting.md)',
-    );
+    bucket = DEFAULT_R2_BUCKET;
+  }
+  if (target === 'r2' && bucket === DEFAULT_R2_BUCKET && !publicUrl) {
+    publicUrl = DEFAULT_R2_PUBLIC_URL;
   }
   if (target === 'github-release' && !release) {
     throw new Error(

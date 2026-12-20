@@ -31,25 +31,18 @@ node tools/check/src/upload-evidence-cli.ts <file...> [options]
 
 Run with `--dry-run` to preview object keys, exact upload commands, and markdown snippets without network calls.
 
-### Option A: Cloudflare R2 bucket (recommended once provisioned)
+### Option A: Cloudflare R2 bucket (primary, live)
 
-Requires a dedicated public-read R2 bucket (for example `arcward-evidence` with a public custom domain such as `https://evidence.arcward.app`) and local `wrangler` login.
-
-One-time bucket creation (Paul / Cloudflare account owner):
-
-```bash
-npx wrangler r2 bucket create arcward-evidence
-# Attach a custom domain (e.g. evidence.arcward.app) or r2.dev public URL in the Cloudflare dashboard.
-```
-
-Set environment variables locally:
+The dedicated public-read R2 bucket `arcward-evidence` is provisioned and live at `https://pub-035e201dad5f449a9daf97ee66913182.r2.dev` (location `WEUR`, storage class `Standard`). Passing `--target r2` defaults to this bucket and public URL automatically; setting the environment variables below also selects `r2` as the default upload target:
 
 ```bash
 export ARCWARD_EVIDENCE_R2_BUCKET=arcward-evidence
-export ARCWARD_EVIDENCE_PUBLIC_URL=https://evidence.arcward.app
+export ARCWARD_EVIDENCE_PUBLIC_URL=https://pub-035e201dad5f449a9daf97ee66913182.r2.dev
 ```
 
-Upload one or more captures and print ready-to-paste markdown:
+*(Optional later: attach a custom domain such as `evidence.arcward.app` in Cloudflare Dashboard → R2 Object Storage → `arcward-evidence` → Settings → Public access, and point `ARCWARD_EVIDENCE_PUBLIC_URL` at it.)*
+
+Upload one or more captures and print ready-to-paste markdown (requires local `wrangler` login):
 
 ```bash
 node tools/check/src/upload-evidence-cli.ts /tmp/capture.png /tmp/walk-60s.webm --issue 5306

@@ -37,4 +37,4 @@ Paul ratified **Option (a)** from [2026-12-19-no-binary-evidence-in-git.md](../q
 - Git pack growth from review screenshots and videos stops immediately on `main` without rewriting history or disrupting existing worktrees.
 - Existing 418 legacy `docs/**` media files and 3 hardware baselines remain valid on `main` until an optional follow-up migrates or prunes them forward.
 - Contributor documentation (`AGENTS.md` rule 3 and `docs/ops/evidence-hosting.md`) matches the active `pnpm check` gate.
-- One-time manual Cloudflare infra follow-up remains for Paul: create the remote `arcward-evidence` R2 bucket (`npx wrangler r2 bucket create arcward-evidence`) and attach its public custom domain (e.g. `https://evidence.arcward.app`) in Cloudflare R2 settings.
+- The `arcward-evidence` R2 bucket is provisioned and live at `https://pub-035e201dad5f449a9daf97ee66913182.r2.dev` (custom domain `evidence.arcward.app` remains optional later).

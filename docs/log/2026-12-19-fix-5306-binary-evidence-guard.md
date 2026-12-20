@@ -34,7 +34,9 @@
    - `docs/decisions/2026-12-19-no-binary-evidence-in-git.md` (`- Status: accepted`, `- Decided by: Paul Kinlan, 2026-12-20`): `arcward-evidence` R2 bucket as primary external host, GitHub PR attachments/Releases as fallback, forward-only guard, and `AGENTS.md` rule-3 amendment.
    - `docs/questions/2026-12-19-no-binary-evidence-in-git.md` (`- Status: answered (see ../decisions/2026-12-19-no-binary-evidence-in-git.md)`).
    - `AGENTS.md` rule 3 ("Log your work"): minimal surgical update referencing decision `2026-12-19-no-binary-evidence-in-git`, `pnpm check` `binary-evidence`, `node tools/check/src/upload-evidence-cli.ts`, and `docs/ops/evidence-hosting.md`.
-   - Remaining one-time manual infra step for Paul: create the remote `arcward-evidence` R2 bucket (`npx wrangler r2 bucket create arcward-evidence`) and attach its public custom domain (e.g. `https://evidence.arcward.app`) in Cloudflare R2 settings.
+   - Remaining one-time manual infra step completed (2026-12-20): `arcward-evidence` R2 bucket created (location `WEUR`, storage class `Standard`) with public `r2.dev` access enabled at `https://pub-035e201dad5f449a9daf97ee66913182.r2.dev` (custom domain `evidence.arcward.app` remains optional later).
+   - Default R2 bucket/URL constants added to `tools/check/src/upload-evidence.ts` when `--target r2` is passed without explicit overrides; `ARCWARD_EVIDENCE_R2_BUCKET` / `ARCWARD_EVIDENCE_PUBLIC_URL` continue to drive automatic `r2` target selection and override defaults.
+   - Live end-to-end smoke test (2026-12-20T00:32:14Z): ran `upload-evidence-cli.ts` with `ARCWARD_EVIDENCE_R2_BUCKET=arcward-evidence` and `ARCWARD_EVIDENCE_PUBLIC_URL=https://pub-035e201dad5f449a9daf97ee66913182.r2.dev` (no `--target`, `--bucket`, or `--public-url` flags) on a 68-byte 1x1 PNG (`sha256:63ef318d`), confirmed `uploaded: true`, `curl -fsSI` returned `HTTP/1.1 200 OK` with `Content-Type: image/png` and `Content-Length: 68`, then deleted the object and confirmed `object_count: 0` (`0 B`).
 
 ## Verification
 
@@ -43,3 +45,4 @@
 - `pnpm --filter @arcward/tool-check run lint`: passed (0 errors, 0 warnings).
 - `pnpm --filter @arcward/tool-check run test:node src/binary-evidence.test.ts src/upload-evidence.test.ts src/cli.test.ts`: 3 files, 13 tests passed (3.31s).
 - Full `pnpm check` run recorded on the final commit in the pull request.
+- 2026-12-20 follow-up: merged `origin/main` (`cf36edf29`, including `#7332` clearing `main-red` `#7330`), added R2 env-var & default unit test coverage in `tools/check/src/upload-evidence.test.ts`, and completed the live R2 smoke test above.

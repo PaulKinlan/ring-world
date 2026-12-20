@@ -132,6 +132,52 @@ describe('upload-evidence helper (#5306)', () => {
     }
   });
 
+  it('reads R2 env vars, defaults --target r2 to arcward-evidence, and leaves custom buckets without public URL flagged', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'upload-evidence-env-'));
+    try {
+      const pngPath = join(tmp, 'env-check.png');
+      writeFileSync(pngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+      const envOpts = parseUploadArgs([pngPath, '--date', '2026-12-20'], {
+        ARCWARD_EVIDENCE_R2_BUCKET: 'arcward-evidence',
+        ARCWARD_EVIDENCE_PUBLIC_URL: 'https://pub-035e201dad5f449a9daf97ee66913182.r2.dev/',
+      });
+      expect(envOpts.target).toBe('r2');
+      expect(envOpts.bucket).toBe('arcward-evidence');
+      expect(envOpts.publicUrl).toBe('https://pub-035e201dad5f449a9daf97ee66913182.r2.dev');
+      const [envPlan] = planEvidenceUploads(envOpts);
+      if (!envPlan) throw new Error('expected env R2 plan');
+      expect(envPlan.urlNeedsPublicBase).toBe(false);
+      expect(envPlan.url).toMatch(
+        /^https:\/\/pub-035e201dad5f449a9daf97ee66913182\.r2\.dev\/evidence\/2026-12-20\/misc\/[0-9a-f]{8}-env-check\.png$/,
+      );
+      expect(envPlan.command?.args).toContain(`arcward-evidence/${envPlan.objectKey}`);
+      expect(envPlan.command?.args).toContain('--remote');
+
+      const defaultOpts = parseUploadArgs([pngPath, '--target', 'r2', '--date', '2026-12-20'], {});
+      expect(defaultOpts.bucket).toBe('arcward-evidence');
+      expect(defaultOpts.publicUrl).toBe('https://pub-035e201dad5f449a9daf97ee66913182.r2.dev');
+      const [defaultPlan] = planEvidenceUploads(defaultOpts);
+      if (!defaultPlan) throw new Error('expected default R2 plan');
+      expect(defaultPlan.urlNeedsPublicBase).toBe(false);
+      expect(defaultPlan.url).toBe(envPlan.url);
+
+      const customOpts = parseUploadArgs(
+        [pngPath, '--bucket', 'other-bucket', '--date', '2026-12-20'],
+        {},
+      );
+      expect(customOpts.target).toBe('r2');
+      expect(customOpts.bucket).toBe('other-bucket');
+      expect(customOpts.publicUrl).toBeUndefined();
+      const [customPlan] = planEvidenceUploads(customOpts);
+      if (!customPlan) throw new Error('expected custom bucket plan');
+      expect(customPlan.urlNeedsPublicBase).toBe(true);
+      expect(customPlan.url).toMatch(/^r2:\/\/other-bucket\//);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('rejects unsafe options, bad URLs, and failing upload commands', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'upload-evidence-sec-'));
     try {
