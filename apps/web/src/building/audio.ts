@@ -7,6 +7,7 @@ import {
   type BuildingPartAudioKind,
   emptyBuildingAudioParams,
   formatBuildingCue,
+  isBuildingPartAudioKind,
   type StartBuildingAudioOptions,
   startBuildingAudio,
 } from '@arcward/audio';
@@ -459,7 +460,7 @@ export function createBuildingAudioBridge(
       return currentParams;
     },
     onPlace(kind, partPos, shelter, spec, viewPos, yawRad) {
-      if (stopped || !spec) return;
+      if (stopped || !spec || !isBuildingPartAudioKind(kind)) return;
       const pan = computeBuildingPartPan(partPos, viewPos, yawRad, spec.circumferenceM);
       if (handle) {
         try {
@@ -472,7 +473,7 @@ export function createBuildingAudioBridge(
       emitCueEvents(formatBuildingCue(kind, 'place', pan, shelter.sheltered));
     },
     onRemove(kind, partPos, _shelter, spec, viewPos, yawRad) {
-      if (stopped || !spec) return;
+      if (stopped || !spec || !isBuildingPartAudioKind(kind)) return;
       const pan = computeBuildingPartPan(partPos, viewPos, yawRad, spec.circumferenceM);
       if (handle) {
         try {
