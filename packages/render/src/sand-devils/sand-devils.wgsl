@@ -61,11 +61,11 @@ struct VsOut {
   // x: lateral [-1, 1], y: vertical [0=ground, 1=top] (kept f32 for smoothstep/division edges)
   @location(0) uv: vec2<f32>,
   // x: kind, y: hueSeed, z: spinSign, w: distFade * heatGain
-  @location(1) @interpolate(flat) traits: sdvec4,
+  @location(1) @interpolate(flat, either) traits: sdvec4,
   // x: forward-scatter Mie factor, y: widthRatio (base/top), z: tiltFrac, w: unused
-  @location(2) @interpolate(flat) optics: sdvec4,
+  @location(2) @interpolate(flat, either) optics: sdvec4,
   // Pre-wrapped harmonic offsets in [-pi, pi]: (swayPhase, phase1, phase2, unused)
-  @location(3) @interpolate(flat) phases: sdvec4,
+  @location(3) @interpolate(flat, either) phases: sdvec4,
 }
 
 @vertex

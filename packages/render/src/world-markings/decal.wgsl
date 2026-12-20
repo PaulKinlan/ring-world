@@ -42,11 +42,11 @@ struct PassParams {
 
 struct VsOut {
   @builtin(position) clipPos: vec4<f32>,
-  @location(0) @interpolate(flat) instanceIdx: u32,
+  @location(0) @interpolate(flat, either) instanceIdx: u32,
   // x: sunVis * sunDir.w, y: sky ambient factor, z: invR (1/radiusM), w: invD (1/halfDepthM)
-  @location(1) @interpolate(flat) lightInvExtent: vec4<f32>,
+  @location(1) @interpolate(flat, either) lightInvExtent: vec4<f32>,
   // xy: camera-invariant crevice seedShift, zw: 4x4 atlas tile (col, row)
-  @location(2) @interpolate(flat) seedTile: vec4<f32>,
+  @location(2) @interpolate(flat, either) seedTile: vec4<f32>,
 };
 
 // Unit cube vertices in [-1, 1]^3 wound CCW when viewed from outside in our orientation-preserving

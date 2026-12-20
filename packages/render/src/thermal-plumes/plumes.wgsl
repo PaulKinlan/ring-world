@@ -36,8 +36,8 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
   @location(1) color: vec3<f32>,
-  @location(2) @interpolate(flat) mode: f32,
-  @location(3) @interpolate(flat) phase: f32,
+  @location(2) @interpolate(flat, either) mode: f32,
+  @location(3) @interpolate(flat, either) phase: f32,
 };
 
 fn tpPlumeAlbedo(kindId: f32) -> vec3<f32> {

@@ -255,7 +255,7 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       expect(SYSTEM_SPACE_SHADER_WGSL).not.toContain('pow(');
       expect(SYSTEM_SPACE_SHADER_WGSL).not.toMatch(/\bdiscard\s*;/);
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('if (aCylRaw > 1e-8)');
-      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('@interpolate(flat) roConsts: vec4<f32>');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('@interpolate(flat, either) roConsts: vec4<f32>');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('override SS_HAS_SHADOWS: bool = true;');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('override SS_OPAQUE_ALPHA: bool = false;');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn vsBeacon(');

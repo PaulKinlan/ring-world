@@ -59,7 +59,7 @@ struct VsOut {
   // (viewDotSun, distFade, kindId, seasonNorm)
   @location(1) lightState: mfvec4,
   // (seed01, hazeBlend, flapLift, 0)
-  @location(2) @interpolate(flat) aux: mfvec4,
+  @location(2) @interpolate(flat, either) aux: mfvec4,
 }
 
 @vertex

@@ -48,10 +48,10 @@ struct VsOut {
   @builtin(position) pos: vec4<f32>,
   // (along in [-1, 1], across in [-1, 1], alphaGain, streakFreq)
   @location(0) uvAlphaFreq: vec4<f32>,
-  @location(1) @interpolate(flat) phases03: vec4<f32>,
-  @location(2) @interpolate(flat) phaseCrestMisc: vec4<f32>,
-  @location(3) @interpolate(flat) foamLit: lfvec4,
-  @location(4) @interpolate(flat) specLit: lfvec4,
+  @location(1) @interpolate(flat, either) phases03: vec4<f32>,
+  @location(2) @interpolate(flat, either) phaseCrestMisc: vec4<f32>,
+  @location(3) @interpolate(flat, either) foamLit: lfvec4,
+  @location(4) @interpolate(flat, either) specLit: lfvec4,
 }
 
 @vertex

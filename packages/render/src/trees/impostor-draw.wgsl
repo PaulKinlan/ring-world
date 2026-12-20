@@ -7,7 +7,7 @@
 // - Fits each quad tightly to the tree's projected bounding cylinder (`fitX`, `fitY`) so tall
 //   narrow spires and broad parasols skip 40-70% of empty transparent billboard pixels.
 // - Hoists all per-instance trig (`cos/sin(yaw)`, `sin/cos(theta)`), elevation row blend,
-//   backscatter, tint, and distance calming to the vertex shader as `@interpolate(flat)`.
+//   backscatter, tint, and distance calming to the vertex shader as `@interpolate(flat, either)`.
 // - Alpha-rejects on `albedoAtlas` BEFORE sampling `normalDepthAtlas`.
 // - Draws each billboard as an indexed 4-corner quad so the heavy per-instance vertex work runs
 //   4 times per impostor instead of 6 (`TreePass` binds a 6-entry uint16 index buffer).
@@ -70,12 +70,12 @@ struct VOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) quadUv: vec2<f32>,
   // x: cos(yaw), y: sin(yaw), z: sin(theta), w: cos(theta)
-  @location(1) @interpolate(flat) rotTrig: vec4<f32>,
+  @location(1) @interpolate(flat, either) rotTrig: vec4<f32>,
   // x: azimuthIndex * invAzimuths, y: elevT (0..1), z: signed fadeCode, w: tintMod
-  @location(2) @interpolate(flat) atlasParams: vec4<f32>,
+  @location(2) @interpolate(flat, either) atlasParams: vec4<f32>,
   // x: distCalm (0..0.22), y: backScatter
-  @location(3) @interpolate(flat) lightParams: vec2<f32>,
-  @location(6) @interpolate(flat) instPhase: f32,
+  @location(3) @interpolate(flat, either) lightParams: vec2<f32>,
+  @location(6) @interpolate(flat, either) instPhase: f32,
 };
 
 struct TreeImpGeom {
