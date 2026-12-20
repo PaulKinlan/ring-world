@@ -14,6 +14,21 @@ export const BUILDING_PART_AUDIO_KINDS = [
   'roof-slate',
   'alloy-strut',
   'shelter-beacon',
+  'floor',
+  'stair',
+  'door-frame',
+  'window-wall',
+  'arch',
+  'post',
+  'fence',
+  'railing',
+  'bridge-deck',
+  'lamp',
+  'roof-ridge',
+  'ramp',
+  'column',
+  'platform',
+  'canopy',
 ] as const;
 
 export type BuildingPartAudioKind = (typeof BUILDING_PART_AUDIO_KINDS)[number];
@@ -83,6 +98,21 @@ const PART_LABELS: Record<BuildingPartAudioKind, string> = {
   'roof-slate': 'Roof slate',
   'alloy-strut': 'Alloy strut',
   'shelter-beacon': 'Shelter beacon',
+  floor: 'Floor',
+  stair: 'Stair',
+  'door-frame': 'Door frame',
+  'window-wall': 'Window wall',
+  arch: 'Arch',
+  post: 'Post',
+  fence: 'Fence',
+  railing: 'Railing',
+  'bridge-deck': 'Bridge deck',
+  lamp: 'Lamp',
+  'roof-ridge': 'Roof ridge',
+  ramp: 'Ramp',
+  column: 'Column',
+  platform: 'Platform',
+  canopy: 'Canopy',
 };
 
 /** Runtime type guard for valid building part audio kinds (prototype-safe). */

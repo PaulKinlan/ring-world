@@ -42,10 +42,13 @@ describe('mode panel readout formatters (#250)', () => {
     expect(formatModeReadout({ mode: 'fly', speedMps: 42, altitudeM: 180, sector: 'bar-ba' })).toBe(
       '42 m/s · h 180 m · bar-ba',
     );
-    // Stationary hover falls back to the selected fly cruise speed so 10x / preset clicks register immediately.
+    // The unboosted target stays visible both at hover and under Shift.
+    expect(formatModeReadout({ mode: 'fly', speedMps: 100, flySpeedLog10: 1 })).toBe(
+      'Target 10 m/s · 100 m/s',
+    );
     expect(
       formatModeReadout({ mode: 'fly', speedMps: 0, flySpeedLog10: 4, altitudeM: 24_500 }),
-    ).toBe('10 km/s · h 24.5 km');
+    ).toBe('Target 10 km/s · h 24.5 km');
     expect(formatModeReadout({ mode: 'fly', speedMps: 0, altitudeM: 50 })).toBe('0 m/s · h 50 m');
   });
 

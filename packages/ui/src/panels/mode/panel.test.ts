@@ -199,7 +199,7 @@ describe('mode/panel (#1955)', () => {
     expect(doc.getElementById(MODE_STYLE_ID)).toBeNull();
   });
 
-  it('guards speed-preset wheel/key clearing against open aria-modals, IME 229, Clean View, textbox roles, and nullish address', () => {
+  it('guards decade keys against open aria-modals, IME 229, Clean View, textbox roles, and nullish address', () => {
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc as unknown as Document);
 
@@ -246,33 +246,32 @@ describe('mode/panel (#1955)', () => {
 
     inst.render?.(new Set());
 
-    // Open aria-modal="true" blocks both wheel and keydown from wiping selected fly speed.
-    doc.dispatchWin('wheel', {});
-    doc.dispatchWin('keydown', { code: 'BracketLeft', keyCode: 219, target: { tagName: 'BODY' } });
+    // An open modal owns Page Up.
+    doc.dispatchWin('keydown', { code: 'PageUp', target: { tagName: 'BODY' } });
     expect(setCalls).toHaveLength(0);
 
     // IME 229, role="textbox", and body.aw-clean all preserve selected fly speed.
     modalOpen = false;
     doc.dispatchWin('keydown', {
-      code: 'BracketLeft',
+      code: 'PageUp',
       keyCode: 229,
       isComposing: true,
       target: { tagName: 'BODY' },
     });
     doc.dispatchWin('keydown', {
-      code: 'BracketRight',
-      keyCode: 221,
+      code: 'PageDown',
       target: { tagName: 'DIV', getAttribute: (k: string) => (k === 'role' ? 'textbox' : null) },
     });
     bodyClean = true;
     doc.dispatchWin('wheel', {});
-    doc.dispatchWin('keydown', { code: 'BracketLeft', keyCode: 219, target: { tagName: 'BODY' } });
+    doc.dispatchWin('keydown', { code: 'Home', target: { tagName: 'BODY' } });
     expect(setCalls).toHaveLength(0);
 
-    // Once modal & Clean View close, plain wheel clears the selected preset normally.
+    // Only the sim knows whether the wheel actually changed the target.
     bodyClean = false;
     doc.dispatchWin('wheel', {});
-    expect(setCalls).toEqual([{ flySpeedLog10: undefined }]);
+    expect(setCalls).toHaveLength(0);
+    expect(state.flySpeedLog10).toBe(4);
 
     // Prototype-inherited address.sector must not leak into mode readout, and throwing host hooks are isolated.
     state.address = Object.create({ sector: 'proto-sector' }) as UiState['address'];

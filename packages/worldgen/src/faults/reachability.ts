@@ -9,6 +9,7 @@ import { isCavePosInOneillWindow } from '../caves/profiles.ts';
 import { caveSampleInto } from '../caves/sdf.ts';
 import { createCaveSample } from '../caves/types.ts';
 import { type RingContext, SEA_LEVEL_M } from '../context/ring-context.ts';
+import { needsWorldGeneratorLoad } from '../generators/lazy.ts';
 import { heightAt } from '../terrain/layers.ts';
 import { ringPosFromAbs, stationsNear } from '../transit/lattice.ts';
 import { isTransitRingPosInOneillOptionBWindow } from '../transit/option-b.ts';
@@ -142,6 +143,7 @@ export function verifyFaultSiteReachable(
     return fail({ ts0: 0, s: 0, u: 0, h: 0 }, 'invalid RingFault contract');
   }
   const pos = fault.site.pos;
+  if (needsWorldGeneratorLoad(ctx.spec)) return fail(pos, 'terrain generator not loaded');
   const circ = ctx.spec.circumferenceM;
   if (
     !Number.isSafeInteger(pos.ts0) ||

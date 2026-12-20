@@ -8,6 +8,7 @@ import {
 import { defaultBindings, startInput } from '@arcward/input';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
+import { attachBindingsEditorOptions } from '../options-drawer/bindings-editor.ts';
 import { attachInteractionV2 } from './boot.ts';
 
 const cleanups: (() => void)[] = [];
@@ -122,7 +123,43 @@ describe('interaction-v2 browser integration', () => {
     canvas.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     expect(lockCalls).toBe(1);
 
-    // Press V -> real startInput receives KeyW and reports moveY === 1.
+    // Live editor bindings win over both shortcuts, until reset.
+    const dialog = document.createElement('dialog');
+    dialog.className = 'aw-opt-dialog';
+    document.body.append(dialog);
+    cleanups.push(() => dialog.remove());
+    const detachEditor = attachBindingsEditorOptions({ input, storage: null });
+    cleanups.push(detachEditor);
+    const press = (code: string, type = 'keydown') =>
+      document.body.dispatchEvent(
+        new KeyboardEvent(type, { code, bubbles: true, cancelable: true }),
+      );
+    dialog.showModal();
+    for (const [action, code] of [
+      ['moveLeft', 'KeyL'],
+      ['moveRight', 'KeyV'],
+    ] as const) {
+      dialog.querySelector<HTMLButtonElement>(`[data-rebind-action="${action}"]`)?.click();
+      press(code);
+      press(code, 'keyup');
+    }
+    dialog.close();
+    press('KeyL');
+    expect(lockCalls).toBe(1);
+    expect(read().moveX).toBe(-1);
+    press('KeyL', 'keyup');
+    press('KeyV');
+    expect(read().moveX).toBe(1);
+    expect(read().moveY).toBe(0);
+    press('KeyV', 'keyup');
+    expect(read().moveX).toBe(0);
+    dialog.showModal();
+    dialog.querySelector<HTMLButtonElement>('[data-rebind-reset-all]')?.click();
+    dialog.close();
+    press('KeyL');
+    expect(lockCalls).toBe(2);
+
+    // Press V -> forward movement with default bindings.
     window.dispatchEvent(
       new KeyboardEvent('keydown', { code: 'KeyV', key: 'v', bubbles: true, cancelable: true }),
     );
@@ -133,6 +170,45 @@ describe('interaction-v2 browser integration', () => {
       new KeyboardEvent('keydown', { code: 'KeyS', key: 's', bubbles: true, cancelable: true }),
     );
     window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyS', key: 's', bubbles: true }));
+    expect(read().moveY).toBe(0);
+
+    // A priority brake (as in the right-hand preset) never reaches window bubble listeners.
+    input.setBindings(
+      { ...defaultBindings, moveForward: ['KeyI'], moveBack: ['KeyK'], survey: ['KeyW'] },
+      new Set(['KeyI', 'KeyK']),
+    );
+    const key = (code: string, type = 'keydown') =>
+      window.dispatchEvent(new KeyboardEvent(type, { code, bubbles: true, cancelable: true }));
+    const button = pill?.querySelector('[data-action="cruise"]');
+    const surveys = read().surveyPresses;
+    key('KeyV');
+    expect(read().surveyPresses).toBe(surveys);
+    expect(read().moveY).toBe(1);
+    for (const code of ['KeyS', 'ArrowDown', 'KeyI']) {
+      key(code);
+      key(code, 'keyup');
+      expect(read().moveY).toBe(1);
+    }
+    key('KeyK');
+    expect(read().moveY).toBe(-1);
+    expect(button?.getAttribute('aria-pressed')).toBe('false');
+    key('KeyV');
+    expect(button?.getAttribute('aria-pressed')).toBe('false');
+    expect(read().moveY).toBe(-1);
+    key('KeyK', 'keyup');
+    expect(read().moveY).toBe(0);
+
+    // Turning cruise off must not release a physically held forward key.
+    key('KeyI');
+    key('KeyV');
+    expect(button?.getAttribute('aria-pressed')).toBe('true');
+    key('KeyV');
+    expect(read().moveY).toBe(1);
+    key('KeyI', 'keyup');
+    expect(read().moveY).toBe(0);
+    key('KeyV');
+    input.releaseAll();
+    expect(button?.getAttribute('aria-pressed')).toBe('false');
     expect(read().moveY).toBe(0);
 
     // Clean View (.aw-ui.aw-clean) hides the persistent reticle automatically.

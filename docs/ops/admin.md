@@ -113,8 +113,8 @@ llvmpipe, or `render.adapter` `isFallbackAdapter`); the software-GPU rule also c
 sessions from before the `automated` flag shipped (#5921). It works on the list
 endpoints, `/sessions`, `/frames`, `/slow` and `/summary` (not `perf?groupBy=`,
 `/perf/center` or `/capabilities`). Analytics Engine rows have no session, so
-`perf`, `counts` and `frames` with `players=1` read D1, which in production holds only
-the overflow. Example: `/admin/api/summary?since=48h&players=1`.
+`perf`, `counts` and `frames` with `players=1` read D1, which in production holds
+overflow and the histogram sample described below. Example: `/admin/api/summary?since=48h&players=1`.
 
 **Perf in production.** Production sends `hist` and `count` records to Analytics
 Engine (`arcward_obs`), with overflow beyond `250` points per request in D1
@@ -124,6 +124,16 @@ metrics in `/admin/api/capabilities` (`/admin/api/summary`) on `db=prod` query
 Workers Analytics Engine directly via its SQL API (`_sample_interval` weighted), falling
 back cleanly to D1 if credentials are absent, when querying a specific `?session=`, or if
 the SQL API fails. Previews (`db=preview`) and local dev keep everything in D1.
+
+Without AE read credentials ([the default](../decisions/2026-12-09-analytics-engine-no-token-for-now.md)),
+production also keeps **one randomly selected histogram per batch containing histograms**
+in D1. This samples windows, not sessions or individual frames. Small batches have a
+higher per-window sampling rate; use it for spotting regressions, not fleet-wide totals.
+Counts remain overflow-only. Check `/admin/api/summary` for `analyticsEngine` (credentials
+configured) and `/admin/api/frames` for `source` (actual read path).
+
+**Daily check:** `pnpm -s logs frames --remote --since 24h --json | jq length` must be
+non-zero with active traffic. Zero means the field budget check is blind, not passing.
 
 To enable live production Analytics Engine queries in the Worker:
 

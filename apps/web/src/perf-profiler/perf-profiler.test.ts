@@ -674,6 +674,19 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     expect(info.adapter.limits.maxTextureDimension2D).toBe(16384);
 
     const fields = formatPerfDeviceEventFields(info);
+    expect(JSON.stringify(fields)).not.toMatch(/Apple M4 Max|metal-3/);
+    expect(fields).not.toHaveProperty('arch');
+    const software = formatPerfDeviceEventFields({
+      ...info,
+      adapter: {
+        ...info.adapter,
+        vendor: 'private',
+        architecture: 'SwiftShader',
+        description: 'secret',
+      },
+    });
+    expect(software).toMatchObject({ gpu: 'software', vendor: 'unknown', isSoftware: true });
+    expect(JSON.stringify(software)).not.toMatch(/SwiftShader|private|secret/);
     expect(fields).toMatchObject({
       quality: 'low',
       tier: 'laptop',
@@ -685,7 +698,8 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
       cap: true,
       cores: 16,
       memGb: 8,
-      gpu: 'Apple M4 Max',
+      gpu: 'apple',
+      vendor: 'apple',
       maxTex2d: 16384,
       maxBufMb: 4096,
       maxUniformKb: 64,
@@ -711,6 +725,17 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     });
     expect(merged.internalSize).toEqual({ width: 1440, height: 900, capPixels: false });
     expect(merged.adapter.description).toBe('Fallback GPU');
+    const live = new FrameProfilerRing();
+    live.recordObsRecord({
+      t: 11,
+      k: 'event',
+      th: 'render',
+      n: 'gpu',
+      d: { vendor: 'apple', isSoftware: false, maxBindGroups: '4' },
+    });
+    expect(buildPerfDeviceInfo(fakeApp, live.deviceOverrides()).adapter.description).toBe(
+      'Apple M4 Max',
+    );
     expect(merged.adapter.limits.maxBindGroups).toBe(4);
     expect(parsePerfAdapterSummary(null).limits.maxTextureDimension2D).toBeNull();
 

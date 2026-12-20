@@ -27,14 +27,14 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import type { InputHandle, InputOptions } from '@arcward/input';
-import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
+import { applyTelemetryQuery, gpuClass, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
 import {
-  classifyRenderFatal,
-  GPU_HELP_NOTE,
+  gpuHelpNote,
   gpuHelpPlatform,
   needsGpuHelp,
+  renderFatalReport,
 } from './gpu-help/classify.ts';
 import { attachLazyInput } from './lazy-input.ts';
 import {
@@ -179,7 +179,7 @@ export interface AppRingUpdate {
 }
 
 export interface App {
-  readonly hub: Hub;
+  readonly hub: ReturnType<typeof startHub>;
   /** Whether development telemetry/HUD defaults were requested for this app. */
   readonly dev: boolean;
   /** True when the ring keeps real time (`AppOptions.ringRealTime`, design 61). */
@@ -951,7 +951,7 @@ export function startApp(opts: AppOptions): App {
             () => {},
           );
       };
-      const perfSizeSink: Sink = {
+      const perfSizeSink: import('@arcward/obs').Sink = {
         name: 'app-perf-device',
         write(records) {
           if (stopped || !Array.isArray(records)) return;
@@ -978,12 +978,12 @@ export function startApp(opts: AppOptions): App {
       render.on('ready', (m) => {
         if (stopped) return;
         qPerf((mod) => mod.recordAppRenderReady(app, m.adapter, m.features));
-        hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
+        hub.setContext({ gpu: gpuClass(m.adapter) });
       });
       render.on('fatal', (m) => {
         if (stopped) return;
-        const category = classifyRenderFatal(m.reason);
-        obs.event('render.fatal', { reason: m.reason, category });
+        const { category, reason } = renderFatalReport(m.reason);
+        obs.event('render.fatal', { category, reason });
         const doc = opts.message?.ownerDocument ?? globalThis.document;
         if (category === 'device-lost') {
           showDeviceLost(opts.message, doc, m.reason, opts.reload);
@@ -995,7 +995,7 @@ export function startApp(opts: AppOptions): App {
         }
         // No adapter or no device (#4834): a calm note at once, then the troubleshooting
         // panel in its place. If the panel cannot load, the note stays.
-        show(opts.message, GPU_HELP_NOTE, 'warning');
+        show(opts.message, gpuHelpNote(reason), 'warning');
         const userAgent = globalThis.navigator?.userAgent ?? '';
         void import('./gpu-help/panel.ts').then(
           ({ showGpuHelpPanel }) => {

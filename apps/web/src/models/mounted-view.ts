@@ -22,6 +22,66 @@ export function safeYaw(look: readonly number[] | null | undefined, fallback = 0
   return typeof yaw === 'number' && Number.isFinite(yaw) ? yaw : fallback;
 }
 
+export function safePitch(look: readonly number[] | null | undefined, fallback = 0): number {
+  const pitch = Array.isArray(look) ? look[1] : undefined;
+  return typeof pitch === 'number' && Number.isFinite(pitch) ? pitch : fallback;
+}
+
+export interface MountedCameraPose {
+  readonly pos: RingPos;
+  readonly yawRad: number;
+  readonly pitchRad: number;
+}
+
+/** Reads the latest camera `(pos, yaw, pitch)` from `app.readLiveView` / `readCurrentView` with fallback. */
+export function readMountedCamera(
+  app:
+    | {
+        readonly readLiveView?: () => {
+          readonly pos?: RingPos;
+          readonly look?: readonly number[];
+        } | null;
+        readonly readCurrentView?: () => {
+          readonly pos?: RingPos;
+          readonly look?: readonly number[];
+        } | null;
+      }
+    | null
+    | undefined,
+  fallbackPos: RingPos | null,
+  fallbackYaw: number,
+  fallbackPitch: number,
+): MountedCameraPose | null {
+  try {
+    const live = app?.readLiveView?.();
+    if (live && isFinitePos(live.pos)) {
+      return {
+        pos: live.pos,
+        yawRad: safeYaw(live.look, fallbackYaw),
+        pitchRad: safePitch(live.look, fallbackPitch),
+      };
+    }
+  } catch {
+    // Fall back to snapshot/cached camera if readLiveView throws.
+  }
+  try {
+    const snap = app?.readCurrentView?.();
+    if (snap && isFinitePos(snap.pos)) {
+      return {
+        pos: snap.pos,
+        yawRad: safeYaw(snap.look, fallbackYaw),
+        pitchRad: safePitch(snap.look, fallbackPitch),
+      };
+    }
+  } catch {
+    // Fall back to cached camera if readCurrentView throws.
+  }
+  if (fallbackPos && isFinitePos(fallbackPos)) {
+    return { pos: fallbackPos, yawRad: fallbackYaw, pitchRad: fallbackPitch };
+  }
+  return null;
+}
+
 export function safeRingKey(spec: RingSpec | null | undefined): string {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
   try {

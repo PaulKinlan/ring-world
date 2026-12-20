@@ -7,6 +7,7 @@ import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
 import { worldgenRootSeed } from '../context/seed-lineage.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
+import { needsWorldGeneratorLoad } from '../generators/lazy.ts';
 import { heightAt } from '../terrain/layers.ts';
 import { FOUNDATION_SHELL_MARGIN_M, foundationHeightAt } from '../volume/foundation.ts';
 import {
@@ -448,7 +449,9 @@ export function materializeStation(
     }
   }
 
-  map.set(cacheKey, station);
+  // Internal repair-site surveys bypass the public readiness guards. Never
+  // let a provisional probe poison subsequent queries on this context.
+  if (!needsWorldGeneratorLoad(ctx.spec)) map.set(cacheKey, station);
   return station;
 }
 
@@ -483,6 +486,9 @@ export function parseStationId(
 /** Looks up one transit station by its canonical `id`, or `null` if unknown. */
 export function stationById(ctx: RingContext, id: string): TransitStation | null {
   if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') return null;
+  // Never persist ring-v1 probes in a custom ring's station cache. Callers can
+  // retry on the same context after awaiting ensureGeneratorForSpec(ctx.spec).
+  if (needsWorldGeneratorLoad(ctx.spec)) return null;
   const layout = getTransitLayout(ctx);
   const parsed = parseStationId(layout, id);
   if (!parsed) return null;
@@ -515,7 +521,7 @@ export function stationsNear(
   }
 
   const circ = ctx.spec.circumferenceM;
-  if (!Number.isFinite(circ) || circ <= 0) return [];
+  if (!Number.isFinite(circ) || circ <= 0 || needsWorldGeneratorLoad(ctx.spec)) return [];
   const layout = getTransitLayout(ctx);
   const centreS = ringPosAbsS(centre, circ);
   const centreU = centre.u;

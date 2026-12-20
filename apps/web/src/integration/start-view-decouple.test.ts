@@ -281,14 +281,14 @@ describe('canStandExactly parity with @arcward/sim resolvePlacement (#6618)', ()
         expected: false,
       },
       {
-        label: 'sweep without hitNormal accepted',
+        label: 'sweep without hitNormal rejected even at the sampled height',
         ground: mkGround(
           () => 15,
           (_f, to) => ({ pos: { ...to, h: 15 } }),
         ),
         target: { ts0: 0, s: 8, u: 0, h: 0 },
         opts: { circumferenceM: 4096, widthM: 2000, waterLevelM: 0 },
-        expected: true,
+        expected: false,
       },
       {
         label: 'throwing heightAt rejected',

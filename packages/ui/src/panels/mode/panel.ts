@@ -92,7 +92,6 @@ const DEBUG_HOPS: readonly HopPreset[] = [
   },
 ];
 
-const SPEED_KEY_CODES = new Set(['BracketLeft', 'BracketRight', 'Minus', 'Equal']);
 const WATCHED_KEYS: readonly (keyof UiState)[] = [
   'mode',
   'address',
@@ -256,13 +255,10 @@ const panel: Panel = {
           btn.addEventListener('click', (e) => {
             if (destroyed) return;
             if (e.detail > 0) btn.blur();
-            const known =
-              selectedSpeedLog10 ??
-              (state.flySpeedLog10 !== undefined && Number.isFinite(state.flySpeedLog10)
-                ? clampFlySpeedLog10(state.flySpeedLog10)
-                : null);
-            if (setFlySpeed && (known !== null || !adjustDecade)) {
-              const next = stepFlySpeedLog10(known, delta);
+            // Views lag wheel, pad and key input. Prefer a relative step in the sim;
+            // only preset-only hosts need to compute the exponent here.
+            if (setFlySpeed && !adjustDecade) {
+              const next = stepFlySpeedLog10(selectedSpeedLog10, delta);
               selectedSpeedLog10 = next;
               syncSpeedButtons();
               syncReadout();
@@ -406,7 +402,7 @@ const panel: Panel = {
     });
     syncFlyToolsVisibility();
 
-    // Clear the highlighted preset when the player nudges speed manually via wheel or keys.
+    // Only sim feedback or an explicit preset changes the target, not raw input.
     const win = el.ownerDocument.defaultView;
     const hasSpeedControls = Boolean(setFlySpeed || adjustDecade);
     const isTyping = (target: EventTarget | null): boolean => {
@@ -451,19 +447,9 @@ const panel: Panel = {
         return false;
       }
     };
-    const clearSelectedSpeed = (): void => {
-      if (destroyed || state.mode !== 'fly') return;
-      if (selectedSpeedLog10 === null && state.flySpeedLog10 === undefined) return;
-      selectedSpeedLog10 = null;
-      if (state.flySpeedLog10 !== undefined) safeSet({ flySpeedLog10: undefined });
-      syncSpeedButtons();
-      syncReadout();
-    };
-    const onWheel = (): void => {
-      if (destroyed || isCleanViewActive() || hasOpenModal()) return;
-      clearSelectedSpeed();
-    };
     const onKeyDown = (e: KeyboardEvent): void => {
+      const button = flightKeys.get(e.code);
+      if (!button || state.mode !== 'fly' || e.shiftKey || isTyping(doc.activeElement)) return;
       if (
         destroyed ||
         e.defaultPrevented ||
@@ -478,9 +464,6 @@ const panel: Panel = {
       ) {
         return;
       }
-      if (SPEED_KEY_CODES.has(e.code)) clearSelectedSpeed();
-      const button = flightKeys.get(e.code);
-      if (!button || state.mode !== 'fly' || e.shiftKey || isTyping(doc.activeElement)) return;
       // Leave native scrolling and list navigation alone outside the game surface.
       const target = e.composedPath()[0];
       if (
@@ -496,7 +479,6 @@ const panel: Panel = {
     };
     if (hasSpeedControls && win) {
       try {
-        win.addEventListener('wheel', onWheel, { passive: true });
         win.addEventListener('keydown', onKeyDown);
       } catch {
         // Ignore detached or restricted window listener failures.
@@ -534,7 +516,6 @@ const panel: Panel = {
         speedGroup?.destroy();
         if (hasSpeedControls && win) {
           try {
-            win.removeEventListener('wheel', onWheel);
             win.removeEventListener('keydown', onKeyDown);
           } catch {
             // Ignore teardown errors on detached windows.
