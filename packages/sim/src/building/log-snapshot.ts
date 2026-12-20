@@ -1,7 +1,11 @@
 // Snapshot export/import validation and deterministic op replay for modular building logs
 // (`packages/sim/src/building/log.ts`, #1370).
 import type { RingSpec } from '@arcward/core';
-import { getBuildingPartSpec, isValidBuildingPartKind } from './catalog.ts';
+import {
+  getBuildingPartSpec,
+  isValidBuildingMaterial,
+  isValidBuildingPartKind,
+} from './catalog.ts';
 import {
   applyOpToParts,
   clampBuildingScale,
@@ -81,7 +85,12 @@ export function validateBuildingSnapshotImport(
   const seenIds = new Set<number>();
   for (let i = 0; i < scanLimit && imported.length < maxAllowed; i++) {
     const rawPart = snap.parts[i] as Partial<BuildingSerializedPart> | undefined;
-    if (!rawPart || typeof rawPart !== 'object' || !isValidBuildingPartKind(rawPart.kind)) {
+    if (
+      !rawPart ||
+      typeof rawPart !== 'object' ||
+      !isValidBuildingPartKind(rawPart.kind) ||
+      !isValidBuildingMaterial(rawPart.kind, rawPart.mat)
+    ) {
       continue;
     }
     if (!isPosFinite(rawPart.pos)) continue;
@@ -119,6 +128,7 @@ export function validateBuildingSnapshotImport(
     imported.push({
       id,
       kind: rawPart.kind,
+      ...(rawPart.mat !== undefined ? { mat: rawPart.mat } : {}),
       kindId: spec.kindId,
       pos,
       yawRad:
@@ -182,6 +192,7 @@ export function validateBuildingSnapshotImport(
           typeof rp !== 'object' ||
           !isValidPartId(rp.id) ||
           !isValidBuildingPartKind(rp.kind) ||
+          !isValidBuildingMaterial(rp.kind, rp.mat) ||
           !isPosFinite(rp.pos)
         ) {
           opsValid = false;
@@ -210,6 +221,7 @@ export function validateBuildingSnapshotImport(
           part: {
             id: rp.id,
             kind: rp.kind,
+            ...(rp.mat !== undefined ? { mat: rp.mat } : {}),
             pos,
             yawRad:
               typeof rp.yawRad === 'number' && Number.isFinite(rp.yawRad) ? wrapRad(rp.yawRad) : 0,
@@ -331,7 +343,8 @@ export function replayBuildingOps(
         !bp ||
         typeof bp !== 'object' ||
         !isValidPartId(bp.id) ||
-        !isValidBuildingPartKind(bp.kind)
+        !isValidBuildingPartKind(bp.kind) ||
+        !isValidBuildingMaterial(bp.kind, bp.mat)
       ) {
         continue;
       }
@@ -367,6 +380,7 @@ export function replayBuildingOps(
         typeof rp !== 'object' ||
         !isValidPartId(rp.id) ||
         !isValidBuildingPartKind(rp.kind) ||
+        !isValidBuildingMaterial(rp.kind, rp.mat) ||
         !isPosFinite(rp.pos)
       ) {
         continue;

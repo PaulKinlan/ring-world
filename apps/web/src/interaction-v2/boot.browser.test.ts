@@ -8,6 +8,7 @@ import {
 import { defaultBindings, startInput } from '@arcward/input';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
+import { attachBindingsEditorOptions } from '../options-drawer/bindings-editor.ts';
 import { attachInteractionV2 } from './boot.ts';
 
 const cleanups: (() => void)[] = [];
@@ -121,6 +122,42 @@ describe('interaction-v2 browser integration', () => {
     // Double-click on canvas explicitly requests pointer lock.
     canvas.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     expect(lockCalls).toBe(1);
+
+    // Live editor bindings win over both shortcuts, until reset.
+    const dialog = document.createElement('dialog');
+    dialog.className = 'aw-opt-dialog';
+    document.body.append(dialog);
+    cleanups.push(() => dialog.remove());
+    const detachEditor = attachBindingsEditorOptions({ input, storage: null });
+    cleanups.push(detachEditor);
+    const press = (code: string, type = 'keydown') =>
+      document.body.dispatchEvent(
+        new KeyboardEvent(type, { code, bubbles: true, cancelable: true }),
+      );
+    dialog.showModal();
+    for (const [action, code] of [
+      ['moveLeft', 'KeyL'],
+      ['moveRight', 'KeyV'],
+    ] as const) {
+      dialog.querySelector<HTMLButtonElement>(`[data-rebind-action="${action}"]`)?.click();
+      press(code);
+      press(code, 'keyup');
+    }
+    dialog.close();
+    press('KeyL');
+    expect(lockCalls).toBe(1);
+    expect(read().moveX).toBe(-1);
+    press('KeyL', 'keyup');
+    press('KeyV');
+    expect(read().moveX).toBe(1);
+    expect(read().moveY).toBe(0);
+    press('KeyV', 'keyup');
+    expect(read().moveX).toBe(0);
+    dialog.showModal();
+    dialog.querySelector<HTMLButtonElement>('[data-rebind-reset-all]')?.click();
+    dialog.close();
+    press('KeyL');
+    expect(lockCalls).toBe(2);
 
     // Press V -> forward movement with default bindings.
     window.dispatchEvent(

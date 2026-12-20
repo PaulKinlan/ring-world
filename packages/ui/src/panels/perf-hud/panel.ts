@@ -15,6 +15,7 @@ import {
   MetricStore,
 } from './metrics.ts';
 import { formatBackingResolution } from './quality.ts';
+import { PERF_HUD_CSS } from './style.ts';
 
 /** Frames shown in the graph. */
 export const GRAPH_FRAMES = 120;
@@ -36,87 +37,7 @@ const STATUS_META: Record<BudgetStatus, { sym: string; text: string; phrase: str
 
 export const PERF_HUD_STYLE_ID = 'aw-perf-hud-style';
 
-export const PERF_HUD_CSS = `
-.aw-panel.aw-p-perf-hud[hidden],
-html.aw-clean .aw-panel.aw-p-perf-hud,
-body.aw-clean .aw-panel.aw-p-perf-hud,
-body:has(.aw-ui.aw-clean) .aw-panel.aw-p-perf-hud,
-.aw-ui.aw-clean .aw-panel.aw-p-perf-hud,
-.aw-clean .aw-panel.aw-p-perf-hud {
-  display: none;
-}
-.aw-p-perf-hud button:focus-visible,
-.aw-p-perf-hud input:focus-visible {
-  outline: 2px solid #9be6ff;
-  outline-offset: 2px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .aw-p-perf-hud,
-  .aw-p-perf-hud * {
-    transition: none;
-    animation: none;
-    scroll-behavior: auto;
-  }
-}
-@media (forced-colors: active) {
-  .aw-panel.aw-p-perf-hud,
-  .aw-p-perf-hud .aw-hud,
-  .aw-p-perf-hud .aw-hud-inspect,
-  .aw-p-perf-hud .aw-bar,
-  .aw-p-perf-hud .aw-badge {
-    forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border-color: CanvasText;
-  }
-  .aw-p-perf-hud .aw-bar > i {
-    background: Highlight;
-  }
-  .aw-p-perf-hud .aw-bar > b {
-    background: CanvasText;
-    opacity: 1;
-  }
-  .aw-p-perf-hud .aw-bar-row.aw-selected .aw-name {
-    border: 2px solid Highlight;
-    background: Highlight;
-    color: HighlightText;
-  }
-  .aw-p-perf-hud button,
-  .aw-p-perf-hud button:hover:not(:disabled) {
-    forced-color-adjust: auto;
-    border: 1px solid ButtonText;
-    background: ButtonFace;
-    color: ButtonText;
-  }
-  .aw-p-perf-hud button[aria-pressed="true"],
-  .aw-p-perf-hud button[aria-pressed="true"]:hover:not(:disabled) {
-    border: 2px solid Highlight;
-    background: Highlight;
-    color: HighlightText;
-  }
-  .aw-p-perf-hud button:disabled {
-    background: ButtonFace;
-    color: GrayText;
-    border-color: GrayText;
-    opacity: 1;
-  }
-  .aw-p-perf-hud input.aw-link {
-    forced-color-adjust: auto;
-    background: Field;
-    color: FieldText;
-    border: 1px solid FieldText;
-  }
-  .aw-p-perf-hud input.aw-link::placeholder {
-    color: GrayText;
-    opacity: 1;
-  }
-  .aw-p-perf-hud button:focus-visible,
-  .aw-p-perf-hud input:focus-visible {
-    outline: 2px solid Highlight;
-    outline-offset: 2px;
-  }
-}
-`;
+export { PERF_HUD_CSS };
 
 const styleUsersByDoc = new WeakMap<Document, number>();
 

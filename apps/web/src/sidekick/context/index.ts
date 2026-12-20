@@ -18,7 +18,10 @@ const contacts = ['landmark', 'explorer', 'cairn', 'echo_stone', 'thermal', 'aco
 export interface CardInput {
   pose: Pick<AgentPose, 'mode' | 'yawDeg'> & { ringKey: string };
   sidekick: Pick<SidekickState, 'ownerId' | 'sidekick' | 'mode' | 'status'>;
-  refs: readonly (Pick<ResolvedSidekickRef, 'ref' | 'radiusM' | 'slopeDeg' | 'featureKind'> & {
+  refs: readonly (Pick<
+    ResolvedSidekickRef,
+    'ref' | 'radiusM' | 'slopeDeg' | 'featureKind' | 'selected'
+  > & {
     surface: (typeof surfaces)[number];
   })[];
   perception: readonly Pick<
@@ -67,9 +70,22 @@ function word(value: string, choices: readonly string[]): string {
   return value;
 }
 
+const MAX_SELECTED_EXTENT_M = 10_000;
+const MAX_SELECTED_PARTS = 10_000;
+
 function number(value: number, min: number, max: number): number {
   check(Number.isFinite(value) && value >= min && value <= max);
   return Math.round(value);
+}
+
+function extent(value: number): number {
+  check(Number.isFinite(value) && value > 0 && value <= MAX_SELECTED_EXTENT_M);
+  return Math.round(value * 10) / 10 || 0.1;
+}
+
+function partCount(value: number): number {
+  check(Number.isSafeInteger(value) && value >= 1 && value <= MAX_SELECTED_PARTS);
+  return value;
 }
 
 function id(value: string): string {
@@ -102,7 +118,7 @@ export function createContextCardBuilder() {
       return handle;
     }
     function binding(ref: string): string {
-      if (ref === '@target' || ref === '@player') return ref;
+      if (ref === '@target' || ref === '@player' || ref === '@selected') return ref;
       check(typeof ref === 'string');
       if (ref.startsWith('@place:')) return `@place:${alias('place', ref.slice(7))}`;
       check(ref.startsWith('feature:'));
@@ -114,10 +130,28 @@ export function createContextCardBuilder() {
       `${alias('agent', state.sidekick)}: ${word(state.mode, modes)}, ${word(state.status, ['idle', 'running', 'stuck', 'blocked'])}`,
     ];
     for (const item of list(data.refs, 6)) {
-      const ref = record(item, ['ref', 'radiusM', 'slopeDeg', 'surface', 'featureKind']);
+      const ref = record(item, [
+        'ref',
+        'radiusM',
+        'slopeDeg',
+        'surface',
+        'featureKind',
+        'selected',
+      ]);
+      const boundRef = binding(ref.ref);
       const feature = ref.featureKind === undefined ? '' : `, ${word(ref.featureKind, features)}`;
+      let selected = '';
+      if (ref.ref === '@selected') {
+        check(ref.selected !== undefined);
+        const summary = record(ref.selected, ['bounds', 'partCount']);
+        const bounds = record(summary.bounds, ['sizeS', 'sizeU', 'heightM']);
+        const parts = partCount(summary.partCount);
+        selected = `, build ${extent(bounds.sizeS)}x${extent(bounds.sizeU)}x${extent(bounds.heightM)} m, ${parts} ${parts === 1 ? 'part' : 'parts'}`;
+      } else {
+        check(ref.selected === undefined);
+      }
       lines.push(
-        `${binding(ref.ref)}: ${number(ref.radiusM, 0, 100000)} m circle, ${word(ref.surface, surfaces)}, slope ${number(ref.slopeDeg, 0, 90)} deg${feature}`,
+        `${boundRef}: ${number(ref.radiusM, 0, 100000)} m circle, ${word(ref.surface, surfaces)}, slope ${number(ref.slopeDeg, 0, 90)} deg${feature}${selected}`,
       );
     }
     if (digHeld)

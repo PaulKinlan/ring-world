@@ -1268,6 +1268,32 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     pass.setCraftAttitude(-1, 0, 0, 0);
     pass.encode(gpu.makeCtx({ frameSeq: 2 }));
     expect(writes.at(-1)?.[CRAFT_ATTITUDE_SLOT_IDX]).toBe(0);
+
+    // Only the lazy wing mesh uses a signed opening in place of authored yaw.
+    const dir = resolve(import.meta.dirname, '../../../../assets/models');
+    const json = readFileSync(resolve(dir, 'manifest.json'), 'utf8');
+    const manifest: ModelManifest = JSON.parse(json);
+    const wing = manifest.models.findIndex((m) => m.id === 'craft/wing-suit');
+    expect(wing).toBeGreaterThan(0);
+    const load = (file: string) => new Uint8Array(readFileSync(resolve(dir, file))).buffer;
+    const fetchBytes = vi.fn(async (file: string) => load(file));
+    pass.setModelSource(null);
+    pass.setManifest(manifest, { fetchBytes });
+    expect(fetchBytes).not.toHaveBeenCalled();
+    const batch = packInstances(1);
+    batch[F.modelIndex] = wing;
+    pass.setInstances(batch, 1);
+    pass.setCraftAttitude(wing, 0, 0, -1);
+    pass.encode(gpu.makeCtx({ frameSeq: 3 }));
+    expect(pass.stats.drawsLit).toBe(0);
+    await setImmediate();
+    pass.encode(gpu.makeCtx({ frameSeq: 4 }));
+    expect(fetchBytes).toHaveBeenCalledTimes(1);
+    expect(pass.stats.drawsLit).toBe(1);
+    expect(writes.at(-1)?.[CRAFT_ATTITUDE_YO_IDX]).toBe(pack2x16SnormAnglePair(-1, 1));
+    pass.setCraftAttitude(0, 0, 0, -1);
+    pass.encode(gpu.makeCtx({ frameSeq: 5 }));
+    expect(writes.at(-1)?.[CRAFT_ATTITUDE_YO_IDX]).toBe(pack2x16SnormAnglePair(-1, 0));
     pass.destroy();
   });
 });

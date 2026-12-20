@@ -14,7 +14,8 @@ for (const save of listSaves({ exportedOnly: true })) {
 }
 ```
 
-Nothing in the page imports this folder yet, so it adds nothing to the default page.
+The page imports this folder lazily via `skeleton/secondary-boot.ts` (`persistence-ui.ts`
+and `persistence.ts`), so it is off the bare-`/` initial chunk but wired for secondary boot.
 
 ## If a test sent you here
 

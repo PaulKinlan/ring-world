@@ -351,6 +351,7 @@ describe('recorder with a listener', () => {
     flushObs();
     expect(got.filter((r) => r.k === 'error' && r.d?.kind === 'gpu.uncaptured')).toHaveLength(1);
     expect(got.filter((r) => r.k === 'error' && r.d?.kind === 'gpu.lost')).toHaveLength(1);
+    expect(JSON.stringify(got)).not.toContain('external Instance reference');
     const after = got.find((r) => r.k === 'count' && r.n === 'gpu.uncaptured-after-lost');
     expect(after?.k === 'count' && after.v).toBe(50);
   });

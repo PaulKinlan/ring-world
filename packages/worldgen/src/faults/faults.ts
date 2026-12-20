@@ -14,6 +14,7 @@ import {
 import { clamp, dlog } from '@arcward/detmath';
 import { deriveSeed, Pcg32 } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
+import { needsWorldGeneratorLoad } from '../generators/lazy.ts';
 import { generateRingHistory } from '../lore/history.ts';
 import type { HistoryEvent } from '../lore/types.ts';
 import { placeRepairSite, placeTransitLineFault } from './sites.ts';
@@ -402,10 +403,14 @@ function computeFaultDetails(ctx: RingContext): readonly RingFaultDetail[] {
 
 /**
  * Returns the deterministic list of faults and enriched metadata (scale, lore link, access note)
- * for `ctx`. Cached per `RingContext`; returns a fresh array copy so callers cannot mutate cache.
+ * for `ctx`. Returns [] while terrain is pending; retry after ensureGeneratorForSpec(ctx.spec).
+ * Cached per `RingContext`; returns a fresh array copy so callers cannot mutate cache.
  */
 export function describeRingFaults(ctx: RingContext): RingFaultDetail[] {
   if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') return [];
+  // Site placement probes terrain and materializes stations directly. Never publish
+  // a fallback survey, even to callers that maintain their own catalogues.
+  if (needsWorldGeneratorLoad(ctx.spec)) return [];
   let cached = detailCache.get(ctx);
   if (!cached) {
     cached = computeFaultDetails(ctx);
@@ -415,6 +420,7 @@ export function describeRingFaults(ctx: RingContext): RingFaultDetail[] {
 }
 
 /**
+ * Await ensureGeneratorForSpec(ctx.spec) first; pending terrain returns [] without caching.
  * Generates the deterministic list of `RingFault`s for `ctx`: empty on pristine rings,
  * several on failing rings, matched to the ring's day scheme and tone, with work costs
  * spread from solo to community scale and every repair site placed where it can be reached.

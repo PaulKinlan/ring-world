@@ -243,7 +243,7 @@ describe('attachInteractionV2 lifecycle & cruise guards', () => {
         },
         on: () => () => {},
       },
-      input: { requestPointerLock, setCruise },
+      input: { requestPointerLock, setCruise, hasBinding: () => false },
       exitPointerLock,
       readCurrentView: () => ({
         pos: { ts0: 0, s: 0, u: 0, h: 2 },

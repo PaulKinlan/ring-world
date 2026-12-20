@@ -1,5 +1,5 @@
-// Dry-run bundle verification for `apps/collector` (`wrangler deploy --dry-run`), used as
-// `@arcward/collector`'s `build` task in Turbo and `pnpm check`. Uses an isolated temp
+// The native DAG runner uses `wrangler deploy --dry-run` to verify the collector bundle
+// during `pnpm check` (`@arcward/collector#build`). Uses an isolated temp
 // `HOME` / `XDG_CONFIG_HOME` / `--outdir` so Wrangler never writes outside `/tmp` or hits
 // sandbox `EPERM` on `~/Library/Preferences/.wrangler/logs`.
 import { spawnSync } from 'node:child_process';
@@ -36,7 +36,7 @@ export function runCollectorDryRunBuild(root: string = ROOT): {
       '--outdir',
       outDir,
     ];
-    // When `@arcward/collector#build` runs via Turbo, `@arcward/web#build` populates
+    // In the DAG, `@arcward/collector#build` depends on `@arcward/web#build` to populate
     // `apps/web/dist` first. If invoked standalone on a cold checkout, fall back to
     // `apps/collector/fixtures` so bundle verification still succeeds.
     if (!existsSync(webDistDir)) {

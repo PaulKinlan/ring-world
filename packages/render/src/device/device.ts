@@ -1,6 +1,6 @@
 // Adapter and device set-up (plan section 8): high-performance adapter, timestamp queries
 // when the adapter has them, limits recorded, errors watched through obs.
-import { markDeviceDestroyed, obs, watchDevice } from '@arcward/obs';
+import { gpuClass, gpuVendorGroup, markDeviceDestroyed, obs, watchDevice } from '@arcward/obs';
 import {
   buildFeatureRequestAttempts,
   type GpuCapabilities,
@@ -178,11 +178,15 @@ export async function safeDestroyRendererAsync(
   safeDestroyRenderer(target);
 }
 
-/** Requests an adapter and a device. Throws NoWebGpuError when there is neither. */
-export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu): Promise<Gpu> {
-  if (!gpu) throw new NoWebGpuError('WebGPU is not available in this worker');
-  const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
-  if (!adapter) throw new NoWebGpuError('no WebGPU adapter');
+/** Shared by renderer startup and the isolated diagnostics worker before any telemetry. */
+function requestGpuAdapter(gpu: GPU): Promise<GPUAdapter | null> {
+  return gpu.requestAdapter({ powerPreference: 'high-performance' });
+}
+
+/** Negotiate optional features and limits without installing device observers or recording identity. */
+async function requestGpuDevice(
+  adapter: Pick<GPUAdapter, 'features' | 'limits' | 'requestDevice'>,
+): Promise<GPUDevice> {
   const attempts = buildFeatureRequestAttempts(adapter.features);
   const adapterMaxLayers =
     typeof adapter.limits?.maxTextureArrayLayers === 'number' &&
@@ -223,6 +227,18 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
   }
   if (lastErr !== undefined) throw lastErr;
   if (!device) throw new NoWebGpuError('no WebGPU device');
+  return device;
+}
+
+/** Raw startup stages for diagnostics without game telemetry or device observers. */
+export const gpuRequests = Object.freeze({ adapter: requestGpuAdapter, device: requestGpuDevice });
+
+/** Requests an adapter and a device. Throws NoWebGpuError when there is neither. */
+export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu): Promise<Gpu> {
+  if (!gpu) throw new NoWebGpuError('WebGPU is not available in this worker');
+  const adapter = await requestGpuAdapter(gpu);
+  if (!adapter) throw new NoWebGpuError('no WebGPU adapter');
+  const device = await requestGpuDevice(adapter);
   try {
     const timestamps = Boolean(device.features?.has('timestamp-query'));
     const transientAttachment = await probeTransientAttachment(device);
@@ -230,17 +246,12 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
     const a = adapter.info as
       | (GPUAdapterInfo & { subgroupMinSize?: number; subgroupMaxSize?: number })
       | undefined;
-    const info: Record<string, string> = {
-      vendor: a?.vendor ?? '',
-      architecture: a?.architecture ?? '',
-      device: a?.device ?? '',
-      description: a?.description ?? '',
-    };
+    const limits: Record<string, string> = {};
     if (typeof a?.subgroupMinSize === 'number' && Number.isFinite(a.subgroupMinSize)) {
-      info.subgroupMinSize = String(a.subgroupMinSize);
+      limits.subgroupMinSize = String(a.subgroupMinSize);
     }
     if (typeof a?.subgroupMaxSize === 'number' && Number.isFinite(a.subgroupMaxSize)) {
-      info.subgroupMaxSize = String(a.subgroupMaxSize);
+      limits.subgroupMaxSize = String(a.subgroupMaxSize);
     }
     if (
       device.features?.has('subgroups') &&
@@ -249,13 +260,15 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
     ) {
       registerDeviceSubgroupInfo(device, a.subgroupMinSize, a.subgroupMaxSize);
     }
-    for (const k of RECORDED_LIMITS) info[k] = String(device.limits?.[k] ?? '');
+    for (const k of RECORDED_LIMITS) limits[k] = String(device.limits?.[k] ?? '');
     if (capabilities.immediates.maxImmediateSize > 0) {
-      info.maxImmediateSize = String(capabilities.immediates.maxImmediateSize);
+      limits.maxImmediateSize = String(capabilities.immediates.maxImmediateSize);
     }
     const features = device.features ? [...device.features].map(String).sort() : [];
     obs.event('gpu', {
-      ...info,
+      ...limits,
+      vendor: gpuVendorGroup(a?.vendor),
+      isSoftware: gpuClass(a) === 'software',
       features: features.join(','),
       extensions: capabilities.extensions.join(','),
       timestamps,
@@ -263,6 +276,14 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
       immediates: capabilities.immediates.supported,
       maxImmediateSize: capabilities.immediates.maxImmediateSize,
     });
+    // Keep full adapter info on the local ready channel for profiling and benchmarks only.
+    const info = {
+      ...limits,
+      vendor: a?.vendor ?? '',
+      architecture: a?.architecture ?? '',
+      device: a?.device ?? '',
+      description: a?.description ?? '',
+    };
     watchDevice(device);
     const vram = attachVramTracker(device);
     return { adapter, device, info, features, timestamps, capabilities, vram };

@@ -3,7 +3,7 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { mountTransitRidePanel } from '@arcward/ui';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
@@ -136,6 +136,7 @@ describe('M4 Transit Ride v3 Chromium 1440x900 Verification (#5124)', () => {
       enableAudio: false,
     });
     cleanups.push(() => boot.stop());
+    await vi.waitFor(() => expect(boot.getSnapshot().currentStationId).toBeTruthy());
 
     // Zero new floating HUD pills outside the existing transit host
     expect(document.querySelectorAll('.aw-tr-v3-strip').length).toBe(0);
@@ -266,6 +267,7 @@ describe('M4 Transit Ride v3 Chromium 1440x900 Verification (#5124)', () => {
       generator: 'sea-stacks-v1',
     };
     harness.swapRing(seaStacksSpec);
+    await vi.waitFor(() => expect(boot.getSnapshot().currentStationId).toBeTruthy());
     expect(boot.getCorridorContext()?.corridorTitle).toBe('Sea-Stack Causeway');
     expect(boot.getCorridorContext()?.optionBPairs).toBe(0);
 

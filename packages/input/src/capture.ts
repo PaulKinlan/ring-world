@@ -86,16 +86,16 @@ export interface InputOptions {
 export interface InputHandle {
   /** Replace bindings and release held keys. Priority codes get first refusal before UI shortcuts. */
   setBindings(b: Bindings, priorityKeys?: ReadonlySet<string>): void;
+  /** Whether the current effective bindings reserve this physical code for gameplay. */
+  hasBinding(code: string): boolean;
   /**
    * Release every held key, mouse/touch drag, touch stick, virtual button, and gamepad
    * bit without dispatching a synthetic window `blur`. Preserves monotonic look, wheel,
    * and discrete press-counter totals; no-op when stopped.
    */
   releaseAll(timeMs?: number): void;
-  /**
-   * Shift fly speed by `notches` wheel steps (positive speeds up, negative slows down) and
-   * immediately publish the snapshot. No-op when stopped, zero, or non-finite.
-   */
+  /** Shift fly speed by wheel steps (+ faster, − slower) and publish immediately.
+   * No-op when stopped or given zero or non-finite steps. */
   adjustSpeed(notches: number): void;
   /**
    * Add look movement from a source outside this capture (device orientation, design 43):
@@ -1095,8 +1095,8 @@ export function startInput(
     publish(e.timeStamp);
   };
   const onWheel = (e: WheelEvent): void => {
-    if (stopped || isEditable(eventTarget(e)) || hasOpenDialog()) return;
-    // Allow fly-speed wheel steps over the canvas even when unlocked (e.g. after clicking Fly).
+    if (stopped || e.defaultPrevented || e.ctrlKey || e.metaKey) return;
+    if (isEditable(eventTarget(e)) || hasOpenDialog()) return;
     e.preventDefault();
     const delta = wheel.apply(e.deltaY, e.deltaMode, e.timeStamp);
     if (delta === 0) return;
@@ -1257,6 +1257,7 @@ export function startInput(
         stickListeners.delete(listener);
       };
     },
+    hasBinding: (code) => map.has(code),
     setBindings(b: Bindings, priority?: ReadonlySet<string>): void {
       if (stopped) return;
       map = compileBindings(b);

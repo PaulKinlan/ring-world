@@ -9,7 +9,7 @@ import {
   stationsNear,
   type TransitStation,
 } from '@arcward/worldgen';
-import { sharedMainRingContext } from '../../shared-ring-context.ts';
+import { prepareMainRingGenerator, sharedMainRingContext } from '../../shared-ring-context.ts';
 import { yieldAnimationFrame } from '../../skeleton/frame-yield.ts';
 import type { TransitAudioBridge } from '../audio.ts';
 import {
@@ -426,6 +426,19 @@ export function createTransitDiscoveryHelpers(
   };
 
   const startProgressiveTrunkScan = (spec: RingSpec, pos: RingPos): void => {
+    const pending = prepareMainRingGenerator(spec);
+    if (pending) {
+      const gen = ++state.progressiveGen;
+      state.progressiveTrunkPending = false;
+      state.progressiveQueue = [];
+      void pending.then((ready) => {
+        if (!ready || state.stopped || gen !== state.progressiveGen || state.activeSpec !== spec)
+          return;
+        startProgressiveTrunkScan(spec, readPlayerPos());
+        refreshAndPublish(true);
+      });
+      return;
+    }
     if (!safeOpts.progressiveTrunkScan) {
       state.progressiveTrunkPending = false;
       state.progressiveQueue = [];
