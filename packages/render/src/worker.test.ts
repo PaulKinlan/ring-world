@@ -1649,7 +1649,10 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
               submit() {},
             },
             destroy() {
-              resolveLost?.({ reason: 'destroyed', message: 'Device was destroyed.' });
+              resolveLost?.({
+                reason: 'destroyed',
+                message: 'Device was destroyed.',
+              } as GPUDeviceLostInfo);
             },
           };
         },
@@ -1713,7 +1716,10 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
       // Trigger 4 consecutive device losses (recoveries 1..3 + fatal 4th loss).
       for (let i = 0; i < 4; i++) {
         await vi.waitFor(() => expect(lostTriggers.length).toBe(i + 1));
-        lostTriggers[i]?.({ reason: 'destroyed', message: 'Device was destroyed.' });
+        lostTriggers[i]?.({
+          reason: 'destroyed',
+          message: 'Device was destroyed.',
+        } as GPUDeviceLostInfo);
       }
 
       await vi.waitFor(() =>
