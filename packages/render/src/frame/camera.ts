@@ -19,8 +19,9 @@ export function mat4(): Mat4 {
 }
 
 /**
- * View-projection for a camera at the origin looking along yaw and pitch.
- * yaw 0 looks along +s and turns toward +u (to the right) as it grows; pitch up is positive.
+ * View-projection for a camera at the origin looking along yaw, pitch, and optional bank roll.
+ * yaw 0 looks along +s and turns toward +u (to the right) as it grows; pitch up is positive;
+ * positive roll tilts the camera clockwise (right wing down).
  */
 export function viewProjection(
   yaw: number,
@@ -28,9 +29,11 @@ export function viewProjection(
   fovY: number,
   aspect: number,
   out: Mat4,
+  roll = 0,
 ): Mat4 {
   const safeYaw = Number.isFinite(yaw) ? yaw : 0;
   const safePitch = Number.isFinite(pitch) ? pitch : 0;
+  const safeRoll = Number.isFinite(roll) ? Math.max(-Math.PI, Math.min(Math.PI, roll)) : 0;
   const safeFov =
     Number.isFinite(fovY) && fovY > 0 && fovY < Math.PI
       ? Math.min(Math.PI - 0.01, Math.max(0.01, fovY))
@@ -48,12 +51,19 @@ export function viewProjection(
   const fx = cp * cy;
   const fy = cp * sy;
   const fz = sp;
-  const rx = -sy;
-  const ry = cy;
-  // rz = 0
-  const ux = -sp * cy;
-  const uy = -sp * sy;
-  const uz = cp;
+  const r0x = -sy;
+  const r0y = cy;
+  const u0x = -sp * cy;
+  const u0y = -sp * sy;
+  const u0z = cp;
+  const cr = safeRoll !== 0 ? Math.cos(safeRoll) : 1;
+  const sr = safeRoll !== 0 ? Math.sin(safeRoll) : 0;
+  const rx = r0x * cr - u0x * sr;
+  const ry = r0y * cr - u0y * sr;
+  const rz = sr === 0 ? 0 : -u0z * sr;
+  const ux = u0x * cr + r0x * sr;
+  const uy = u0y * cr + r0y * sr;
+  const uz = u0z * cr;
   const f = 1 / Math.tan(safeFov / 2);
   const fa = f / safeAspect;
   // Rows of P * V, where V has rows (right, up, -forward) and P is the reversed infinite
@@ -67,7 +77,7 @@ export function viewProjection(
   out[5] = f * uy;
   out[6] = 0;
   out[7] = fy;
-  out[8] = 0;
+  out[8] = rz === 0 ? 0 : fa * rz;
   out[9] = f * uz;
   out[10] = 0;
   out[11] = fz;

@@ -1,18 +1,29 @@
 // Deterministic unit tests for 3rd-person chase-cam vehicle banking/pitching, free-look,
 // chase reticle CSS hygiene, and ModelPass craft attitude MessagePort forwarding (#7184).
-import type { CraftTelemetry, RenderPass } from '@arcward/core';
+import type { CraftTelemetry, ModelManifest, RenderPass } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMountedCraftChaseDriver } from './chase-driver.ts';
 import {
+  CHASE_CAMERA_ROLL_COUPLING,
   createChaseFlightState,
+  FIRST_PERSON_EYE_PLACEMENT,
   resetChaseFlightState,
   stepChaseFlightPose,
 } from './chase-flight.ts';
 import { CHASE_RETICLE_CSS } from './chase-reticle.ts';
 import {
+  attachCraftCameraViewToggle,
+  getCraftCameraViewMode,
+  resetCraftCameraViewMode,
+  setCraftCameraViewMode,
+  shouldToggleCraftCameraView,
+} from './craft-camera-view.ts';
+import {
   attachModelsRenderBridge,
   createModelsSender,
   type ModelsPassTaker,
+  type ModelsSender,
 } from './render-bridge.ts';
 
 function makeTelemetry(overrides: Partial<CraftTelemetry> = {}): CraftTelemetry {
@@ -161,5 +172,253 @@ describe('chase-flight 3D banking, pitching, free-look, reticle & render bridge 
     expect(CHASE_RETICLE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-craft-reticle');
     expect(CHASE_RETICLE_CSS).toContain('prefers-reduced-motion: reduce');
     expect(CHASE_RETICLE_CSS).toContain('forced-colors: active');
+  });
+});
+
+describe('chase-cam roll coupling, 1st-person eye placement, and V view toggle (#6897)', () => {
+  afterEach(() => {
+    resetCraftCameraViewMode();
+  });
+
+  it('couples 18% of craft roll into chase cameraRollRad and zeroes it under reducedMotion or free-look', () => {
+    expect(CHASE_CAMERA_ROLL_COUPLING).toBeGreaterThanOrEqual(0.15);
+    expect(CHASE_CAMERA_ROLL_COUPLING).toBeLessThanOrEqual(0.2);
+
+    const state = createChaseFlightState();
+    const tel = makeTelemetry({ tier: 'ship', speedMps: 60, velS: 60, rollRad: 0.2 });
+    stepChaseFlightPose(state, 'ship', 0, 0, tel, 1 / 60, false, 'chase');
+    let last = stepChaseFlightPose(state, 'ship', 0.9, 0, tel, 1 / 60, false, 'chase');
+    for (let i = 0; i < 30; i++) {
+      last = stepChaseFlightPose(state, 'ship', 0.9, 0, tel, 1 / 60, false, 'chase');
+    }
+    expect(last.craftRollRad).toBeGreaterThan(0.5);
+    expect(last.cameraRollRad).toBeCloseTo(last.craftRollRad * CHASE_CAMERA_ROLL_COUPLING, 4);
+    expect(last.cameraRollRad).toBeLessThanOrEqual(0.2);
+    expect(last.hideExteriorMesh).toBe(false);
+
+    // Free-look levels horizon cleanly.
+    const freeFrame = stepChaseFlightPose(state, 'ship', 1.4, 0, tel, 1 / 60, true, 'chase');
+    expect(freeFrame.cameraRollRad).toBe(0);
+
+    // Reduced motion keeps camera roll strictly zero.
+    const reducedFrame = stepChaseFlightPose(
+      state,
+      'ship',
+      0.9,
+      0,
+      makeTelemetry({ tier: 'ship', rollRad: 0.07, reducedMotion: true }),
+      1 / 60,
+      false,
+      'chase',
+    );
+    expect(reducedFrame.cameraRollRad).toBe(0);
+  });
+
+  it('places Flycycle at pilot eye and hides enclosed Ship shell in first-person mode', () => {
+    const flyState = createChaseFlightState();
+    const flyFp = stepChaseFlightPose(
+      flyState,
+      'flycycle',
+      0,
+      0,
+      makeTelemetry({ tier: 'flycycle' }),
+      1 / 60,
+      false,
+      'first-person',
+    );
+    expect(flyFp.viewMode).toBe('first-person');
+    expect(flyFp.hideExteriorMesh).toBe(false);
+    expect(flyFp.localOffsetM[0]).toBeCloseTo(FIRST_PERSON_EYE_PLACEMENT.flycycle.forwardM, 4);
+    expect(flyFp.localOffsetM[2]).toBeCloseTo(FIRST_PERSON_EYE_PLACEMENT.flycycle.upM, 4);
+    expect(flyFp.aimLeadYawRad).toBe(0);
+
+    const shipState = createChaseFlightState();
+    const shipFp = stepChaseFlightPose(
+      shipState,
+      'ship',
+      0,
+      0,
+      makeTelemetry({ tier: 'ship' }),
+      1 / 60,
+      false,
+      'first-person',
+    );
+    expect(shipFp.viewMode).toBe('first-person');
+    expect(shipFp.hideExteriorMesh).toBe(true);
+    expect(shipFp.localOffsetM[2]).toBeCloseTo(FIRST_PERSON_EYE_PLACEMENT.ship.upM, 4);
+  });
+
+  it('guards V hotkey against editable inputs/modifiers/modals and toggles once across coexisting bindings', () => {
+    const target = new EventTarget();
+    let mounted = false;
+    const offA = attachCraftCameraViewToggle(() => mounted, { doc: null, target });
+    const offB = attachCraftCameraViewToggle(() => mounted, { doc: null, target });
+
+    const fireV = (init: Record<string, unknown> = {}) => {
+      let prevented = false;
+      const ev = Object.assign(new Event('keydown'), {
+        code: 'KeyV',
+        key: 'v',
+        repeat: false,
+        isComposing: false,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        preventDefault() {
+          prevented = true;
+        },
+        ...init,
+      });
+      target.dispatchEvent(ev);
+      return prevented;
+    };
+
+    try {
+      // Dismounted: V is ignored and never prevented (foot hotkeys stay intact).
+      expect(fireV()).toBe(false);
+      expect(getCraftCameraViewMode(null)).toBe('chase');
+
+      // Mounted: V toggles once even with two bindings registered on the same target.
+      mounted = true;
+      expect(fireV()).toBe(true);
+      expect(getCraftCameraViewMode(null)).toBe('first-person');
+
+      // Typing in an input or holding Shift/Ctrl does not toggle.
+      expect(shouldToggleCraftCameraView({ code: 'KeyV', key: 'v', shiftKey: true }, null)).toBe(
+        false,
+      );
+      expect(
+        shouldToggleCraftCameraView(
+          { code: 'KeyV', key: 'v', target: { tagName: 'INPUT', type: 'text' } as EventTarget },
+          null,
+        ),
+      ).toBe(false);
+      expect(getCraftCameraViewMode(null)).toBe('first-person');
+
+      // Pressing V again returns cleanly to chase view.
+      expect(fireV()).toBe(true);
+      expect(getCraftCameraViewMode(null)).toBe('chase');
+    } finally {
+      offA();
+      offB();
+    }
+  });
+
+  it('chase driver hides ship exterior mesh in 1st-person, updates on vehicle switch, and resets view on dismount', () => {
+    const manifest: ModelManifest = {
+      version: 1,
+      models: [
+        {
+          id: 'craft/flycycle',
+          kind: 'craft',
+          file: 'craft/flycycle/flycycle.00000000.glb',
+          bytes: 100,
+          vertexCount: 10,
+          lods: [{ firstIndex: 0, indexCount: 3, maxDistanceM: 60 }],
+          boundsM: { min: [-1, 0, -1], max: [1, 1, 1], radius: 1.5 },
+          materials: ['primary'],
+        },
+        {
+          id: 'craft/personal-ship',
+          kind: 'craft',
+          file: 'craft/personal-ship/personal-ship.00000000.glb',
+          bytes: 100,
+          vertexCount: 10,
+          lods: [{ firstIndex: 0, indexCount: 3, maxDistanceM: 60 }],
+          boundsM: { min: [-4, 0, -3], max: [4, 2.7, 3], radius: 4.8 },
+          materials: ['hull'],
+        },
+      ],
+    };
+    const attitudes: number[] = [];
+    const sender: ModelsSender = {
+      setManifest() {},
+      sendInstances() {},
+      sendCraftAttitude(_rk, idx) {
+        attitudes.push(idx);
+      },
+      clear() {},
+      close() {},
+    };
+    const onFrame = vi.fn();
+    const driver = createMountedCraftChaseDriver(onFrame);
+    const out = new Float32Array(32);
+    const rk = ringKey(ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec);
+
+    try {
+      // Mounted Ship in Chase View -> appends 1 instance and sets craft attitude index 1.
+      const chaseCount = driver.appendAndSync({
+        out,
+        count: 0,
+        ringKey: rk,
+        tier: 'ship',
+        mounted: true,
+        visible: true,
+        camYawRad: 0,
+        camPitchRad: 0,
+        telemetry: makeTelemetry({ tier: 'ship' }),
+        manifest,
+        sender,
+      });
+      expect(chaseCount).toBe(1);
+      expect(attitudes.at(-1)).toBe(1);
+
+      // Toggle to 1st-person -> onFrame triggered, Ship exterior shell hidden, attitude cleared (-1).
+      setCraftCameraViewMode('first-person');
+      expect(onFrame).toHaveBeenCalledTimes(1);
+      const fpShipCount = driver.appendAndSync({
+        out,
+        count: 0,
+        ringKey: rk,
+        tier: 'ship',
+        mounted: true,
+        visible: true,
+        camYawRad: 0,
+        camPitchRad: 0,
+        telemetry: makeTelemetry({ tier: 'ship' }),
+        manifest,
+        sender,
+      });
+      expect(fpShipCount).toBe(0);
+      expect(attitudes.at(-1)).toBe(-1);
+
+      // Switch directly to Flycycle while in 1st-person -> open Flycycle nose/brow renders at pilot eye.
+      const fpFlyCount = driver.appendAndSync({
+        out,
+        count: 0,
+        ringKey: rk,
+        tier: 'flycycle',
+        mounted: true,
+        visible: true,
+        camYawRad: 0,
+        camPitchRad: 0,
+        telemetry: makeTelemetry({ tier: 'flycycle' }),
+        manifest,
+        sender,
+      });
+      expect(fpFlyCount).toBe(1);
+      expect(attitudes.at(-1)).toBe(0);
+
+      // Dismount -> restores chase view cleanly and clears attitude.
+      const dismountCount = driver.appendAndSync({
+        out,
+        count: 0,
+        ringKey: rk,
+        tier: 'none',
+        mounted: false,
+        visible: true,
+        camYawRad: 0,
+        camPitchRad: 0,
+        telemetry: makeTelemetry({ tier: 'none', mounted: false }),
+        manifest,
+        sender,
+      });
+      expect(dismountCount).toBe(0);
+      expect(getCraftCameraViewMode()).toBe('chase');
+      expect(attitudes.at(-1)).toBe(-1);
+    } finally {
+      driver.stop();
+    }
   });
 });
