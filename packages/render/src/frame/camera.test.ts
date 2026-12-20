@@ -130,4 +130,34 @@ describe('viewProjection', () => {
       expect(Number.isFinite(prevOverflowTheta[i])).toBe(true);
     }
   });
+
+  it('applies subtle bank roll around forward look axis while staying invertible and guarding non-finite roll (#6897)', () => {
+    const level = viewProjection(0, 0, Math.PI / 2, 1, mat4());
+    const explicitZero = viewProjection(0, 0, Math.PI / 2, 1, mat4(), 0);
+    expect(Array.from(explicitZero)).toEqual(Array.from(level));
+
+    const rolled = viewProjection(0, 0, Math.PI / 2, 1, mat4(), 0.15);
+    // Positive roll (bank right): right-horizon point rises on screen (+y), zenith shifts left (-x).
+    const rightHorizon = project(rolled, 10, 5, 0);
+    expect(rightHorizon[1]).toBeGreaterThan(0.05);
+    const zenith = project(rolled, 10, 0, 5);
+    expect(zenith[0]).toBeLessThan(-0.05);
+    // Center look ray stays fixed at NDC (0, 0).
+    const center = project(rolled, 10, 0, 0);
+    expect(center[0]).toBeCloseTo(0, 9);
+    expect(center[1]).toBeCloseTo(0, 9);
+
+    const inv = mat4();
+    expect(invert(rolled, inv)).toBe(true);
+    transform(rolled, 4, -2, 3, 1, out);
+    const clip = [...out] as [number, number, number, number];
+    transform(inv, clip[0], clip[1], clip[2], clip[3], out);
+    expect(out[0]).toBeCloseTo(4, 9);
+    expect(out[1]).toBeCloseTo(-2, 9);
+    expect(out[2]).toBeCloseTo(3, 9);
+
+    // Non-finite roll falls back cleanly to level.
+    const nanRoll = viewProjection(0, 0, Math.PI / 2, 1, mat4(), Number.NaN);
+    expect(Array.from(nanRoll)).toEqual(Array.from(level));
+  });
 });
