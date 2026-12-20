@@ -3,7 +3,10 @@ import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { assertNoRawIdentityTokens, createRedteamTwoOwnerScene } from '@arcward/testkit';
 import { heightAt } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
+import { placeWorldBuildingPart, setBuildingGround } from '../building/system.ts';
 import { createWorld, setRing } from '../core/world.ts';
+import { createHeightFieldGround } from '../player/capsule.ts';
+import { setPlayerGround } from '../player/system.ts';
 import { sharedRingContext } from '../water/state.ts';
 import { createRefResolver } from './resolver.ts';
 
@@ -125,5 +128,80 @@ describe('sim sidekick-refs red-team isolation & sanitization (#4883)', () => {
       'resolver.refs',
     );
     expect(world.outbox).toEqual([]);
+  });
+
+  it('isolates @selected across owners/rings and strips instanceId and attacker build authors (#7298)', () => {
+    const scene = createRedteamTwoOwnerScene();
+    const { owner, attacker } = scene;
+    const flatH = heightAt(ctx, 0, 2, 0);
+    const flatGround = createHeightFieldGround(() => flatH, spec.circumferenceM);
+    const viewPos = { ts0: 0, s: 2, u: 0, h: flatH + 1.5 };
+    const world = createWorld(['sidekick', 'sidekick-build', 'building', 'no-sim-water']);
+    setRing(world, spec, viewPos, [Math.PI, 0]);
+    setPlayerGround(world, flatGround);
+    setBuildingGround(world, flatGround);
+
+    const placed = placeWorldBuildingPart(world, {
+      kind: 'stone-wall',
+      pos: { ts0: 0, s: 12, u: 6, h: flatH },
+      yawRad: 0,
+      author: attacker.hostileBuildText,
+    });
+    expect(placed.placed).toBe(true);
+    if (!placed.part) throw new Error('expected placed part');
+
+    const ownerResolver = createRefResolver({ ownerId: owner.ownerId, sidekick: owner.sidekick });
+    const attackerResolver = createRefResolver({
+      ownerId: attacker.ownerId,
+      sidekick: attacker.sidekick,
+    });
+
+    // Owner selects the build; attacker's resolver sees nothing (looking away, no selection).
+    ownerResolver.selection.select(world, placed.part.id);
+    const ownerReply = ownerResolver.handle(world, {
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: owner.ownerId,
+      sidekick: owner.sidekick,
+      id: 10,
+      refs: ['@selected'],
+    });
+    expect(ownerReply?.refs).toHaveLength(1);
+    expect(ownerReply?.refs[0]?.selected).toEqual({
+      bounds: {
+        sizeS: expect.closeTo(2.0, 6),
+        sizeU: expect.closeTo(0.45, 6),
+        heightM: expect.closeTo(2.4, 6),
+      },
+      partCount: 1,
+    });
+    expect('instanceId' in (ownerReply?.refs[0] ?? {})).toBe(false);
+
+    // Cross-owner request against ownerResolver fails closed; attackerResolver does not inherit selection.
+    expect(
+      ownerResolver.handle(world, {
+        v: 1,
+        type: 'resolveRefs',
+        ownerId: attacker.ownerId,
+        sidekick: owner.sidekick,
+        id: 11,
+        refs: ['@selected'],
+      }),
+    ).toBeNull();
+    const attackerReply = attackerResolver.handle(world, {
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: attacker.ownerId,
+      sidekick: attacker.sidekick,
+      id: 12,
+      refs: ['@selected'],
+    });
+    expect(attackerReply?.refs).toEqual([]);
+
+    assertNoRawIdentityTokens(
+      ownerReply?.refs,
+      [attacker.ownerId, attacker.hostileBuildText, String(placed.part.id)],
+      'resolver.selected',
+    );
   });
 });

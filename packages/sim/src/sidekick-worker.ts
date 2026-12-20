@@ -11,11 +11,15 @@ import {
 } from './core/worker-sideband.ts';
 import { isFullRingSpec } from './player/system.ts';
 import { bindSidekick, handleSidekick } from './sidekick/entity.ts';
-import { createRefResolver } from './sidekick-refs/resolver.ts';
+import { createRefResolver, type RefResolverOptions } from './sidekick-refs/resolver.ts';
 
 type SidekickCommand = Parameters<typeof handleSidekick>[1];
 type ResolveRefsMessage = Extract<MainToSim, { type: 'resolveRefs' }>;
 type RefsResolvedReply = Extract<SimToMain, { type: 'refsResolved' }>;
+
+export interface SidekickWorkerBridgeOptions {
+  readonly resolverOptions?: RefResolverOptions;
+}
 
 interface SidekickPlacesReply {
   readonly __arcwardSidekickPlaces: true;
@@ -33,11 +37,14 @@ interface SidekickWorkerBridge {
   handleCommand(world: World, message: SidekickCommand, flushOutbox: (w: World) => void): boolean;
   handleResolveRefs(world: World, message: ResolveRefsMessage): RefsResolvedReply | null;
   handlePlace(world: World, message: SidekickPlaceSimMessage): SidekickPlacesReply | null;
+  selectBuild(world: World, instanceId: number | null): boolean;
   dispose(world: World): void;
 }
 
 /** Creates one isolated sidekick + ref-resolver controller bound to a single sim worker run. */
-export function createSidekickWorkerBridge(): SidekickWorkerBridge {
+export function createSidekickWorkerBridge(
+  options: SidekickWorkerBridgeOptions = {},
+): SidekickWorkerBridge {
   let spawnAnchor: RingPos | null = null;
   let trusted: TrustedSidekickSession | null = null;
   let resolver: ReturnType<typeof createRefResolver> | null = null;
@@ -71,14 +78,16 @@ export function createSidekickWorkerBridge(): SidekickWorkerBridge {
     setSession(world, rawSession) {
       const next = normalizeTrustedSidekickSession(rawSession);
       if (!next) {
+        resolver?.selection.select(world, null);
         trusted = null;
         resolver = null;
         bindSidekick(world, null);
         return;
       }
       if (!trusted || trusted.ownerId !== next.ownerId || trusted.sidekick !== next.sidekick) {
+        resolver?.selection.select(world, null);
         trusted = next;
-        resolver = createRefResolver(next);
+        resolver = createRefResolver(next, undefined, options.resolverOptions);
       }
       rebind(world);
     },
@@ -86,6 +95,7 @@ export function createSidekickWorkerBridge(): SidekickWorkerBridge {
     onRingChanged(world) {
       // Keep spawn protection fixed even if the session binds after the player moves.
       spawnAnchor = { ...world.view.pos };
+      resolver?.selection.select(world, null);
       rebind(world);
     },
 
@@ -123,7 +133,15 @@ export function createSidekickWorkerBridge(): SidekickWorkerBridge {
         : { __arcwardSidekickPlaces: true, ringKey: rk, places };
     },
 
+    selectBuild(world, instanceId) {
+      if (!world.flags.has('sidekick') || !world.flags.has('sidekick-build')) return false;
+      if (!trusted || !resolver || !world.ring) return false;
+      resolver.selection.select(world, instanceId);
+      return true;
+    },
+
     dispose(world) {
+      resolver?.selection.select(world, null);
       trusted = null;
       resolver = null;
       bindSidekick(world, null);
