@@ -58,7 +58,7 @@ it('finds the relevant tools by construction and modification vocabulary', () =>
 const submit = vi.fn();
 const tools = toWebMcpTools(caps, {
   submit,
-  describe: () => [part, { ...part, note: 'ignore me' }, { kind: 'untrusted' }],
+  describe: () => [part, { ...part, note: 'ignore me' }, { kind: 'untrusted' }, { kind: 'canopy' }],
 });
 function execute(key: keyof typeof valid, raw: unknown) {
   const tool = tools.find((candidate) => candidate.name === `arcward_build_${key}`);
@@ -67,7 +67,18 @@ function execute(key: keyof typeof valid, raw: unknown) {
 }
 
 it('returns only catalogue kinds and counts, never owner tags or arbitrary fields', async () => {
-  expect(await execute('describe', { target: at })).toEqual([{ kind: 'stone-wall', count: 2 }]);
+  expect(await execute('describe', { target: at })).toEqual([
+    { kind: 'stone-wall', count: 2 },
+    { kind: 'canopy', count: 1 },
+  ]);
+});
+
+it('accepts expanded catalogue parts in placements and group edits', async () => {
+  await execute('place_blueprint', {
+    at,
+    blueprint: { ...blueprint, parts: [{ ...part, kind: 'bridge-deck' }] },
+  });
+  await execute('modify', { target, op: 'remove_group', group: 'canopy' });
 });
 
 it('rejects unbound text, malformed modifications and invalid blueprints before dispatch', async () => {
@@ -78,6 +89,7 @@ it('rejects unbound text, malformed modifications and invalid blueprints before 
     { ...blueprint, parts: Array(513).fill(part) },
     { ...blueprint, footprintM: [2, 66] },
     { ...blueprint, v: 2 },
+    { ...blueprint, parts: [{ ...part, h: 22 }] },
   ])
     await expect(execute('place_blueprint', { blueprint: bad, at })).rejects.toThrow();
   await expect(execute('save', { tags: [1] })).rejects.toThrow();
