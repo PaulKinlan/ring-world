@@ -1,4 +1,11 @@
 import {
+  BLUEPRINT_GRID_M,
+  BLUEPRINT_MAX_FOOTPRINT_M,
+  BLUEPRINT_MAX_PARTS,
+  type BuildingPartKind,
+  isBuildStep,
+} from '@arcward/core';
+import {
   type Args,
   type Capability,
   defineCapability,
@@ -6,14 +13,29 @@ import {
   type Schema,
 } from '../index.ts';
 
-// Temporary contract constants until #7210 and #7219 expose @arcward/core here.
-const BLUEPRINT_MAX_PARTS = 512;
-const BLUEPRINT_MAX_FOOTPRINT_M = 64;
-const BLUEPRINT_GRID_M = 2;
-const BLUEPRINT_MAX_HEIGHT_M = 32;
-const BLUEPRINT_STEP_H_M = 1.5;
-
-const kinds = ['timber-beam', 'stone-wall', 'roof-slate', 'alloy-strut', 'shelter-beacon'] as const;
+// Core exports the union, not a runtime enum. Keep the schema exhaustive.
+const kinds = Object.keys({
+  'timber-beam': true,
+  'stone-wall': true,
+  'roof-slate': true,
+  'alloy-strut': true,
+  'shelter-beacon': true,
+  floor: true,
+  stair: true,
+  'door-frame': true,
+  'window-wall': true,
+  arch: true,
+  post: true,
+  fence: true,
+  railing: true,
+  'bridge-deck': true,
+  lamp: true,
+  'roof-ridge': true,
+  ramp: true,
+  column: true,
+  platform: true,
+  canopy: true,
+} satisfies Record<BuildingPartKind, true>);
 type Edit = 'build.place_blueprint' | 'build.modify' | 'build.from_library' | 'build.layout_script';
 
 /** The caller binds handles to the current owner and task, never to other players' data. */
@@ -100,30 +122,11 @@ function id(value: unknown): boolean {
 }
 function checkRequest(name: Edit | 'build.save', args: Args) {
   if (name === 'build.modify') {
-    const field = parameter[args.op as keyof typeof parameter];
-    if (
-      Object.keys(args).length !== 3 ||
-      !Object.hasOwn(args, field) ||
-      (field === 'cells' && (!id(args.cells) || args.cells === 0)) ||
-      (field === 'mat' && !id(args.mat))
-    )
+    if (Object.keys(args).length !== 3 || !isBuildStep({ ...args, kind: 'modify' }))
       throw new TypeError('Invalid modification');
   }
-  if (name === 'build.place_blueprint') {
-    const { parts } = args.blueprint as {
-      parts: { s: number; u: number; h: number; mat?: number }[];
-    };
-    if (
-      parts.some(
-        (p) =>
-          !Number.isSafeInteger(p.s) ||
-          !Number.isSafeInteger(p.u) ||
-          Math.abs(p.h) * BLUEPRINT_STEP_H_M > BLUEPRINT_MAX_HEIGHT_M ||
-          (p.mat !== undefined && !id(p.mat)),
-      )
-    )
-      throw new TypeError('Invalid part');
-  }
+  if (name === 'build.place_blueprint' && !isBuildStep({ ...args, kind: 'place' }))
+    throw new TypeError('Invalid blueprint placement');
   if (
     (name === 'build.from_library' && !id(args.id)) ||
     (name === 'build.layout_script' && !id(args.scriptId))
