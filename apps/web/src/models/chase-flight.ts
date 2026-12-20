@@ -3,9 +3,24 @@
 // (±39° Flycycle / ±58° Ship), pitches into climbs/dives, swings naturally in the chase frame,
 // pulls back subtly under boost, and holds its heading while Alt / right-drag free-look orbits it.
 import type { CraftTelemetry, MountedCraftTier } from '@arcward/core';
+import type { CraftCameraViewMode } from './craft-camera-view.ts';
 import { CRAFT_MODEL_PLACEMENT } from './packer.ts';
 
 const TWO_PI = 2 * Math.PI;
+
+/** Fraction of craft bank roll coupled into chase camera roll (18% = cinematic without nausea). */
+export const CHASE_CAMERA_ROLL_COUPLING = 0.18;
+
+/** Pilot-eye placement in 1st-person cockpit view (`ship` hides opaque enclosed exterior shell). */
+export const FIRST_PERSON_EYE_PLACEMENT: Readonly<
+  Record<
+    MountedCraftTier,
+    { readonly forwardM: number; readonly upM: number; readonly hideExteriorMesh: boolean }
+  >
+> = Object.freeze({
+  flycycle: Object.freeze({ forwardM: 0.38, upM: -1.42, hideExteriorMesh: false }),
+  ship: Object.freeze({ forwardM: 0, upM: -1.8, hideExteriorMesh: true }),
+});
 
 interface ChaseFlightState {
   tier: MountedCraftTier | null;
@@ -24,11 +39,17 @@ interface ChaseFlightFrame {
   readonly craftYawRad: number;
   readonly craftPitchRad: number;
   readonly craftRollRad: number;
+  /** Subtle banking-coupled chase-camera roll (18% of craft roll; 0 under reducedMotion/freeLook). */
+  readonly cameraRollRad: number;
   readonly yawOffsetRad: number;
   /** Signed angular lead of camera aim ahead of craft nose (`wrapAngle(camYaw - craftYaw)`). */
   readonly aimLeadYawRad: number;
   /** Signed pitch lead of camera aim relative to craft nose (`camPitch - craftPitch`). */
   readonly aimLeadPitchRad: number;
+  /** Active camera view mode (`'chase'` or `'first-person'`). */
+  readonly viewMode: CraftCameraViewMode;
+  /** True when the opaque exterior hull should be hidden (1st-person enclosed ship cockpit). */
+  readonly hideExteriorMesh: boolean;
 }
 
 interface ChaseTierSpec {
@@ -123,6 +144,7 @@ export function stepChaseFlightPose(
   telemetry: CraftTelemetry | null | undefined,
   dtS: number,
   freeLookActive = false,
+  viewMode: CraftCameraViewMode = 'chase',
 ): ChaseFlightFrame {
   const spec = CHASE_SPECS[tier];
   const safeCamYaw = Number.isFinite(camYawRad) ? wrapAngleRad(camYawRad) : 0;
@@ -217,6 +239,64 @@ export function stepChaseFlightPose(
     state.craftPitchRad = 0;
   }
 
+  const cameraRollRad =
+    reducedMotion || freeLookActive
+      ? 0
+      : clamp(state.craftRollRad * CHASE_CAMERA_ROLL_COUPLING, -0.2, 0.2);
+
+  if (viewMode === 'first-person') {
+    const fp = FIRST_PERSON_EYE_PLACEMENT[tier];
+    state.lateralSwingM = 0;
+    state.forwardPullM = 0;
+    state.prevCamYawRad = safeCamYaw;
+    state.hasPrevCamYaw = true;
+
+    if (fp.hideExteriorMesh) {
+      return {
+        localOffsetM: [0, 0, fp.upM],
+        craftYawRad: safeCamYaw,
+        craftPitchRad: state.craftPitchRad,
+        craftRollRad: state.craftRollRad,
+        cameraRollRad,
+        yawOffsetRad: spec.yawOffsetRad,
+        aimLeadYawRad: 0,
+        aimLeadPitchRad: 0,
+        viewMode,
+        hideExteriorMesh: true,
+      };
+    }
+
+    // Open Flycycle in 1st-person: anchor nose fairing & windscreen brow just ahead/below pilot eye
+    // so the 3D cockpit console sits cleanly behind the glass with zero near-plane clipping.
+    const anchorPitch = clamp(safeCamPitch, -0.65, 0.65);
+    const cy = Math.cos(safeCamYaw);
+    const sy = Math.sin(safeCamYaw);
+    const cp = Math.cos(anchorPitch);
+    const sp = Math.sin(anchorPitch);
+    const fx = cp * cy;
+    const fy = cp * sy;
+    const fz = sp;
+    const ux = -sp * cy;
+    const uy = -sp * sy;
+    const uz = cp;
+    const localX = fx * fp.forwardM + ux * fp.upM;
+    const localY = fy * fp.forwardM + uy * fp.upM;
+    const localZ = fz * fp.forwardM + uz * fp.upM;
+
+    return {
+      localOffsetM: [localX, localY, localZ],
+      craftYawRad: safeCamYaw,
+      craftPitchRad: clamp(safeCamPitch * 0.35 + state.craftPitchRad * 0.25, -0.22, 0.22),
+      craftRollRad: clamp(state.craftRollRad * 0.25, -0.18, 0.18),
+      cameraRollRad,
+      yawOffsetRad: spec.yawOffsetRad,
+      aimLeadYawRad: 0,
+      aimLeadPitchRad: 0,
+      viewMode,
+      hideExteriorMesh: false,
+    };
+  }
+
   // 4. Chase-camera spring swing & boost pullback:
   //    Banking right nudges the craft slightly left-of-center while leaning right (classic chase-cam
   //    arc feel) and boost extends the chase distance slightly for speed drama.
@@ -260,9 +340,12 @@ export function stepChaseFlightPose(
     craftYawRad: state.craftYawRad,
     craftPitchRad: state.craftPitchRad,
     craftRollRad: state.craftRollRad,
+    cameraRollRad,
     yawOffsetRad: spec.yawOffsetRad,
     aimLeadYawRad: aimLeadYaw,
     aimLeadPitchRad: freeLookActive ? 0 : safeCamPitch - state.craftPitchRad,
+    viewMode,
+    hideExteriorMesh: false,
   };
 }
 

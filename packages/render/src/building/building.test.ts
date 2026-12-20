@@ -52,7 +52,7 @@ describe('render-building (#1366, ?flags=building)', () => {
     expect(BUILDING_PASS_ORDER).toBe(212);
   });
 
-  it('builds valid outward CW meshes for all 5 architectural part kinds', () => {
+  it('builds valid outward CW meshes for all 20 architectural part kinds', () => {
     const built = buildAllBuildingMeshes();
     expect(built.ranges.length).toBe(BUILDING_PART_COUNT);
 
