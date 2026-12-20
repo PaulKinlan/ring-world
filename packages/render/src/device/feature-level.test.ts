@@ -105,11 +105,24 @@ describe('unsupportedPasses', () => {
 });
 
 describe('deviceFeatureLevel', () => {
-  it('core stays core; compatibility is core only with core-features-and-limits', () => {
-    expect(deviceFeatureLevel('core', new Set())).toBe('core');
-    expect(deviceFeatureLevel('compatibility', new Set())).toBe('compatibility');
-    expect(deviceFeatureLevel('compatibility', undefined)).toBe('compatibility');
+  const compatAware = { maxStorageBuffersInVertexStage: 0 };
+  it('a device with core-features-and-limits is core', () => {
     expect(deviceFeatureLevel('compatibility', new Set([CORE_FEATURES_AND_LIMITS]))).toBe('core');
+    expect(deviceFeatureLevel('core', new Set([CORE_FEATURES_AND_LIMITS]), compatAware)).toBe(
+      'core',
+    );
+  });
+
+  it('without it, in a browser that knows compatibility mode, the device is restricted', () => {
+    expect(deviceFeatureLevel('compatibility', new Set(), compatAware)).toBe('compatibility');
+    // A harness handing a compatibility adapter to a core request (the audit).
+    expect(deviceFeatureLevel('core', new Set(), compatAware)).toBe('compatibility');
+  });
+
+  it('in an older browser that knows neither name, the device is what was asked for', () => {
+    expect(deviceFeatureLevel('core', new Set(), {})).toBe('core');
+    expect(deviceFeatureLevel('core', undefined)).toBe('core');
+    expect(deviceFeatureLevel('compatibility', new Set())).toBe('compatibility');
   });
 });
 

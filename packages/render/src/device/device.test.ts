@@ -1,7 +1,13 @@
 // Unit tests for WebGPU adapter feature negotiation in createGpu (#1088).
 import { obs, stopObs } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createGpu, deviceSubgroupInfo, NoWebGpuError } from './device.ts';
+import {
+  createGpu,
+  deviceSubgroupInfo,
+  featureLevelOf,
+  NoWebGpuError,
+  registerDeviceFeatureLevel,
+} from './device.ts';
 
 function makeMockGpu(adapterFeatures: readonly string[]) {
   const requested: GPUFeatureName[][] = [];
@@ -432,14 +438,15 @@ describe('createGpu feature level (#7357)', () => {
   const roomy = { maxStorageBuffersInVertexStage: 16, maxStorageTexturesInVertexStage: 16 };
 
   it('core (the default) makes the same request as before', async () => {
-    const a = levelGpu({ adapterLimits: roomy });
+    const a = levelGpu({ adapterLimits: roomy, deviceFeatures: ['core-features-and-limits'] });
     const r = await createGpu(a.gpu);
     expect(a.adapterCalls).toEqual([{ powerPreference: 'high-performance' }]);
     expect(a.deviceCalls).toEqual([{ requiredFeatures: [], label: 'arcward' }]);
     expect(r.featureLevel).toBe('core');
+    expect(featureLevelOf(r.device)).toBe('core');
     r.vram.detach();
 
-    const b = levelGpu({ adapterLimits: roomy });
+    const b = levelGpu({ adapterLimits: roomy, deviceFeatures: ['core-features-and-limits'] });
     const rb = await createGpu(b.gpu, { featureLevel: 'core', passes: ['trees'] });
     expect(b.adapterCalls).toEqual(a.adapterCalls);
     expect(b.deviceCalls).toEqual(a.deviceCalls);
@@ -455,6 +462,7 @@ describe('createGpu feature level (#7357)', () => {
     ]);
     expect(a.deviceCalls[0]?.requiredLimits).toEqual({ maxStorageBuffersInVertexStage: 3 });
     expect(r.featureLevel).toBe('compatibility');
+    expect(featureLevelOf(r.device)).toBe('compatibility');
     // (The mock adapter reports only the two vertex-stage limits, so nothing else is raised.)
     expect(r.info.maxStorageBuffersInVertexStage).toBe('3');
     const data = event.mock.calls.find(([name]) => name === 'gpu')?.[1];
@@ -495,5 +503,19 @@ describe('createGpu feature level (#7357)', () => {
     const r = await createGpu(a.gpu, { featureLevel: 'compatibility' });
     expect(r.featureLevel).toBe('core');
     r.vram.detach();
+  });
+
+  it('featureLevelOf reads a device createGpu never saw from the device itself', () => {
+    const fake = (features: string[], limits: object) =>
+      ({ features: new Set(features), limits }) as unknown as GPUDevice;
+    expect(featureLevelOf(null)).toBe('core');
+    expect(
+      featureLevelOf(fake(['core-features-and-limits'], { maxStorageBuffersInVertexStage: 8 })),
+    ).toBe('core');
+    expect(featureLevelOf(fake([], { maxStorageBuffersInVertexStage: 0 }))).toBe('compatibility');
+    expect(featureLevelOf(fake([], {}))).toBe('core');
+    const marked = fake([], {});
+    registerDeviceFeatureLevel(marked, 'compatibility');
+    expect(featureLevelOf(marked)).toBe('compatibility');
   });
 });

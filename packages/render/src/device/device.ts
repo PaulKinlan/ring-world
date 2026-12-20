@@ -63,6 +63,24 @@ const COMPAT_RECORDED_LIMITS = [
   'maxStorageTexturesInVertexStage',
 ] as const;
 
+const deviceLevels = new WeakMap<object, FeatureLevel>();
+
+/** Records the level `device` runs at (`createGpu` does this; tests and harnesses may too). */
+export function registerDeviceFeatureLevel(device: GPUDevice, level: FeatureLevel): void {
+  deviceLevels.set(device as unknown as object, level);
+}
+
+/**
+ * The level `device` runs at, for a pass that must choose its bindings (#7357, #7358):
+ * what `createGpu` recorded, else what the device itself shows (`deviceFeatureLevel`).
+ */
+export function featureLevelOf(device: GPUDevice | null | undefined): FeatureLevel {
+  if (!device) return 'core';
+  const known = deviceLevels.get(device as unknown as object);
+  if (known) return known;
+  return deviceFeatureLevel('core', device.features, device.limits);
+}
+
 export interface SubgroupInfo {
   readonly minSize: number;
   readonly maxSize: number;
@@ -307,7 +325,8 @@ export async function createGpu(
       registerDeviceSubgroupInfo(device, a.subgroupMinSize, a.subgroupMaxSize);
     }
     for (const k of RECORDED_LIMITS) limits[k] = String(device.limits?.[k] ?? '');
-    const featureLevel = deviceFeatureLevel(requestedLevel, device.features);
+    const featureLevel = deviceFeatureLevel(requestedLevel, device.features, device.limits);
+    registerDeviceFeatureLevel(device, featureLevel);
     if (featureLevel === 'compatibility') {
       const dl = device.limits as unknown as Record<string, number | undefined> | undefined;
       for (const k of COMPAT_RECORDED_LIMITS) limits[k] = String(dl?.[k] ?? '');

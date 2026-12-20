@@ -152,16 +152,23 @@ export function unsupportedPasses(limits: LimitsLike, passes: readonly PassStora
 }
 
 /**
- * The level a device actually runs at. A device asked for at `core` is core. One asked for
- * at `compatibility` is core only when it has `core-features-and-limits` (the browser
- * upgraded it, or it was requested); otherwise the restrictions apply.
+ * The level a device actually runs at. With `core-features-and-limits` it is core (every
+ * device from a core request has it in browsers that know compatibility mode, checked in
+ * Chromium 158). Without it, in a browser that knows compatibility mode (its devices report
+ * `maxStorageBuffersInVertexStage`), the restrictions apply whatever was asked for: a
+ * harness can hand out compatibility adapters to a core request, as the audit does. In an
+ * older browser that knows neither name, the device is what was asked for.
  */
 export function deviceFeatureLevel(
   requested: FeatureLevel,
   deviceFeatures: { has(name: string): boolean } | undefined,
+  deviceLimits?: object,
 ): FeatureLevel {
-  if (requested === 'core') return 'core';
-  return deviceFeatures?.has(CORE_FEATURES_AND_LIMITS) ? 'core' : 'compatibility';
+  if (deviceFeatures?.has(CORE_FEATURES_AND_LIMITS)) return 'core';
+  const knowsCompat =
+    typeof (deviceLimits as { maxStorageBuffersInVertexStage?: unknown } | undefined)
+      ?.maxStorageBuffersInVertexStage === 'number';
+  return knowsCompat ? 'compatibility' : requested;
 }
 
 /**

@@ -7,8 +7,12 @@ Claude Code [claude compat-level], thread "Build the WebGPU compatibility level"
 ## What was done
 
 - `packages/render/src/device/feature-level.ts` (new, pure, Node-tested):
-  - `FeatureLevel = 'core' | 'compatibility'`, `deviceFeatureLevel(requested, features)`
-    (a compatibility request is core only when the device has `core-features-and-limits`).
+  - `FeatureLevel = 'core' | 'compatibility'`, `deviceFeatureLevel(requested, features,
+    limits)`: core when the device has `core-features-and-limits`; otherwise compatibility
+    in a browser that knows compatibility mode (its devices report
+    `maxStorageBuffersInVertexStage`), whatever was asked for; otherwise what was asked for.
+    Checked in Chromium 158: a core request's device has the feature, a compatibility
+    request's does not (on both the Vulkan and the OpenGL ES adapter).
   - `PASS_VERTEX_STORAGE`: the vertex-stage storage buffers each pass binds, measured by the
     audit below (36 passes; `trees` and `waterfalls` 3, `models` 2, the rest 1; no pass
     binds a storage texture in its vertex stage).
@@ -28,6 +32,8 @@ Claude Code [claude compat-level], thread "Build the WebGPU compatibility level"
   at; the `gpu` telemetry event carries `featureLevel`, and on a compatibility device the
   two vertex-stage storage limits are recorded beside the other limits. `createGpu` still
   never asks for `core-features-and-limits` (the audit relies on that).
+  `featureLevelOf(device)` (with `registerDeviceFeatureLevel`) gives a pass the level of the
+  device it was handed, for `render-compat-depth-copy` to choose its bindings.
 - Tests: `feature-level.test.ts` (new, 14) and four new cases in `device.test.ts` (core
   request unchanged; compatibility asks for the adapter level and the limits; never more
   than the adapter offers; a compatibility request upgraded to core reports core).
