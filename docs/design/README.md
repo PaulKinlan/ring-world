@@ -84,6 +84,7 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [75-survival-mode.md](75-survival-mode.md) | Survival mode: how it feels, needs, death, time away, the ring as the difficulty (accepted 2026-12-13; tasks #5958-#5967) |
 | [76-topopolis-biosphere-and-infrastructure.md](76-topopolis-biosphere-and-infrastructure.md) | Topopolis double-shell habitat engineering (`0.86 g`, `91.4 m` outer bearing gap, `4` stays, `R/3` baffles, helical maglev, `4..18 m` regolith), alternating 4-river freshwater hydrology, and stacked multi-scale biosphere simulation architecture |
 | [77-sidekick-building.md](77-sidekick-building.md) | Sidekick building: job cards, streamed steps, blueprints from catalogued parts, `@selected`, sandboxed layout scripts, look and fix, private library, hosted build brain with a cap (scope accepted 2026-12-17; WC2 option (b) accepted 2026-12-19; waves 57-60) |
+| [78-non-webgpu-mobile-fallback.md](78-non-webgpu-mobile-fallback.md) | Non-WebGPU mobile fallback renderer (Option A accepted 2026-12-20, `#7294`): scoped lazy-loaded raw WebGL2 traversal (`@arcward/render-webgl2`, 0 B on WebGPU boot, 4 passes at 30 fps mobile budget behind `?flags=webgl2-fallback`); waves 61-64 |
 
 ## The design in one page
 
