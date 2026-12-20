@@ -99,7 +99,7 @@ function createNodeVmTestRuntime(): SandboxRuntimeAdapter {
   return {
     name: 'node-vm-test',
     async evalLayout(options: SandboxEvalOptions): Promise<SandboxEvalResult> {
-      const t0 = performance.now();
+      const t0 = Date.now();
       const context = vm.createContext(Object.create(null), {
         codeGeneration: { strings: false, wasm: false },
       });
@@ -120,7 +120,7 @@ function createNodeVmTestRuntime(): SandboxRuntimeAdapter {
             timeout: options.timeoutMs,
           },
         );
-        const runMs = Math.max(0, performance.now() - t0);
+        const runMs = Math.max(0, Date.now() - t0);
         if (typeof finalJson === 'string' && finalJson.length > 0) {
           return { ok: true, outputJson: finalJson, runMs };
         }
@@ -143,7 +143,7 @@ function createNodeVmTestRuntime(): SandboxRuntimeAdapter {
           runMs,
         };
       } catch (err) {
-        const runMs = Math.max(0, performance.now() - t0);
+        const runMs = Math.max(0, Date.now() - t0);
         const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
         if (detail.includes(OUTPUT_TOO_LARGE_SENTINEL)) {
           return { ok: false, code: 'output_too_large', detail, runMs };

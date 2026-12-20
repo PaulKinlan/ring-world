@@ -59,4 +59,13 @@ data to the caller.
 
 ## Checks & Measurements
 
-Pending `pnpm check` run (to be recorded below once workspace install completes).
+- Node unit suite (`apps/web/src/sidekick/sandbox/sandbox.test.ts`): 16/16 passed in 113 ms
+  (including the 54-part deterministic village layout script, infinite-loop timeout, recursive stack
+  limit, prototype-pollution & brace-injection defenses, globals-probing check, multi-byte UTF-8
+  24 KiB cap, QuickJS FFI mock, and ephemeral worker termination).
+- Live Chromium dedicated-worker test (`apps/web/src/sidekick/sandbox/sandbox.browser.test.ts`):
+  1/1 passed in 11 ms (real module worker spawn via `createTrustedModuleWorker`, pre-spawn 24 KiB
+  rejection, clean `engine_unavailable` response until `#7193` lands, and worker termination).
+- Biome check (`apps/web/src/sidekick/sandbox`): 8 files checked, 0 errors.
+- `@arcward/web` typecheck: 0 errors.
+- Full `pnpm check` result recorded on PR `#7328` for the latest commit SHA.
