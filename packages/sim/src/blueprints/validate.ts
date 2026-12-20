@@ -1,12 +1,15 @@
-import type { RingPos } from '@arcward/core';
-import { BUILDING_PART_SPECS, isValidBuildingPartKind } from '../building/catalog.ts';
+import { BLUEPRINT_MAX_HEIGHT_M, type Blueprint, isBlueprint, type RingPos } from '@arcward/core';
+import {
+  BUILDING_PART_SPECS,
+  isValidBuildingMaterial,
+  isValidBuildingPartKind,
+} from '../building/catalog.ts';
 import { isPosFinite, snapBuildingGridPos } from '../building/log-shared.ts';
 import {
   BUILDING_GRID_M,
   BUILDING_STEP_H_M,
   type BuildingPlaceRequest,
 } from '../building/types.ts';
-import { BLUEPRINT_MAX_HEIGHT_M, type Blueprint, isBlueprint } from './contract-mirror.ts';
 
 export type Rejection = { ok: false; reason: string };
 export function reject(reason: string): Rejection {
@@ -24,8 +27,7 @@ export function validateBlueprint(value: unknown) {
     top = 0;
   for (const { kind, s, u, h, mat } of value.parts) {
     if (!isValidBuildingPartKind(kind)) return reject('invalid-part');
-    // The current five specs have only their default material (slot zero).
-    if (mat !== undefined && mat !== 0) return reject('invalid-material');
+    if (!isValidBuildingMaterial(kind, mat)) return reject('invalid-material');
     minS = Math.min(minS, s);
     minU = Math.min(minU, u);
     maxS = Math.max(maxS, s);
@@ -70,6 +72,7 @@ export function requests(
     .sort((a, b) => a.h - b.h)
     .map((part) => ({
       kind: part.kind,
+      ...(part.mat !== undefined ? { mat: part.mat } : {}),
       pos: gridPosition(origin, part.s, part.u, part.h, circumferenceM),
       yawRad: (part.rot * Math.PI) / 2,
       author,
