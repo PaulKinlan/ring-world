@@ -18,6 +18,7 @@ export interface BuildingRenderBatchPayload {
   readonly u: Float64Array;
   readonly h: Float32Array;
   readonly yawRad: Float32Array;
+  readonly mat?: Uint8Array;
   readonly partKindId: Uint8Array | Uint16Array;
   readonly scaleX: Float32Array;
   readonly scaleY: Float32Array;
@@ -132,6 +133,9 @@ function isValidBatchPayload(raw: unknown): raw is BuildingRenderBatchPayload {
     isSizedTypedArray(b.yawRad, n) &&
     Object.hasOwn(b, 'partKindId') &&
     isSizedTypedArray(b.partKindId, n) &&
+    (!Object.hasOwn(b, 'mat') ||
+      b.mat === undefined ||
+      (b.mat instanceof Uint8Array && b.mat.length >= n)) &&
     Object.hasOwn(b, 'scaleX') &&
     isSizedTypedArray(b.scaleX, n) &&
     Object.hasOwn(b, 'scaleY') &&
@@ -238,6 +242,7 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
       const u = src.u.subarray(0, count).slice();
       const h = src.h.subarray(0, count).slice();
       const yawRad = src.yawRad.subarray(0, count).slice();
+      const mat = src.mat?.slice(0, count);
       const partKindId = src.partKindId.subarray(0, count).slice();
       const scaleX = src.scaleX.subarray(0, count).slice();
       const scaleY = src.scaleY.subarray(0, count).slice();
@@ -269,6 +274,7 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
         h,
         yawRad,
         partKindId,
+        ...(mat ? { mat } : {}),
         scaleX,
         scaleY,
         scaleZ,
@@ -284,6 +290,7 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
         h.buffer,
         yawRad.buffer,
         partKindId.buffer,
+        ...(mat ? [mat.buffer] : []),
         scaleX.buffer,
         scaleY.buffer,
         scaleZ.buffer,

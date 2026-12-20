@@ -153,22 +153,21 @@ export class BuildingSharedSync {
     if (!this.#active) return;
     const entityId = createSharedToolEntityId('bld');
     const clientOpId = createSharedClientOpId('bld');
+    const op = buildingPlaceToSharedOp({
+      kind: rec.kind,
+      mat: rec.mat,
+      pos: rec.pos,
+      yawDeg,
+      entityId,
+      clientOpId,
+    });
+    if (!op) return;
     this.#entityIdByPartId.set(rec.id, entityId);
     this.#partIdByEntityId.set(entityId, rec.id);
     this.#ownerByEntityId.set(entityId, 'local');
     this.#knownClientOpIds.add(clientOpId);
     this.#pendingPlace.set(clientOpId, { prevPart: null, entityId });
-    dispatchSharedToolOp(
-      this.#host.doc,
-      buildingPlaceToSharedOp({
-        kind: rec.kind,
-        pos: rec.pos,
-        yawDeg,
-        entityId,
-        clientOpId,
-      }),
-      this.#ringKey,
-    );
+    dispatchSharedToolOp(this.#host.doc, op, this.#ringKey);
   }
 
   onLocalRotate(prevRec: BuildingPartRecord, nextRec: BuildingPartRecord, yawDeg: number): void {
@@ -176,19 +175,18 @@ export class BuildingSharedSync {
     const entityId = this.#entityIdByPartId.get(nextRec.id);
     if (!entityId) return;
     const clientOpId = createSharedClientOpId('bld');
+    const op = buildingPlaceToSharedOp({
+      kind: nextRec.kind,
+      mat: nextRec.mat,
+      pos: nextRec.pos,
+      yawDeg,
+      entityId,
+      clientOpId,
+    });
+    if (!op) return;
     this.#knownClientOpIds.add(clientOpId);
     this.#pendingPlace.set(clientOpId, { prevPart: { ...prevRec }, entityId });
-    dispatchSharedToolOp(
-      this.#host.doc,
-      buildingPlaceToSharedOp({
-        kind: nextRec.kind,
-        pos: nextRec.pos,
-        yawDeg,
-        entityId,
-        clientOpId,
-      }),
-      this.#ringKey,
-    );
+    dispatchSharedToolOp(this.#host.doc, op, this.#ringKey);
   }
 
   onLocalRemove(
