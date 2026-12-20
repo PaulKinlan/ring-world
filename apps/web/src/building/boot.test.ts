@@ -195,13 +195,6 @@ describe('building/boot (#1382)', () => {
           doc: env.doc as unknown as Document,
           win: env.win as unknown as Window,
           store,
-          registeredFlags: [
-            {
-              name: 'sidekick-build',
-              task: 'web-sidekick-build-integration',
-              turnsOn: 'Build jobs',
-            },
-          ],
         },
       );
       const hud = () =>
@@ -1013,5 +1006,61 @@ describe('building/boot (#1382)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('emits part-specific audio cues and WCAG captions for expanded building kinds (#7301)', () => {
+    const dispatched: Array<{ type: string; detail: unknown }> = [];
+    const doc = {
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent(ev: Event) {
+        dispatched.push({ type: ev.type, detail: (ev as CustomEvent).detail });
+        return true;
+      },
+    } as unknown as Document;
+
+    const spec = ringSpecFromName('amber-reach').spec;
+    const shelter = {
+      sheltered: false,
+      shelterCenter: null,
+      radiusM: 0,
+      wallCount: 0,
+      roofCount: 0,
+    };
+    const pos = fromAbsS(10, spec.circumferenceM, 0, 2);
+    const bridge = createBuildingAudioBridge({ doc, enableAudio: false, storage: null });
+
+    bridge.onPlace('arch', pos, shelter, spec, pos, 0);
+    bridge.onRemove('arch', pos, shelter, spec, pos, 0);
+    bridge.onPlace('stone-wall', pos, shelter, spec, pos, 0);
+    bridge.onPlace('lamp', pos, { ...shelter, sheltered: true }, spec, pos, 0);
+    bridge.onRemove('bridge-deck', pos, shelter, spec, pos, 0);
+    // Invalid / prototype kinds are ignored cleanly instead of emitting a fallback caption.
+    bridge.onPlace('toString' as never, pos, shelter, spec, pos, 0);
+    bridge.onRemove('unknown-part' as never, pos, shelter, spec, pos, 0);
+
+    const buildingCues = dispatched
+      .filter((e) => e.type === BUILDING_AUDIO_CUE_EVENT)
+      .map((e) => e.detail as { kind: string; action: string; caption: string });
+    const captions = dispatched
+      .filter((e) => e.type === AUDIO_CAPTIONS_CUE_EVENT)
+      .map((e) => e.detail as { kind: string; label: string });
+
+    expect(buildingCues.map((c) => c.caption)).toEqual([
+      'Arch placed (ahead)',
+      'Arch removed (ahead)',
+      'Stone wall placed (ahead)',
+      'Lamp placed (ahead) — shelter enclosed',
+      'Bridge deck removed (ahead)',
+    ]);
+    expect(captions.map((c) => `${c.kind}: ${c.label}`)).toEqual([
+      'building-place: Arch placed (ahead)',
+      'building-remove: Arch removed (ahead)',
+      'building-place: Stone wall placed (ahead)',
+      'building-shelter-enclosed: Lamp placed (ahead) — shelter enclosed',
+      'building-remove: Bridge deck removed (ahead)',
+    ]);
+
+    bridge.stop();
   });
 });

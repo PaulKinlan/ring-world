@@ -238,8 +238,7 @@ export function createBuildingMutationActions(
     aimRender.recomputeAndPublish(true);
     const { pos, yawRad } = aimRender.readLivePosAndYaw();
     try {
-      if (hasAudioCue(kind))
-        audioBridge.onPlace(kind, snapped, state.shelter, state.currentSpec, pos, yawRad);
+      audioBridge.onPlace(kind, snapped, state.shelter, state.currentSpec, pos, yawRad);
     } catch {
       // Ignore isolated audio placement cue errors.
     }
@@ -307,15 +306,14 @@ export function createBuildingMutationActions(
     const { pos, yawRad } = aimRender.readLivePosAndYaw();
     if (!state.currentSpec) return true;
     try {
-      if (hasAudioCue(removed.kind))
-        audioBridge.onRemove(
-          removed.kind,
-          removed.pos,
-          state.shelter,
-          state.currentSpec,
-          pos,
-          yawRad,
-        );
+      audioBridge.onRemove(
+        removed.kind,
+        removed.pos,
+        state.shelter,
+        state.currentSpec,
+        pos,
+        yawRad,
+      );
     } catch {
       // Ignore isolated audio removal cue errors.
     }
@@ -461,15 +459,14 @@ export function createBuildingMutationActions(
     aimRender.recomputeAndPublish(true);
     const { pos, yawRad } = aimRender.readLivePosAndYaw();
     try {
-      if (hasAudioCue(removed.kind))
-        audioBridge.onRemove(
-          removed.kind,
-          removed.pos,
-          state.shelter,
-          state.currentSpec,
-          pos,
-          yawRad,
-        );
+      audioBridge.onRemove(
+        removed.kind,
+        removed.pos,
+        state.shelter,
+        state.currentSpec,
+        pos,
+        yawRad,
+      );
     } catch {
       // Ignore isolated audio removal cue errors.
     }
@@ -550,17 +547,4 @@ export function createBuildingMutationActions(
     setPanelOpen,
     refreshOwnership,
   };
-}
-
-// #7301: don't announce a different part for new kinds without an audio cue.
-function hasAudioCue(
-  kind: BuildingPartKind,
-): kind is Parameters<BuildingAudioBridge['onPlace']>[0] {
-  return (
-    kind === 'stone-wall' ||
-    kind === 'roof-slate' ||
-    kind === 'shelter-beacon' ||
-    kind === 'timber-beam' ||
-    kind === 'alloy-strut'
-  );
 }

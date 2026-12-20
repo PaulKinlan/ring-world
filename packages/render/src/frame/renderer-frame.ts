@@ -185,6 +185,30 @@ export function executeRendererFrame(
   ui.artDials = state.artDials;
   ui.season = state.seasonLook;
   ui.resetHistory = state.pendingHistoryReset;
+  // Subtle banking-coupled chase-camera roll (~17% of full vehicle bank, 0 under reducedMotion/dismount).
+  let targetCamRoll = 0;
+  if (
+    ring &&
+    !state.pendingHistoryReset &&
+    state.hasCraftState &&
+    state.craftState.mounted &&
+    !state.craftState.reducedMotion &&
+    (state.craftState.tier === 'flycycle' || state.craftState.tier === 'ship')
+  ) {
+    const rawRoll = Number.isFinite(state.craftState.rollRad) ? state.craftState.rollRad : 0;
+    const rollScale = state.craftState.tier === 'ship' ? 0.78 : 0.56;
+    targetCamRoll = Math.max(-0.2, Math.min(0.2, rawRoll * rollScale));
+  }
+  if (state.pendingHistoryReset || !ring) {
+    state.cameraRollRad = 0;
+  } else {
+    const rollAlpha = 1 - Math.exp(-7.5 * (rafDeltaMs * 0.001));
+    state.cameraRollRad += (targetCamRoll - state.cameraRollRad) * rollAlpha;
+    if (Math.abs(state.cameraRollRad) < 1e-4 && Math.abs(targetCamRoll) < 1e-4) {
+      state.cameraRollRad = 0;
+    }
+  }
+  ui.rollRad = state.cameraRollRad;
   let sideChanged = false;
   let activeGate: FramePassGate | null = null;
   const gatePass = state.frameGatePass;

@@ -2,7 +2,8 @@
 // SoA render-buffer packer, and per-ring storage bridge (docs/tasks/web-building-flag.md, #1382).
 import type { RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
-import { allFlags, flagsOn } from '../skeleton/flags.ts';
+import sidekickBuildFlag from '../flags/sidekick-build.ts';
+import { flagsOn } from '../skeleton/flag-helpers.ts';
 import { createBuildingAudioBridge } from './audio.ts';
 import {
   BUILDING_BIOME_HINTS,
@@ -107,12 +108,11 @@ export function attachBuildingBridge(
     roofCount: 0,
   };
   const flags = app.flags ?? ['building'];
-  // #7249: never activate a hidden URL-only flag. #7205 owns the registration;
-  // until it lands even a hand-typed link gets the original five choices.
+  // Use the registered opt-in from #7249 without importing the entire page registry.
   const expanded =
     flags.includes('sidekick') &&
-    flagsOn(flags, opts.registeredFlags ?? allFlags()).some(
-      (flag) => flag.name === 'sidekick-build',
+    flagsOn(flags, opts.registeredFlags ?? [sidekickBuildFlag]).some(
+      (flag) => flag.name === sidekickBuildFlag.name,
     );
   const state: BuildingBridgeState = {
     choices: !flags.includes('building')

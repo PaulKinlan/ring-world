@@ -5,5 +5,5 @@
 - Source: tools/models/generate/flycycle.ts
 - Licence: Arcward procedural
 - Materials: primary, secondary, accent, metal, trim, glass
-- File: flycycle.f8081e4c.glb
+- File: flycycle.c07335a5.glb
 - Command: pnpm models import tools/models/generate/flycycle.ts --id craft/flycycle --kind craft --licence Arcward procedural --export buildFlycycleModel

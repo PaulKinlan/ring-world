@@ -126,6 +126,9 @@ function sharedWorkersNestedRefPlugin(trackedEntries: ReadonlySet<string>): Plug
         }
       }
     },
+    closeBundle() {
+      selfRefModules.clear();
+    },
   };
 }
 
@@ -326,6 +329,12 @@ export function sharedWorkers(webRoot: string, define: Readonly<Record<string, u
           source: file.source,
         });
       }
+    },
+    closeBundle() {
+      if (resolved?.isWorker) return;
+      // Release emitted worker chunk and sourcemap buffers once the parent build completes (#7218).
+      builtPromise = null;
+      entryRefs = new Map();
     },
   };
 }
