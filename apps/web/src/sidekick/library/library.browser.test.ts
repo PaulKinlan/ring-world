@@ -47,7 +47,8 @@ it('reloads only my builds, filters by tags and count, places without tags or a 
   const stop = mount();
   input('text', ' North, <img> ');
   save();
-  lastJob.mockReturnValue({ ...tower, parts: [part, { ...part, h: 1 }] });
+  const canopy = { ...part, kind: 'canopy', h: 1 };
+  lastJob.mockReturnValue({ ...tower, parts: [part, canopy] });
   input('text', 'North, high');
   save();
   stop();
@@ -70,7 +71,7 @@ it('reloads only my builds, filters by tags and count, places without tags or a 
   expect(place).toHaveBeenCalledWith({
     v: 1,
     footprintM: [2, 2],
-    parts: [part, { ...part, h: 1 }],
+    parts: [part, canopy],
   });
 });
 

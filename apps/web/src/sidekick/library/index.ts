@@ -1,4 +1,4 @@
-import { BLUEPRINT_MAX_PARTS, type Blueprint, isBlueprint } from './contract.ts';
+import { BLUEPRINT_MAX_PARTS, type Blueprint, isBlueprint } from '@arcward/core';
 
 export const LIBRARY_KEY = 'arcward.blueprints.v1';
 const MAX_TAG_CHARS = 160;
