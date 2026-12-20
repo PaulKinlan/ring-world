@@ -2,6 +2,8 @@
   "frozenOn": "aa9d542f",
   "docsMedia": [
     "docs/images/arcward-hero.jpg",
+    "docs/images/gh-7350/mote.webp",
+    "docs/images/gh-7350/terrain.webp",
     "docs/log/2026-12-08-mobile-shell/landscape-after-tap.jpg",
     "docs/log/2026-12-08-mobile-shell/landscape-before-tap.jpg",
     "docs/log/2026-12-08-mobile-shell/portrait.jpg",
@@ -149,6 +151,8 @@
     "docs/log/2026-12-14-feat-5982-options-graphics-cost-guidance/outdoor-high-shadows-on.jpg",
     "docs/log/2026-12-14-feat-5982-options-graphics-cost-guidance/outdoor-low-tier.jpg",
     "docs/log/2026-12-17-gh-7164.png",
+    "docs/log/2026-12-19-content-building-parts-expansion/expanded.webp",
+    "docs/log/2026-12-19-content-building-parts-expansion/original.webp",
     "docs/log/gpu/2026-12-08-fix-579/great-day-after.jpg",
     "docs/log/gpu/2026-12-08-fix-579/great-day-before.jpg",
     "docs/log/gpu/2026-12-08-fix-579/great-eclipse-after.jpg",
