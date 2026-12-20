@@ -16,6 +16,12 @@ import {
 } from '@arcward/ui';
 import type { App } from '../../app.ts';
 import { readLatestCraftTelemetry, subscribeCraftTelemetry } from '../../craft/bridge.ts';
+import {
+  attachCraftCameraViewToggle,
+  getCraftCameraViewMode,
+  setCraftCameraViewMode,
+  subscribeCraftCameraViewMode,
+} from '../../models/craft-camera-view.ts';
 import { buildCockpitViewModel, COCKPIT_REFRESH_MS, cockpitSignature } from './model.ts';
 import { type CockpitCraftTier, computeCockpitPanelPose, isCockpitCraft } from './pose.ts';
 import {
@@ -108,7 +114,12 @@ export function createWorldScreenCockpitController(
   const surfaceCanvas = options.surfaceCanvas !== undefined ? options.surfaceCanvas : canvas;
 
   let stopped = false;
-  let viewMode: CockpitViewMode = options.viewMode === 'first-person' ? 'first-person' : 'chase';
+  const pinnedViewMode = options.viewMode !== undefined;
+  let viewMode: CockpitViewMode = pinnedViewMode
+    ? options.viewMode === 'first-person'
+      ? 'first-person'
+      : 'chase'
+    : getCraftCameraViewMode(doc);
   let latestCraft: CraftTelemetry | null = app
     ? (readLatestCraftTelemetry(app as App) ?? null)
     : null;
@@ -291,17 +302,43 @@ export function createWorldScreenCockpitController(
     publish(rk);
   };
 
+  const applyViewMode = (mode: CockpitViewMode): void => {
+    const next: CockpitViewMode = mode === 'first-person' ? 'first-person' : 'chase';
+    if (next === viewMode) return;
+    viewMode = next;
+    if (!stopped && isCockpitCraft(latestCraft)) {
+      tick();
+    }
+  };
+
   const offCraft = app
     ? subscribeCraftTelemetry(app as App, (telemetry) => {
         if (stopped) return;
         latestCraft = telemetry;
         if (!isCockpitCraft(telemetry)) {
+          if (!pinnedViewMode && viewMode !== 'chase') {
+            viewMode = 'chase';
+            setCraftCameraViewMode('chase', doc);
+          }
           unmountCockpit();
         } else {
           tick();
         }
       })
     : undefined;
+
+  const offViewToggle = pinnedViewMode
+    ? undefined
+    : attachCraftCameraViewToggle(() => !stopped && isCockpitCraft(latestCraft), {
+        doc,
+        target: doc.defaultView ?? undefined,
+      });
+
+  const offViewMode = pinnedViewMode
+    ? undefined
+    : subscribeCraftCameraViewMode((nextMode) => {
+        if (!stopped) applyViewMode(nextMode);
+      }, doc);
 
   const offAtlas = app?.sim?.on?.('atlas', (msg) => {
     if (stopped || !msg?.snapshot) return;
@@ -312,17 +349,16 @@ export function createWorldScreenCockpitController(
     isActive: () => Boolean(viewHandle && mountedTier !== null),
     getViewMode: () => viewMode,
     setViewMode(mode) {
-      const next: CockpitViewMode = mode === 'first-person' ? 'first-person' : 'chase';
-      if (next === viewMode) return;
-      viewMode = next;
-      if (!stopped && isCockpitCraft(latestCraft)) {
-        tick();
-      }
+      applyViewMode(mode);
     },
     tick,
     applyCraftTelemetry(craft) {
       latestCraft = craft;
       if (!isCockpitCraft(craft)) {
+        if (!pinnedViewMode && viewMode !== 'chase') {
+          viewMode = 'chase';
+          setCraftCameraViewMode('chase', doc);
+        }
         unmountCockpit();
       }
     },
@@ -350,6 +386,12 @@ export function createWorldScreenCockpitController(
       stopped = true;
       offCraft?.();
       offAtlas?.();
+      offViewToggle?.();
+      offViewMode?.();
+      if (!pinnedViewMode && viewMode !== 'chase') {
+        viewMode = 'chase';
+        setCraftCameraViewMode('chase', doc);
+      }
       unmountCockpit();
     },
   };
