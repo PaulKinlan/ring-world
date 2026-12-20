@@ -45,9 +45,12 @@ data to the caller.
   blueprint schema inside the worker, and never using host `eval`.
 - `apps/web/src/sidekick/sandbox/runner.ts`: main-thread ephemeral worker harness
   (`runLayoutScript`) checking `AbortSignal`, UTF-8 source cap, and site input BEFORE spawning a
-  worker via `createTrustedModuleWorker(layoutWorkerUrl, 'sidekick-layout-sandbox')`, arming a
-  wall-clock timer + abort listener, re-validating blueprints on the host, and unconditionally
-  calling `worker.terminate()` on every exit path.
+  worker via `createTrustedModuleWorker(new URL('./layout.worker.ts', import.meta.url), 'sidekick-layout-sandbox')`,
+  arming a wall-clock timer + abort listener, re-validating blueprints on the host, and
+  unconditionally calling `worker.terminate()` on every exit path. Note: `apps/web/dev/shared-workers.ts`
+  is outside `#7196` owns (`dev/shared-workers.test.ts` asserts every `?worker&url` import is
+  registered in `SHARED_ES_WORKER_ENTRIES`), so wave 60 (`#7205`) should register or allowlist the
+  lazy sandbox worker when switching to `?worker&url` for production bundle emission.
 - `apps/web/src/sidekick/sandbox/index.ts`: lazy-only public barrel (never imported on default boot).
 - `apps/web/src/sidekick/sandbox/sandbox.test.ts`: comprehensive Vitest suite covering limits,
   multi-byte UTF-8 24 KB cap, frozen input, infinite loops, stack blowup, prototype pollution,

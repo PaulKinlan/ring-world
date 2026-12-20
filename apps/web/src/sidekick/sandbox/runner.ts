@@ -3,7 +3,6 @@
 // validates the returned Blueprint on the host side, and unconditionally terminates the worker.
 import { createTrustedModuleWorker } from '../../skeleton/trusted-types.ts';
 import { validateSandboxBlueprint } from './contract-mirror.ts';
-import layoutWorkerUrl from './layout.worker.ts?worker&url';
 import {
   type LayoutWorkerRequest,
   type LayoutWorkerResponse,
@@ -38,8 +37,13 @@ export interface RunLayoutScriptOptions {
 
 let nextRequestId = 1;
 
+// Isolated module worker URL; kept off `?worker&url` until wave 60 (`#7205`) registers this
+// lazy worker in `apps/web/dev/shared-workers.ts` (outside `#7196` owns).
 function defaultCreateWorker(): Worker {
-  return createTrustedModuleWorker(layoutWorkerUrl, 'sidekick-layout-sandbox');
+  return createTrustedModuleWorker(
+    new URL('./layout.worker.ts', import.meta.url),
+    'sidekick-layout-sandbox',
+  );
 }
 
 function makeFailure(
