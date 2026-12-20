@@ -456,7 +456,7 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
         expect(wgsl).toContain('if (isLeaf <= 0.0)');
         expect(wgsl).toContain('fn treeSincSafe(');
       }
-      expect(TREE_IMPOSTOR_SHADER_WGSL).toContain('@interpolate(flat) farOct: vec2<f32>');
+      expect(TREE_IMPOSTOR_SHADER_WGSL).toContain('@interpolate(flat, either) farOct: vec2<f32>');
       expect(TREE_MESH_SHADER_WGSL).toContain('visibleAux');
     } finally {
       vi.unstubAllGlobals();

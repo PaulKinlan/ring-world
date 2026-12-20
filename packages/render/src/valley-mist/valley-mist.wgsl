@@ -34,11 +34,11 @@ const VM_HDR_CAP: f32 = 0.92;
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) unprojBase: vec4<f32>,
-  @location(1) @interpolate(flat) dimsMax: vec2<i32>,
-  @location(2) @interpolate(flat) miscExp: vec4<f32>,      // x: exp(-h0*invScaleH), y: sampleFrac, zw: drift
-  @location(3) @interpolate(flat) goldenCool: vec4<f32>,   // xyz: goldenTint*sunVis, w: validDims flag
-  @location(4) @interpolate(flat) ambientRgb: vec4<f32>,   // xyz: coolAmbient, w: -invScaleSafe * VM_LOG2E
-  @location(5) @interpolate(flat) sunDirAndCurv: vec4<f32>, // xyz: unit sunDir, w: 0.5 / max(radiusM, 1000.0)
+  @location(1) @interpolate(flat, either) dimsMax: vec2<i32>,
+  @location(2) @interpolate(flat, either) miscExp: vec4<f32>,      // x: exp(-h0*invScaleH), y: sampleFrac, zw: drift
+  @location(3) @interpolate(flat, either) goldenCool: vec4<f32>,   // xyz: goldenTint*sunVis, w: validDims flag
+  @location(4) @interpolate(flat, either) ambientRgb: vec4<f32>,   // xyz: coolAmbient, w: -invScaleSafe * VM_LOG2E
+  @location(5) @interpolate(flat, either) sunDirAndCurv: vec4<f32>, // xyz: unit sunDir, w: 0.5 / max(radiusM, 1000.0)
 };
 
 fn vmIsFinite(v: f32) -> bool {

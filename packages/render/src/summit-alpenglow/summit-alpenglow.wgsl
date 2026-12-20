@@ -31,7 +31,7 @@ struct VOut {
   // x: u (0..1), y: v (0 = top crest -> 1 = lower shoulder)
   @location(0) uvCoord: vec2<saf16>,
   // x: glowScale * 0.58, y: crimsonMix, z: phase01, w: sunSideBias (-1..1)
-  @location(1) @interpolate(flat) summitMeta: savec4,
+  @location(1) @interpolate(flat, either) summitMeta: savec4,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;

@@ -18,10 +18,10 @@ const TREE_PARAMS_WIND_ANCHOR = '  wind: vec4<f32>,';
 const TREE_PARAMS_WIND_HOOKED = '  wind: vec4<f32>,\n  windOrigin: vec4<f32>,';
 const TREE_POS_ANCHOR = '  @builtin(position) clipPos: vec4<f32>,';
 const TREE_POS_INVARIANT = '  @invariant @builtin(position) clipPos: vec4<f32>,';
-const TREE_MESH_VOUT_ANCHOR = '  @location(4) @interpolate(flat) fadeCode: f32,';
+const TREE_MESH_VOUT_ANCHOR = '  @location(4) @interpolate(flat, either) fadeCode: f32,';
 const TREE_MESH_VOUT_HOOKED = [
   '  @location(3) camRelPos: vec3<f32>,',
-  '  @location(4) @interpolate(flat) fadeCode: f32,',
+  '  @location(4) @interpolate(flat, either) fadeCode: f32,',
 ].join('\n');
 const TREE_MESH_WIND_ANCHOR = [
   '  let ds = inst.posScale.x + ls;',
@@ -52,10 +52,10 @@ const TREE_MESH_CALL_HOOKED = [
   '  let viewDir = -in.camRelPos * invDist;',
   '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, frondN, in.shadeData.x, frondBack, viewDir, distM, in.camRelPos, in.clipPos.xy * frame.internalSize.zw, in.clipPos.w) + duskBoost, 1.0);',
 ].join('\n');
-const TREE_IMP_VOUT_ANCHOR = '  @location(3) @interpolate(flat) lightParams: vec2<f32>,';
+const TREE_IMP_VOUT_ANCHOR = '  @location(3) @interpolate(flat, either) lightParams: vec2<f32>,';
 const TREE_IMP_VOUT_HOOKED = [
-  '  @location(3) @interpolate(flat) lightParams: vec2<f32>,',
-  '  @location(4) @interpolate(flat) hookViewDirDist: vec4<f32>,',
+  '  @location(3) @interpolate(flat, either) lightParams: vec2<f32>,',
+  '  @location(4) @interpolate(flat, either) hookViewDirDist: vec4<f32>,',
   '  @location(5) camRelPos: vec3<f32>,',
 ].join('\n');
 const TREE_IMP_WIND_ANCHOR =
@@ -217,11 +217,11 @@ struct TreeImpPrepassVOut {
   @location(0) quadUv: vec2<f32>,
   @location(1) prevUvNum: vec3<f32>,
   // x: cos(yaw), y: sin(yaw), z: sin(theta), w: cos(theta)
-  @location(2) @interpolate(flat) rotTrig: vec4<f32>,
+  @location(2) @interpolate(flat, either) rotTrig: vec4<f32>,
   // x: continuous azimuth in [0, 1), y: elevT (0..1), z: signed fadeCode, w: distM
-  @location(3) @interpolate(flat) impMeta: vec4<f32>,
-  @location(4) @interpolate(flat) farOct: vec2<f32>,
-  @location(5) @interpolate(flat) instPhase: f32,
+  @location(3) @interpolate(flat, either) impMeta: vec4<f32>,
+  @location(4) @interpolate(flat, either) farOct: vec2<f32>,
+  @location(5) @interpolate(flat, either) instPhase: f32,
 };
 
 struct TreeImpPrepassOut {

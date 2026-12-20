@@ -850,8 +850,8 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
     for (const wgsl of [ECOLOGY_SHADER_WGSL, ECOLOGY_SHADER_F16_WGSL]) {
       const noComments = wgsl.replace(/\/\/[^\n]*/g, '');
       expect(noComments).toContain('@location(0) uv: ecovec2,');
-      expect(noComments).toContain('@location(1) @interpolate(flat) color: ecovec3,');
-      expect(noComments).toContain('@location(2) @interpolate(flat) shape: ecof16,');
+      expect(noComments).toContain('@location(1) @interpolate(flat, either) color: ecovec3,');
+      expect(noComments).toContain('@location(2) @interpolate(flat, either) shape: ecof16,');
       expect(noComments).toContain('fn ecoSafeF16Vec3(');
       expect(noComments).toContain('inverseSqrt(max(dist2, 1e-8))');
       expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);

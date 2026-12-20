@@ -54,7 +54,7 @@ struct VOut {
   @location(1) shadedAlbedo: vec3<f32>,
   // x: isLeaf, y: precomputed backScatter
   @location(2) shadeData: vec2<f32>,
-  @location(4) @interpolate(flat) fadeCode: f32,
+  @location(4) @interpolate(flat, either) fadeCode: f32,
   // xyz: object-space leaf tuft cell coord, w: leaf retention threshold (1.0 = keep all)
   @location(5) leafCellAndKeep: vec4<f32>,
   // xyz: unit vector toward camera, w: distance in metres

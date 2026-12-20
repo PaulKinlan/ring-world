@@ -39,7 +39,7 @@ struct WarpStreaksUniforms {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: wsvec2,
-  @location(1) @interpolate(flat) colorGain: wsvec3,
+  @location(1) @interpolate(flat, either) colorGain: wsvec3,
 };
 
 fn wsHashU32(n: u32) -> f32 {

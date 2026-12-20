@@ -210,10 +210,10 @@ struct ModelVOut {
   @location(1) normal: vec3<f32>,
   @location(3) masks: mvec4,
   @location(4) modelPos: vec3<f32>,
-  @location(5) @interpolate(flat) inst: vec3<f32>, // keepLo, keepHi, tintSeed
-  @location(6) @interpolate(flat) up: mvec3, // the ring's local up at the instance
-  @location(7) @interpolate(flat) roles: u32, // the model's material role word
-  @location(8) @interpolate(flat) jitMul: mvec3, // hoisted per-instance tint multiplier
+  @location(5) @interpolate(flat, either) inst: vec3<f32>, // keepLo, keepHi, tintSeed
+  @location(6) @interpolate(flat, either) up: mvec3, // the ring's local up at the instance
+  @location(7) @interpolate(flat, either) roles: u32, // the model's material role word
+  @location(8) @interpolate(flat, either) jitMul: mvec3, // hoisted per-instance tint multiplier
 };
 
 @vertex
@@ -706,7 +706,7 @@ fn fsFade(in: ModelVOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f
 const CASTER_WGSL = /* wgsl */ `
 struct ModelCasterOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) @interpolate(flat) fade: f32,
+  @location(0) @interpolate(flat, either) fade: f32,
 };
 
 @vertex

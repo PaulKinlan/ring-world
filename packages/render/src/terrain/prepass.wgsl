@@ -9,7 +9,7 @@ struct PrepassVOut {
   @location(3) cylAndMorph: vec3<f32>,
   // xy: waterClearanceM, waterMask; z: unwrapped Option B cylinder sBandCoord
   @location(4) waterState: vec3<f32>,
-  @location(5) @interpolate(flat) layerInfo: vec2<u32>,
+  @location(5) @interpolate(flat, either) layerInfo: vec2<u32>,
   @location(6) prevClip: vec4<f32>,
   @location(7) digSUH: vec3<f32>,
   @location(8) rimFaceSign: f32,
@@ -246,7 +246,7 @@ struct PrepassLeanVOut {
   @location(3) prevUvClip: vec3<f32>,
   // x: waterClearanceM, y: waterMask
   @location(4) waterState: vec2<f32>,
-  @location(5) @interpolate(flat) layerInfo: vec2<u32>,
+  @location(5) @interpolate(flat, either) layerInfo: vec2<u32>,
 };
 
 @vertex
