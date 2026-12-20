@@ -1049,7 +1049,9 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
       expect(CRAFT_SHADER_WGSL).toContain('override C_HAS_WASH: bool = true;');
       expect(CRAFT_SHADER_WGSL).toContain('override C_REDUCED_MOTION: bool = false;');
       expect(CRAFT_SHADER_WGSL).toContain('override C_TRAIL_KIND: u32 = 0u;');
-      expect(CRAFT_SHADER_WGSL).toContain('@location(1) @interpolate(flat, either) colorAlpha: vec4<f32>,');
+      expect(CRAFT_SHADER_WGSL).toContain(
+        '@location(1) @interpolate(flat, either) colorAlpha: vec4<f32>,',
+      );
       expect(CRAFT_SHADER_WGSL).toContain('if (peak * longTaper <= 0.002)');
 
       interface PipeCall {

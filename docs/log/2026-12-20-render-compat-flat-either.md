@@ -42,3 +42,12 @@ so nothing was left out.
 - No bench baseline moves: there is no GPU here. `flat, either` lets the driver pick any
   vertex, which is the same cost or cheaper than `first`.
 - `pnpm check`: result recorded on the pull request.
+
+## Follow-ups from the first `pnpm check`
+
+- Two shader hash locks (`clouds/pass-split.test.ts`, `sky-delighters/pass-split.test.ts`)
+  updated to the new WGSL text; `craft.test.ts` reformatted.
+- Bundle budget: the Frame-1 `default-passes` chunk went from 187,984 to 188,011 B gz (+27 B)
+  against a 188,000 ceiling. Ceiling raised to 188,100 with the reason in
+  `tools/check/src/ratchets/bundle-budget.ts`. Writing `flat,either` without the space only
+  saves 4 B gz, so it was not worth the odd spelling.
