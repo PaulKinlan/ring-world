@@ -103,20 +103,24 @@ export async function handleBuildBrain(
       }
     };
     if (warm) return json(await finish(() => {}));
+    let cancelled = false;
     return new Response(
       new ReadableStream<Uint8Array>({
-        async start(controller) {
+        start(controller) {
           const send = (value: unknown) =>
             controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
-          try {
-            send(await finish(send));
-          } catch {
-            if (controller.desiredSize !== null) send(failure);
-          } finally {
-            if (controller.desiredSize !== null) controller.close();
-          }
+          // Don't return the pending provider promise from start: cancellation
+          // must be able to abort the fetch before the final usage frame.
+          void finish(send)
+            .catch(() => failure)
+            .then((result) => {
+              if (cancelled) return;
+              send(result);
+              controller.close();
+            });
         },
         cancel() {
+          cancelled = true;
           abort.abort();
         },
       }),

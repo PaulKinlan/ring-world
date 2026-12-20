@@ -144,6 +144,50 @@ it('rejects unowned, unflagged, foreign, shared capture and hostile card inputs 
   expect(db.prepare('SELECT * FROM sidekick_build_daily').all()).toHaveLength(0);
 });
 
+it('accepts only inline solo captures for a bound refinement and filters non-modify steps', async () => {
+  const { body, post, provider } = await setup();
+  const capture = 'data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA';
+  const refine = {
+    ...body,
+    command: 'Fix the selected build',
+    card: `${body.card}\n@selected: 2 m circle, rock, slope 0 deg, build 2x2x1.5 m, 1 part`,
+    captures: [capture],
+  };
+  expect((await post(refine, undefined, { Referer: `${origin}/w/shared` })).status).toBe(400);
+  expect((await post({ ...refine, captures: ['https://other.test/image.webp'] })).status).toBe(400);
+  expect((await post({ ...refine, captures: [capture, capture, capture] })).status).toBe(400);
+  expect(provider).not.toHaveBeenCalled();
+  const modify = { kind: 'modify', target: '@selected', op: 'rotate', turns: 1 };
+  provider.mockResolvedValueOnce(
+    new Response(delta(`${JSON.stringify(step)}\n${JSON.stringify(modify)}`) + end),
+  );
+  const response = await post(refine);
+  const lines = (await response.text())
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  expect(lines).toEqual([modify, expect.objectContaining({ kind: 'usage', skipped: 1 })]);
+  expect(String(provider.mock.calls[0]?.[1].body)).toContain(capture);
+});
+
+it('aborts a pending provider on client cancellation without releasing reserved spend', async () => {
+  const { body, post, provider, db } = await setup();
+  provider.mockImplementationOnce(
+    async (_, init) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            init.signal?.addEventListener('abort', () => controller.error(new Error('aborted')));
+          },
+        }),
+      ),
+  );
+  const result = await post(body);
+  await result.body?.cancel();
+  expect(provider.mock.calls[0]?.[1].signal?.aborted).toBe(true);
+  expect(db.prepare('SELECT micros FROM sidekick_build_daily').get()?.micros).toBeGreaterThan(0);
+});
+
 it('charges warm against the same cap and admits only one racing last job', async () => {
   const { address, body, post, provider, db } = await setup();
   provider.mockResolvedValueOnce(

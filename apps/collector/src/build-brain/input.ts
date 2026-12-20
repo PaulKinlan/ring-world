@@ -7,7 +7,7 @@ const agent = /^agent-\d{1,4}: (walk|fly), (idle|running|stuck|blocked)$/;
 const contact =
   /^(landmark|agent|player|cairn|echo_stone|thermal|acoustic)-\d{1,4}: \d{1,10} m, relative -?\d{1,3} deg$/;
 const binding =
-  /^(@player|@target|@selected|@place:place-\d{1,4}|feature:feature-\d{1,4}): \d{1,6} m circle, (grass|sand|rock|snow|water|foundation|unknown), slope \d{1,2} deg(, (peak|ridge|canyon|basin|vista|shore|waterfall))?(, build \d{1,5}(?:\.\d)?x\d{1,5}(?:\.\d)?x\d{1,5}(?:\.\d)? m, \d{1,5} parts?)?$/;
+  /^(@player|@target|@selected|@place:place-\d{1,4}|feature:feature-\d{1,4}): \d{1,6} m circle, (grass|sand|rock|snow|water|foundation|unknown), slope \d{1,2} deg(, (peak|ridge|canyon|basin|vista|shore|waterfall))?(?<summary>, build \d{1,5}(?:\.\d)?x\d{1,5}(?:\.\d)?x\d{1,5}(?:\.\d)? m, \d{1,5} parts?)?$/;
 const dig = 'terrain.dig, terrain.fill, terrain.flatten, terrain.smooth: reshape a bound area';
 
 function bindings(card: string) {
@@ -18,7 +18,7 @@ function bindings(card: string) {
   for (const line of rest) {
     if (line === dig || contact.test(line)) continue;
     const match = binding.exec(line);
-    if (!match?.[1] || (match[1] === '@selected') !== Boolean(match[4])) return null;
+    if (!match?.[1] || (match[1] === '@selected') !== Boolean(match.groups?.summary)) return null;
     refs.add(match[1]);
   }
   return refs;
@@ -34,11 +34,32 @@ function webp(value: unknown): value is string {
     return false;
   try {
     const data = atob(value.slice(23));
-    return (
-      data.startsWith('RIFF') &&
-      data.slice(8, 16).match(/^WEBPVP8[ LX]$/) !== null &&
-      !data.includes('ANIM')
-    );
+    if (!data.startsWith('RIFF') || data.slice(8, 12) !== 'WEBP' || btoa(data) !== value.slice(23))
+      return false;
+    const bytes = new DataView(Uint8Array.from(data, (ch) => ch.charCodeAt(0)).buffer);
+    if (bytes.getUint32(4, true) + 8 !== data.length) return false;
+    // Skip only structural/alpha chunks. No EXIF, text, animation or
+    // trailing payload. Check the actual coded dimensions, not only VP8X.
+    for (let offset = 12; offset < data.length; ) {
+      const kind = data.slice(offset, offset + 4);
+      const size = bytes.getUint32(offset + 4, true);
+      const start = offset + 8;
+      offset = start + size + (size % 2);
+      if (kind === 'ALPH') continue;
+      if (kind === 'VP8X' && size === 10 && (bytes.getUint8(start) & ~16) === 0) continue;
+      if (offset !== data.length) return false;
+      if (kind === 'VP8 ' && size >= 10 && data.slice(start + 3, start + 6) === '\x9d\x01\x2a') {
+        const width = bytes.getUint16(start + 6, true) & 0x3fff;
+        const height = bytes.getUint16(start + 8, true) & 0x3fff;
+        return width > 0 && width <= 512 && height > 0 && height <= 512;
+      }
+      if (kind === 'VP8L' && size >= 5 && bytes.getUint8(start) === 47) {
+        const bits = bytes.getUint32(start + 1, true);
+        return (bits & 0x3fff) < 512 && ((bits >>> 14) & 0x3fff) < 512;
+      }
+      return false;
+    }
+    return false;
   } catch {
     return false;
   }
