@@ -59,6 +59,7 @@ export function clonePartRecord(p: BuildingPartRecord): BuildingPartRecord {
   return {
     id: p.id,
     kind: p.kind,
+    ...(p.mat !== undefined ? { mat: p.mat } : {}),
     kindId: p.kindId,
     pos: { ts0: p.pos.ts0, s: p.pos.s, u: p.pos.u, h: p.pos.h },
     yawRad: p.yawRad,
@@ -79,6 +80,7 @@ export function serializePartRecord(p: BuildingPartRecord): BuildingSerializedPa
   return {
     id: p.id,
     kind: p.kind,
+    ...(p.mat !== undefined ? { mat: p.mat } : {}),
     pos: { ts0: p.pos.ts0, s: p.pos.s, u: p.pos.u, h: p.pos.h },
     yawRad: p.yawRad,
     scaleX: p.scaleX,
@@ -105,6 +107,7 @@ export function cloneBuildingOp(op: BuildingOp): BuildingOp {
       part: {
         id: p.id,
         kind: p.kind,
+        ...(p.mat !== undefined ? { mat: p.mat } : {}),
         pos: { ts0: p.pos.ts0, s: p.pos.s, u: p.pos.u, h: p.pos.h },
         yawRad: p.yawRad,
         scaleX: p.scaleX,
@@ -134,6 +137,7 @@ export function recordFromSerialized(part: BuildingSerializedPart): BuildingPart
   return {
     id: part.id,
     kind: part.kind,
+    ...(part.mat !== undefined ? { mat: part.mat } : {}),
     kindId: spec.kindId,
     pos: { ts0: part.pos.ts0, s: part.pos.s, u: part.pos.u, h: part.pos.h },
     yawRad: part.yawRad,
@@ -279,6 +283,7 @@ export function createBuildingInstanceBuffer(
     h: new Float32Array(cap),
     yawRad: new Float32Array(cap),
     partKindId: new Uint8Array(cap),
+    mat: new Uint8Array(cap),
     scaleX: new Float32Array(cap),
     scaleY: new Float32Array(cap),
     scaleZ: new Float32Array(cap),
