@@ -213,7 +213,6 @@ describe('shared-edits player-tools bridge (#6195)', () => {
         entityId: `bld-${kind}`,
         clientOpId: `op-${kind}`,
       });
-      if (!op) throw new Error(`Missing legacy mapping for ${kind}`);
       const parsed = sharedOpToBuildingPlace({
         ...op,
         action: op.action as 'place',
@@ -233,15 +232,6 @@ describe('shared-edits player-tools bridge (#6195)', () => {
       expect(parsed?.yawDeg).toBe(90);
     }
 
-    expect(
-      buildingPlaceToSharedOp({
-        kind: 'arch',
-        pos,
-        yawDeg: 0,
-        entityId: 'bld-arch',
-        clientOpId: 'op-arch',
-      }),
-    ).toBeNull();
     const rem = buildingRemoveToSharedOp({
       pos,
       entityId: 'bld-1',

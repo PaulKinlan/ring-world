@@ -1,13 +1,7 @@
 import type { BuildingRenderItem } from '../types.ts';
 
 type Size = readonly [number, number, number];
-// The authored settlement kit has five measured mesh envelopes. The player
-// catalogue is wider, but must not silently extend the site generator's kit.
-export type SitePart = BuildingRenderItem & {
-  kind: 'timber-beam' | 'stone-wall' | 'roof-slate' | 'alloy-strut' | 'shelter-beacon';
-  size: Size;
-  pitchRad: number;
-};
+export type SitePart = BuildingRenderItem & { size: Size; pitchRad: number };
 export type Family = 'water-house' | 'ridge-relay' | 'flood-court';
 export type Condition = 'abandoned' | 'intact' | 'repaired';
 type Footprint = { ground: (x: number, y: number) => number };

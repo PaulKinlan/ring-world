@@ -54,7 +54,6 @@ export {
   getBuildingState,
   importWorldBuildingSnapshot,
   isBuildingSiteOnOptionBWindow,
-  isValidBuildingMaterial,
   isValidBuildingPartKind,
   MAX_BUILDING_PLACE_REACH_M,
   normaliseBuildingPosSafe,

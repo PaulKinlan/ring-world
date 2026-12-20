@@ -14,21 +14,6 @@ export const BUILDING_PART_KINDS = [
   'roof-slate',
   'alloy-strut',
   'shelter-beacon',
-  'floor',
-  'stair',
-  'door-frame',
-  'window-wall',
-  'arch',
-  'post',
-  'fence',
-  'railing',
-  'bridge-deck',
-  'lamp',
-  'roof-ridge',
-  'ramp',
-  'column',
-  'platform',
-  'canopy',
 ] as const;
 
 export type BuildingPartKind = (typeof BUILDING_PART_KINDS)[number];
@@ -39,21 +24,6 @@ export const BUILDING_PART_KIND_ID: Readonly<Record<BuildingPartKind, number>> =
   'roof-slate': 2,
   'alloy-strut': 3,
   'shelter-beacon': 4,
-  floor: 5,
-  stair: 6,
-  'door-frame': 7,
-  'window-wall': 8,
-  arch: 9,
-  post: 10,
-  fence: 11,
-  railing: 12,
-  'bridge-deck': 13,
-  lamp: 14,
-  'roof-ridge': 15,
-  ramp: 16,
-  column: 17,
-  platform: 18,
-  canopy: 19,
 };
 
 export const BUILDING_MAX_PARTS = 512;
@@ -74,7 +44,6 @@ export type BuildingAuthorKind = 'human' | 'agent';
 
 export interface BuildingPartSpec {
   readonly kind: BuildingPartKind;
-  readonly materials: readonly string[];
   readonly kindId: number;
   readonly label: string;
   readonly sizeS: number;
@@ -88,7 +57,6 @@ export interface BuildingPartSpec {
 export interface BuildingPartRecord {
   readonly id: number;
   readonly kind: BuildingPartKind;
-  readonly mat?: number;
   readonly kindId: number;
   readonly pos: RingPos;
   readonly yawRad: number;
@@ -111,7 +79,6 @@ export interface BuildingPartRecord {
 
 export interface BuildingPlaceRequest {
   readonly kind: BuildingPartKind;
-  readonly mat?: number;
   readonly pos: Readonly<RingPos>;
   readonly yawRad?: number;
   readonly scaleX?: number;
@@ -161,7 +128,6 @@ export interface BuildingPartInstanceBuffer {
   readonly h: Float32Array;
   readonly yawRad: Float32Array;
   readonly partKindId: Uint8Array;
-  readonly mat?: Uint8Array;
   readonly scaleX: Float32Array;
   readonly scaleY: Float32Array;
   readonly scaleZ: Float32Array;
@@ -189,7 +155,6 @@ export interface BuildingStateSnapshot {
 export interface BuildingSerializedPart {
   readonly id: number;
   readonly kind: BuildingPartKind;
-  readonly mat?: number;
   readonly pos: RingPos;
   readonly yawRad: number;
   readonly scaleX: number;

@@ -252,9 +252,7 @@ export function dispatchSharedToolOp(
 }
 
 const LOCAL_TO_SHARED_BUILD: Readonly<
-  Partial<
-    Record<BuildingPartKind, { readonly partKind: BuildPartKind; readonly material: BuildMaterial }>
-  >
+  Record<BuildingPartKind, { readonly partKind: BuildPartKind; readonly material: BuildMaterial }>
 > = {
   'stone-wall': { partKind: 'wall', material: 'stone' },
   'timber-beam': { partKind: 'floor', material: 'timber' },
@@ -300,11 +298,8 @@ export function buildingPlaceToSharedOp(opts: {
   readonly yawDeg: number;
   readonly entityId: string;
   readonly clientOpId: string;
-  readonly mat?: number;
-}): SharedEditOpInput | null {
-  if (!Object.hasOwn(LOCAL_TO_SHARED_BUILD, opts.kind) || (opts.mat ?? 0) !== 0) return null;
+}): SharedEditOpInput {
   const mapped = LOCAL_TO_SHARED_BUILD[opts.kind];
-  if (!mapped) return null;
   return {
     kind: 'build',
     action: 'place',

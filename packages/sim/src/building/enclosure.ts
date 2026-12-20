@@ -49,21 +49,6 @@ export const BUILDING_PART_WEAR_FACTOR: Readonly<Record<BuildingPartKind, number
   'roof-slate': 0.65,
   'alloy-strut': 0.35,
   'shelter-beacon': 0.45,
-  floor: 1,
-  stair: 0.9,
-  'door-frame': 0.85,
-  'window-wall': 0.7,
-  arch: 0.6,
-  post: 1,
-  fence: 1,
-  railing: 0.55,
-  'bridge-deck': 0.8,
-  lamp: 0.45,
-  'roof-ridge': 0.65,
-  ramp: 0.85,
-  column: 0.6,
-  platform: 0.7,
-  canopy: 0.95,
 });
 
 /** Valid ring-gravity clamp bounds for variable-G structural load calculations (`0.2g..2.5g`). */

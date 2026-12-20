@@ -1,5 +1,3 @@
-import { BUILDING_VERTEX_FLOATS, type BuildingMeshBuffers } from './types.ts';
-
 // Centre, half extents, taper, accent mask and roughness. Both geometry backends
 // consume the same authored solids. Each prism emits 24 vertices and 36 indices.
 type Prism = readonly [
@@ -183,43 +181,3 @@ export const PART_PRISMS: readonly (readonly Prism[])[] = [
     block(0, 0, 2.37, 0.42, 0.42, 0.03, 0.68, 0.95),
   ],
 ];
-
-/** Bake affine changes into the static vertex buffer once, not per instance. */
-export function finishMesh(mesh: BuildingMeshBuffers): BuildingMeshBuffers {
-  const v = mesh.vertices;
-  for (const range of mesh.ranges) {
-    if (range.kind !== 'arch' && range.kind !== 'ramp') continue;
-    const start = range.baseVertex * BUILDING_VERTEX_FLOATS;
-    for (let p = 0; p < range.indexCount / 36; p++) {
-      if (range.kind === 'arch' && p < 2) continue;
-      const angle = ((p - 6) * Math.PI) / 9;
-      const c = Math.cos(angle),
-        s = Math.sin(angle);
-      for (let j = 0; j < 24; j++) {
-        const i = start + (24 * p + j) * BUILDING_VERTEX_FLOATS;
-        const x = v[i] ?? 0,
-          y = v[i + 1] ?? 0,
-          z = v[i + 2] ?? 0;
-        const nx = v[i + 4] ?? 0,
-          ny = v[i + 5] ?? 0,
-          nz = v[i + 6] ?? 0;
-        if (range.kind === 'arch') {
-          v[i] = c * x + s * (z + 0.86);
-          v[i + 2] = 1.4 - s * x + c * (z + 0.86);
-          v[i + 4] = c * nx + s * nz;
-          v[i + 6] = c * nz - s * nx;
-        } else {
-          const slope = 0.665;
-          v[i + 2] = z + slope * (y + 1);
-          // Inverse transpose of the shear, renormalized.
-          const dy = ny - slope * nz;
-          const l = Math.hypot(nx, dy, nz);
-          v[i + 4] = nx / l;
-          v[i + 5] = dy / l;
-          v[i + 6] = nz / l;
-        }
-      }
-    }
-  }
-  return mesh;
-}

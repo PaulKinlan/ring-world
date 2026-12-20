@@ -2,7 +2,6 @@
 export {
   BUILDING_PART_SPECS,
   getBuildingPartSpec,
-  isValidBuildingMaterial,
   isValidBuildingPartKind,
 } from './catalog.ts';
 export {

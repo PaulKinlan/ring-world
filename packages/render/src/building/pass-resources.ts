@@ -249,7 +249,7 @@ export function computeBuildingSpecKey(
   visible: number,
 ): number {
   const hasAmbient = ambient.gtaoStrength > 0;
-  const hasBeacon = (scratch.partCounts[4] ?? 0) > 0 || (scratch.partCounts[14] ?? 0) > 0;
+  const hasBeacon = (scratch.partCounts[4] ?? 0) > 0;
   const largeRing = ring.radiusM >= 1e6 && drawDistanceM <= 1000;
 
   const needsPitchCheck = batch.pitchRad !== undefined;

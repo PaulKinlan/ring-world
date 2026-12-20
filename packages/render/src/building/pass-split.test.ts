@@ -8,9 +8,8 @@ import * as passModule from './pass.ts';
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const MODULES = ['pass.ts', 'pass-shared.ts', 'pass-resources.ts'] as const;
 
-// #7188: the lamp shares the beacon's emissive core in both shader variants.
-const EXPECTED_F32_SHA256 = 'b9690bf60a9c2c1501cf5c10b57f3c2d7c3cdc7efe3bb95f0d83f81a3559fdbe';
-const EXPECTED_F16_SHA256 = '9e4fa924cf793eff47b08310932976ae47e0beeb927a52c11a5d91907d8f9097';
+const EXPECTED_F32_SHA256 = '953f4ade6e2d5741e051b08ad56e1677c0cbf367392a82e938927345a370bb96';
+const EXPECTED_F16_SHA256 = '8cba003d333539cc83d75a2e0c7593a6c3dba5c4b6bb4c04ce37f2b94c473132';
 
 function sha256(text: string): string {
   return crypto.createHash('sha256').update(text).digest('hex');

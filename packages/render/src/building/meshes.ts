@@ -1,5 +1,4 @@
-import { finishMesh, PART_PRISMS } from './models.ts';
-// Procedural multi-part architectural geometry for all modular building parts (`?flags=building`, #1366).
+// Procedural multi-part architectural geometry for all 5 modular building parts (`?flags=building`, #1366).
 // Emits one shared static indexed vertex/index buffer with verified outward clockwise winding
 // (`frontFace: 'cw'`).
 import {
@@ -122,6 +121,49 @@ function pushPrism(
   pushQuad(b, b3, b0, t0, t3, sideNorm(b3, b0, t3), accent, rough);
 }
 
+function buildTimberBeam(b: MeshBuilder): void {
+  // Heavy mortised timber beam (2.1 m span along x) + dark iron clamp collars at both ends.
+  pushPrism(b, 0, 0, 0.14, 1.05, 0.14, 0.14, 0.94, 0.88, 0.08, 0.78);
+  pushPrism(b, -0.82, 0, 0.14, 0.1, 0.16, 0.16, 1.0, 1.0, 0.82, 0.42);
+  pushPrism(b, 0.82, 0, 0.14, 0.1, 0.16, 0.16, 1.0, 1.0, 0.82, 0.42);
+}
+
+function buildStoneWall(b: MeshBuilder): void {
+  // Stepped masonry plinth + thick battered wall block + decorative coping cornice.
+  pushPrism(b, 0, 0, 0.14, 1.02, 0.28, 0.14, 0.96, 0.9, 0.15, 0.88);
+  pushPrism(b, 0, 0, 1.24, 0.98, 0.21, 0.96, 0.98, 0.94, 0.05, 0.84);
+  pushPrism(b, 0, 0, 1.56, 1.0, 0.23, 0.07, 1.0, 1.0, 0.72, 0.65);
+  pushPrism(b, 0, 0, 2.3, 1.04, 0.26, 0.1, 0.94, 0.88, 0.45, 0.72);
+}
+
+function buildRoofSlate(b: MeshBuilder): void {
+  // Pitched overlapping stepped roof deck (2.2 m x 2.2 m) + central ridge rib.
+  pushPrism(b, 0, 0, 0.08, 1.1, 1.1, 0.08, 0.96, 0.96, 0.1, 0.74);
+  pushPrism(b, 0, -0.32, 0.22, 1.08, 0.48, 0.07, 0.95, 0.86, 0.35, 0.68);
+  pushPrism(b, 0, 0.32, 0.22, 1.08, 0.48, 0.07, 0.95, 0.86, 0.35, 0.68);
+  pushPrism(b, 0, 0, 0.35, 1.12, 0.16, 0.07, 0.92, 0.72, 0.78, 0.52);
+}
+
+function buildAlloyStrut(b: MeshBuilder): void {
+  // Brushed structural builder-alloy brace with dual end gusset flanges and tapered web.
+  pushPrism(b, -0.88, 0, 0.06, 0.22, 0.24, 0.06, 0.85, 0.85, 0.75, 0.34);
+  pushPrism(b, 0.88, 0, 0.06, 0.22, 0.24, 0.06, 0.85, 0.85, 0.75, 0.34);
+  pushPrism(b, 0, 0, 0.55, 0.96, 0.09, 0.45, 0.84, 0.78, 0.9, 0.28);
+}
+
+function buildShelterBeacon(b: MeshBuilder): void {
+  // Ground hearth/shelter beacon pylon: stone pedestal + 4 cage struts + warm glowing core + cap.
+  pushPrism(b, 0, 0, 0.14, 0.36, 0.36, 0.14, 0.86, 0.86, 0.2, 0.82);
+  // Warm beacon core (`accent = 1.0` triggers enclosed warm hearth glow in shader).
+  pushPrism(b, 0, 0, 0.78, 0.15, 0.15, 0.34, 0.82, 0.82, 1.0, 0.22);
+  // 4 cage ribs framing the core cleanly without blocking sightlines.
+  pushPrism(b, -0.22, -0.22, 0.74, 0.05, 0.05, 0.48, 0.9, 0.9, 0.65, 0.42);
+  pushPrism(b, 0.22, -0.22, 0.74, 0.05, 0.05, 0.48, 0.9, 0.9, 0.65, 0.42);
+  pushPrism(b, 0.22, 0.22, 0.74, 0.05, 0.05, 0.48, 0.9, 0.9, 0.65, 0.42);
+  pushPrism(b, -0.22, 0.22, 0.74, 0.05, 0.05, 0.48, 0.9, 0.9, 0.65, 0.42);
+  pushPrism(b, 0, 0, 1.32, 0.3, 0.3, 0.1, 0.72, 0.72, 0.5, 0.52);
+}
+
 export function buildAllBuildingMeshes(): BuildingMeshBuffers {
   const wasmBuilt = buildAllBuildingMeshesWithWasm();
   if (wasmBuilt) return wasmBuilt;
@@ -129,19 +171,28 @@ export function buildAllBuildingMeshes(): BuildingMeshBuffers {
   const b = createBuilder();
   const ranges: BuildingMeshRange[] = [];
 
+  const builders = [
+    buildTimberBeam,
+    buildStoneWall,
+    buildRoofSlate,
+    buildAlloyStrut,
+    buildShelterBeacon,
+  ];
+
   for (let i = 0; i < BUILDING_PART_COUNT; i++) {
     const kind = BUILDING_PART_KINDS[i] ?? 'stone-wall';
     const baseVertex = b.verts.length / BUILDING_VERTEX_FLOATS;
     const firstIndex = b.indices.length;
     b.base = baseVertex;
-    for (const prism of PART_PRISMS[i] ?? []) pushPrism(b, ...prism);
+    const fn = builders[i];
+    if (fn) fn(b);
     const indexCount = b.indices.length - firstIndex;
     ranges.push({ kind, kindId: i, firstIndex, indexCount, baseVertex });
   }
 
-  return finishMesh({
+  return {
     vertices: new Float32Array(b.verts),
     indices: new Uint16Array(b.indices),
     ranges,
-  });
+  };
 }

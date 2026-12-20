@@ -6,7 +6,6 @@ import {
   BUILDING_PART_KINDS,
   type BuildingPartKind,
   type BuildingPartRecord,
-  isValidBuildingMaterial,
 } from './types.ts';
 
 export interface BuildingRingSave {
@@ -54,8 +53,6 @@ function sanitizePart(raw: unknown): BuildingPartRecord | null {
   if (!Number.isFinite(ts0 + s + u + h) || Math.abs(ts0) > Number.MAX_SAFE_INTEGER) return null;
 
   const kind = rawKind as BuildingPartKind;
-  const mat = ownField(r, 'mat');
-  if (!isValidBuildingMaterial(kind, mat)) return null;
   const rawId = ownField(r, 'id');
   const parsedId =
     typeof rawId === 'number' && Number.isFinite(rawId) && rawId > 0
@@ -72,7 +69,6 @@ function sanitizePart(raw: unknown): BuildingPartRecord | null {
     id: validId,
     kind,
     kindId: BUILDING_PART_KIND_ID[kind],
-    ...(mat !== undefined ? { mat } : {}),
     pos: { ts0, s, u, h },
     yawRad: finiteOr(ownField(r, 'yawRad'), 0),
     scaleX: Math.max(0.25, Math.min(8, finiteOr(ownField(r, 'scaleX'), 1))),

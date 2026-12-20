@@ -1,22 +1,35 @@
 ;; Synchronously compilable (<= 4,096 B), zero-import fixed-width SIMD WAT/WASM kernel for `@arcward/render`
 ;; `?flags=building` (#1366):
 ;;   1. `cull_reset` / `cull_chunk` / `pack_visible` / `pack_building_batch`:
-;;      f64x2 SIMD ring-seam wrapping `deltaPosS` & distance culling, prefix-sum `kindId` (0..19)
+;;      f64x2 SIMD ring-seam wrapping `deltaPosS` & distance culling, prefix-sum `kindId` (0..4)
 ;;      bucketing, and f32x4 SIMD 64 B GPU instance buffer packing.
 ;;   2. `mesh_reset` / `mesh_set_base` / `mesh_push_prism`: outward CW procedural part geometry.
 (module
   ;; 8 pages = 524,288 B static layout (no memory.grow, -50% vs 16 pages):
-  ;;   0..263      : f32[66] default and finish tints, initialized by host
-  ;;   272..275    : i32 visibleCount
-  ;;   288..767    : six i32[20] arrays: solid counts/offsets/cursors, then ghost equivalents
-  ;;   768..779    : i32 vertFloatsCount, idxCount, baseVert
+  ;;   0..59        : f32[15] DEFAULT_PART_TINTS (5 * 3)
+  ;;   64..95       : i32[5]  partCounts (+ pad)
+  ;;   96..115      : i32[5]  partOffsets
+  ;;   128..147     : i32[5]  partCursors
+  ;;   160..171     : i32     vertFloatsCount, idxCount, baseVert
+  ;;   176..207     : i32[5]  ghostCounts (+ pad)
+  ;;   208..227     : i32[5]  ghostOffsets
+  ;;   240..259     : i32[5]  ghostCursors
+  ;;   272..275     : i32     visibleCount
   ;;   1024..263167 : aliased (256 KiB):
   ;;     - Pass 1: IN_TS0 (1024), IN_S (33792), IN_U (66560) f64[4096]
-  ;;     - Mesh:   MESH_VERTS f32[49152] (1024), MESH_INDICES u16[32768] (197632)
+  ;;     - Mesh:   MESH_VERTS f32[8192] (1024), MESH_INDICES u16[2048] (33792)
   ;;     - Pass 2: OUT_INST f32[4096 * 16] (1024)
   ;;   263168..472063: persistent input columns (CAP = 4096)
   ;;   472064..521215: B_IDX (472064), B_DS (488448), B_DU (504832) [4096]
   (memory (export "mem") 8 8)
+
+  (data (i32.const 0)
+    "\8f\c2\75\3e\0a\d7\23\3e\ec\51\b8\3d" ;; 0: timber-beam [0.24, 0.16, 0.09]
+    "\7b\14\ae\3e\0a\d7\a3\3e\e1\7a\94\3e" ;; 1: stone-wall  [0.34, 0.32, 0.29]
+    "\ec\51\38\3e\3d\0a\57\3e\00\00\80\3e" ;; 2: roof-slate  [0.18, 0.21, 0.25]
+    "\ec\51\b8\3e\5c\8f\c2\3e\3d\0a\d7\3e" ;; 3: alloy-strut [0.36, 0.38, 0.42]
+    "\b8\1e\85\3e\8f\c2\75\3e\ae\47\61\3e" ;; 4: beacon      [0.26, 0.24, 0.22]
+  )
 
   (func $is_finite_f64 (param $x f64) (result i32)
     (f64.eq (f64.sub (local.get $x) (local.get $x)) (f64.const 0.0))
@@ -57,9 +70,8 @@
     (local $kId i32) (local $pMode i32) (local $cursorAddr i32) (local $vis i32)
     (local.set $vis (i32.load (i32.const 272)))
     (local.set $kId (i32.load8_u (i32.add (i32.const 459776) (local.get $localIdx))))
-    (local.set $kId (i32.and (local.get $kId) (i32.const 31)))
-    (if (i32.gt_u (local.get $kId) (i32.const 19))
-      (then (local.set $kId (i32.const 19)))
+    (if (i32.gt_u (local.get $kId) (i32.const 4))
+      (then (local.set $kId (i32.const 4)))
     )
     (local.set $pMode
       (if (result i32) (i32.and (local.get $flags) (i32.const 8192))
@@ -72,7 +84,7 @@
     )
     (local.set $cursorAddr
       (i32.add
-        (select (i32.const 528) (i32.const 288)
+        (select (i32.const 176) (i32.const 64)
           (i32.or (i32.eq (local.get $pMode) (i32.const 1)) (i32.eq (local.get $pMode) (i32.const 2)))
         )
         (i32.shl (local.get $kId) (i32.const 2))
@@ -86,8 +98,12 @@
   )
 
   (func $cull_reset (export "cull_reset")
-    (memory.fill (i32.const 288) (i32.const 0) (i32.const 80))
-    (memory.fill (i32.const 528) (i32.const 0) (i32.const 80))
+    (local $z v128)
+    (local.set $z (v128.const i32x4 0 0 0 0))
+    (v128.store (i32.const 64) (local.get $z))
+    (v128.store (i32.const 80) (local.get $z))
+    (v128.store (i32.const 176) (local.get $z))
+    (v128.store (i32.const 192) (local.get $z))
     (i32.store (i32.const 272) (i32.const 0))
   )
 
@@ -272,19 +288,19 @@
     (local.set $running (i32.const 0))
     (local.set $p (i32.const 0))
     (loop $pfx
-      (i32.store (i32.add (i32.const 368) (i32.shl (local.get $p) (i32.const 2))) (local.get $running))
-      (i32.store (i32.add (i32.const 448) (i32.shl (local.get $p) (i32.const 2))) (local.get $running))
-      (local.set $running (i32.add (local.get $running) (i32.load (i32.add (i32.const 288) (i32.shl (local.get $p) (i32.const 2))))))
+      (i32.store (i32.add (i32.const 96) (i32.shl (local.get $p) (i32.const 2))) (local.get $running))
+      (i32.store (i32.add (i32.const 128) (i32.shl (local.get $p) (i32.const 2))) (local.get $running))
+      (local.set $running (i32.add (local.get $running) (i32.load (i32.add (i32.const 64) (i32.shl (local.get $p) (i32.const 2))))))
       (local.set $p (i32.add (local.get $p) (i32.const 1)))
-      (br_if $pfx (i32.lt_s (local.get $p) (i32.const 20)))
+      (br_if $pfx (i32.lt_s (local.get $p) (i32.const 5)))
     )
     (local.set $p (i32.const 0))
     (loop $gpfx
-      (i32.store (i32.add (i32.const 608) (i32.shl (local.get $p) (i32.const 2))) (local.get $running))
-      (i32.store (i32.add (i32.const 688) (i32.shl (local.get $p) (i32.const 2))) (local.get $running))
-      (local.set $running (i32.add (local.get $running) (i32.load (i32.add (i32.const 528) (i32.shl (local.get $p) (i32.const 2))))))
+      (i32.store (i32.add (i32.const 208) (i32.shl (local.get $p) (i32.const 2))) (local.get $running))
+      (i32.store (i32.add (i32.const 240) (i32.shl (local.get $p) (i32.const 2))) (local.get $running))
+      (local.set $running (i32.add (local.get $running) (i32.load (i32.add (i32.const 176) (i32.shl (local.get $p) (i32.const 2))))))
       (local.set $p (i32.add (local.get $p) (i32.const 1)))
-      (br_if $gpfx (i32.lt_s (local.get $p) (i32.const 20)))
+      (br_if $gpfx (i32.lt_s (local.get $p) (i32.const 5)))
     )
 
     (local.set $hasProv (i32.and (local.get $flags) (i32.const 4096)))
@@ -312,9 +328,7 @@
       )
       (local.set $src4 (i32.shl (local.get $src) (i32.const 2)))
       (local.set $kId (i32.load8_u (i32.add (i32.const 459776) (local.get $src))))
-      (local.set $tintBase (i32.shr_u (local.get $kId) (i32.const 5)))
-      (local.set $kId (i32.and (local.get $kId) (i32.const 31)))
-      (if (i32.gt_u (local.get $kId) (i32.const 19)) (then (local.set $kId (i32.const 19))))
+      (if (i32.gt_u (local.get $kId) (i32.const 4)) (then (local.set $kId (i32.const 4))))
       (local.set $pMode
         (if (result i32) (i32.and (local.get $flags) (i32.const 8192))
           (then (i32.load8_u (i32.add (i32.const 467968) (local.get $src))))
@@ -323,7 +337,7 @@
       )
       (if (i32.gt_u (local.get $pMode) (i32.const 3)) (then (local.set $pMode (i32.const 0))))
       (local.set $isGhost (i32.or (i32.eq (local.get $pMode) (i32.const 1)) (i32.eq (local.get $pMode) (i32.const 2))))
-      (local.set $cursorAddr (i32.add (select (i32.const 688) (i32.const 448) (local.get $isGhost)) (i32.shl (local.get $kId) (i32.const 2))))
+      (local.set $cursorAddr (i32.add (select (i32.const 240) (i32.const 128) (local.get $isGhost)) (i32.shl (local.get $kId) (i32.const 2))))
       (local.set $slot (i32.load (local.get $cursorAddr)))
       (i32.store (local.get $cursorAddr) (i32.add (local.get $slot) (i32.const 1)))
       (local.set $base (i32.add (i32.const 1024) (i32.shl (local.get $slot) (i32.const 6))))
@@ -394,8 +408,7 @@
       (local.set $jitter (f32.add (f32.const 1.0) (f32.mul (local.get $seedNorm) (f32.const 0.08))))
 
       ;; tintSheltered: [r, g, b, sheltered] scaled & clamped in f32x4 + stored via v128.store
-      (local.set $tintBase (i32.mul (i32.const 12)
-        (select (i32.add (local.get $tintBase) (i32.const 19)) (local.get $kId) (local.get $tintBase))))
+      (local.set $tintBase (i32.mul (local.get $kId) (i32.const 12)))
       (local.set $rgbVec
         (if (result v128) (local.get $hasProv)
           (then (local.get $provV))
@@ -471,13 +484,13 @@
 
   ;; -------- Procedural building mesh builder (CW outward frontFace) --------
   (func (export "mesh_reset")
-    (i32.store (i32.const 768) (i32.const 0))
-    (i32.store (i32.const 772) (i32.const 0))
-    (i32.store (i32.const 776) (i32.const 0))
+    (i32.store (i32.const 160) (i32.const 0))
+    (i32.store (i32.const 164) (i32.const 0))
+    (i32.store (i32.const 168) (i32.const 0))
   )
 
   (func (export "mesh_set_base")
-    (i32.store (i32.const 776) (i32.div_s (i32.load (i32.const 768)) (i32.const 8)))
+    (i32.store (i32.const 168) (i32.div_s (i32.load (i32.const 160)) (i32.const 8)))
   )
 
   (func $push_vert
@@ -500,7 +513,7 @@
     (if (f32.eq (local.get $len) (f32.const 0.0)) (then (local.set $len (f32.const 1.0))))
     (local.set $inv (f32.div (f32.const 1.0) (local.get $len)))
 
-    (local.set $vf (i32.load (i32.const 768)))
+    (local.set $vf (i32.load (i32.const 160)))
     (local.set $addr (i32.add (i32.const 1024) (i32.shl (local.get $vf) (i32.const 2))))
     (f32.store offset=0 (local.get $addr) (local.get $x))
     (f32.store offset=4 (local.get $addr) (local.get $y))
@@ -510,8 +523,8 @@
     (f32.store offset=20 (local.get $addr) (f32.mul (local.get $ny) (local.get $inv)))
     (f32.store offset=24 (local.get $addr) (f32.mul (local.get $nz) (local.get $inv)))
     (f32.store offset=28 (local.get $addr) (local.get $rough))
-    (i32.store (i32.const 768) (i32.add (local.get $vf) (i32.const 8)))
-    (i32.sub (i32.div_s (local.get $vf) (i32.const 8)) (i32.load (i32.const 776)))
+    (i32.store (i32.const 160) (i32.add (local.get $vf) (i32.const 8)))
+    (i32.sub (i32.div_s (local.get $vf) (i32.const 8)) (i32.load (i32.const 168)))
   )
 
   (func $push_quad
@@ -551,8 +564,8 @@
     (local.set $v2 (call $push_vert (local.get $x2) (local.get $y2) (local.get $z2) (local.get $accent) (local.get $nx) (local.get $ny) (local.get $nz) (local.get $rough)))
     (local.set $v3 (call $push_vert (local.get $x3) (local.get $y3) (local.get $z3) (local.get $accent) (local.get $nx) (local.get $ny) (local.get $nz) (local.get $rough)))
 
-    (local.set $ic (i32.load (i32.const 772)))
-    (local.set $addr (i32.add (i32.const 197632) (i32.shl (local.get $ic) (i32.const 1))))
+    (local.set $ic (i32.load (i32.const 164)))
+    (local.set $addr (i32.add (i32.const 33792) (i32.shl (local.get $ic) (i32.const 1))))
     (if (f32.gt (local.get $dot) (f32.const 0.0))
       (then
         (i32.store16 offset=0 (local.get $addr) (local.get $v0))
@@ -571,7 +584,7 @@
         (i32.store16 offset=10 (local.get $addr) (local.get $v1))
       )
     )
-    (i32.store (i32.const 772) (i32.add (local.get $ic) (i32.const 6)))
+    (i32.store (i32.const 164) (i32.add (local.get $ic) (i32.const 6)))
   )
 
   ;; Side quad (pA, pB, tB, tA) with exact outward normal cross(pB - pA, tA - pA).
