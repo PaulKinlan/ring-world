@@ -7,6 +7,12 @@ import {
   probeGpuCapabilities,
   probeTransientAttachment,
 } from './capabilities.ts';
+import {
+  deviceFeatureLevel,
+  type FeatureLevel,
+  featureLevelRequiredLimits,
+  type PassStorageRef,
+} from './feature-level.ts';
 import { attachVramTracker, type VramTracker } from './vram.ts';
 
 export interface Gpu {
@@ -20,6 +26,23 @@ export interface Gpu {
   capabilities: GpuCapabilities;
   /** Live estimated GPU VRAM tracker attached to `device` (`mem.gpu.est`, #190). */
   vram: VramTracker;
+  /**
+   * The level the device runs at (#7357): `core` unless it was asked for at
+   * `compatibility` and lacks `core-features-and-limits`.
+   */
+  featureLevel: FeatureLevel;
+}
+
+/** How `createGpu` makes its device (#7357). Omitted: today's full WebGPU request. */
+export interface CreateGpuOptions {
+  /** Default `core`. `compatibility` asks for a WebGPU compatibility-mode adapter. */
+  readonly featureLevel?: FeatureLevel;
+  /**
+   * The passes whose vertex-stage storage needs set the limits a `compatibility` device asks
+   * for, beside the full WebGPU defaults (see `feature-level.ts`). Default: every pass that
+   * has any.
+   */
+  readonly passes?: readonly PassStorageRef[];
 }
 
 /** Limits worth knowing when a pass misbehaves on someone's machine. */
@@ -32,6 +55,12 @@ const RECORDED_LIMITS = [
   'maxBufferSize',
   'maxComputeWorkgroupStorageSize',
   'maxComputeInvocationsPerWorkgroup',
+] as const;
+
+/** Also recorded on a compatibility device, where they decide which passes can run (#7357). */
+const COMPAT_RECORDED_LIMITS = [
+  'maxStorageBuffersInVertexStage',
+  'maxStorageTexturesInVertexStage',
 ] as const;
 
 export interface SubgroupInfo {
@@ -179,13 +208,20 @@ export async function safeDestroyRendererAsync(
 }
 
 /** Shared by renderer startup and the isolated diagnostics worker before any telemetry. */
-function requestGpuAdapter(gpu: GPU): Promise<GPUAdapter | null> {
+function requestGpuAdapter(gpu: GPU, level: FeatureLevel = 'core'): Promise<GPUAdapter | null> {
+  if (level === 'compatibility') {
+    return gpu.requestAdapter({
+      powerPreference: 'high-performance',
+      featureLevel: 'compatibility',
+    } as GPURequestAdapterOptions);
+  }
   return gpu.requestAdapter({ powerPreference: 'high-performance' });
 }
 
 /** Negotiate optional features and limits without installing device observers or recording identity. */
 async function requestGpuDevice(
   adapter: Pick<GPUAdapter, 'features' | 'limits' | 'requestDevice'>,
+  extraLimits: Readonly<Record<string, number>> = {},
 ): Promise<GPUDevice> {
   const attempts = buildFeatureRequestAttempts(adapter.features);
   const adapterMaxLayers =
@@ -194,8 +230,9 @@ async function requestGpuDevice(
       ? Math.floor(adapter.limits.maxTextureArrayLayers)
       : 256;
   const desiredLayers = Math.min(2048, adapterMaxLayers);
-  const requiredLimits =
-    desiredLayers > 256 ? ({ maxTextureArrayLayers: desiredLayers } as const) : undefined;
+  const wantedLimits: Record<string, number> = { ...extraLimits };
+  if (desiredLayers > 256) wantedLimits.maxTextureArrayLayers = desiredLayers;
+  const requiredLimits = Object.keys(wantedLimits).length > 0 ? wantedLimits : undefined;
   let device: GPUDevice | null | undefined;
   let lastErr: unknown;
   for (let i = 0; i < attempts.length; i++) {
@@ -234,11 +271,20 @@ async function requestGpuDevice(
 export const gpuRequests = Object.freeze({ adapter: requestGpuAdapter, device: requestGpuDevice });
 
 /** Requests an adapter and a device. Throws NoWebGpuError when there is neither. */
-export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu): Promise<Gpu> {
+export async function createGpu(
+  gpu: GPU | undefined = globalThis.navigator?.gpu,
+  options: CreateGpuOptions = {},
+): Promise<Gpu> {
   if (!gpu) throw new NoWebGpuError('WebGPU is not available in this worker');
-  const adapter = await requestGpuAdapter(gpu);
+  const requestedLevel: FeatureLevel = options.featureLevel ?? 'core';
+  const adapter = await requestGpuAdapter(gpu, requestedLevel);
   if (!adapter) throw new NoWebGpuError('no WebGPU adapter');
-  const device = await requestGpuDevice(adapter);
+  const levelLimits = featureLevelRequiredLimits(
+    requestedLevel,
+    adapter.limits as unknown as Record<string, number> | undefined,
+    options.passes,
+  );
+  const device = await requestGpuDevice(adapter, levelLimits);
   try {
     const timestamps = Boolean(device.features?.has('timestamp-query'));
     const transientAttachment = await probeTransientAttachment(device);
@@ -261,12 +307,18 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
       registerDeviceSubgroupInfo(device, a.subgroupMinSize, a.subgroupMaxSize);
     }
     for (const k of RECORDED_LIMITS) limits[k] = String(device.limits?.[k] ?? '');
+    const featureLevel = deviceFeatureLevel(requestedLevel, device.features);
+    if (featureLevel === 'compatibility') {
+      const dl = device.limits as unknown as Record<string, number | undefined> | undefined;
+      for (const k of COMPAT_RECORDED_LIMITS) limits[k] = String(dl?.[k] ?? '');
+    }
     if (capabilities.immediates.maxImmediateSize > 0) {
       limits.maxImmediateSize = String(capabilities.immediates.maxImmediateSize);
     }
     const features = device.features ? [...device.features].map(String).sort() : [];
     obs.event('gpu', {
       ...limits,
+      featureLevel,
       vendor: gpuVendorGroup(a?.vendor),
       isSoftware: gpuClass(a) === 'software',
       features: features.join(','),
@@ -286,7 +338,7 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
     };
     watchDevice(device);
     const vram = attachVramTracker(device);
-    return { adapter, device, info, features, timestamps, capabilities, vram };
+    return { adapter, device, info, features, timestamps, capabilities, vram, featureLevel };
   } catch (err) {
     markDeviceDestroyed(device);
     try {
