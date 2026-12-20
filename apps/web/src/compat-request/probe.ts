@@ -1,3 +1,5 @@
+import { gpuVendorGroup } from '@arcward/obs';
+
 // web-compat-request (#4918, idea W10, design 50): asks the browser for a WebGPU
 // compatibility-mode adapter and describes what came back. Compatibility mode is a
 // slightly restricted WebGPU that runs on older graphics APIs (OpenGL ES 3.1, Direct3D 11);
@@ -33,9 +35,7 @@ export const COMPAT_LIMITS = [
   'maxComputeInvocationsPerWorkgroup',
 ] as const;
 
-const INFO_KEYS = ['vendor', 'architecture', 'device', 'description'] as const;
-/** Driver strings can be long; telemetry keeps this many characters. */
-const INFO_MAX = 120;
+const LOCAL_ERROR_MAX = 120;
 
 export interface CompatProbeResult {
   /** The browser returned an adapter for `featureLevel: 'compatibility'`. */
@@ -44,7 +44,7 @@ export interface CompatProbeResult {
   readonly compatOnly: boolean;
   /** Found, and it could do full WebGPU after all (the first failure was something else). */
   readonly core: boolean;
-  /** vendor, architecture, device, description. Empty when nothing was found. */
+  /** Only the coarse vendor group. Empty when nothing was found. */
   readonly info: Readonly<Record<string, string>>;
   /** The adapter's value for each of `COMPAT_LIMITS` it reports. */
   readonly limits: Readonly<Record<string, number>>;
@@ -92,16 +92,12 @@ export async function probeCompatibility(
   try {
     adapter = (await gpu.requestAdapter({ featureLevel: 'compatibility' })) as AdapterLike | null;
   } catch (err) {
-    const error = (err instanceof Error ? err.message : String(err)).slice(0, INFO_MAX);
+    const error = (err instanceof Error ? err.message : String(err)).slice(0, LOCAL_ERROR_MAX);
     return { ...NOT_FOUND, error };
   }
   if (!adapter || typeof adapter !== 'object') return NOT_FOUND;
   const core = hasCore(adapter);
-  const info: Record<string, string> = {};
-  for (const k of INFO_KEYS) {
-    const v = adapter.info?.[k];
-    info[k] = typeof v === 'string' ? v.slice(0, INFO_MAX) : '';
-  }
+  const info = { vendor: gpuVendorGroup(adapter.info?.vendor) };
   const limits: Record<string, number> = {};
   for (const k of COMPAT_LIMITS) {
     const v = adapter.limits?.[k];

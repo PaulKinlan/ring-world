@@ -33,7 +33,7 @@ export async function withRenderSlot<T>(
         const marker = /^(render-peer-[a-f0-9]+)-0\.lock$/.exec(file)?.[1];
         if (marker) (await acquire(marker))?.release();
       }
-      // Turbo's --concurrency=1 doesn't serialize the Vitest tabs inside a package.
+      // The DAG runner's --concurrency=1 serializes packages, not Vitest tabs within one.
       return await run({ ARCWARD_BROWSER_WORKERS: '1' });
     }
     const peer = await acquire(`render-peer-${gate.token}`);

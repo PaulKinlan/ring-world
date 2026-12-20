@@ -235,7 +235,7 @@ function stripAnsi(text: string): string {
 }
 
 /**
- * True when Turbo Phase 2a executed (or cache-restored) `@arcward/web:build` without failing it.
+ * True when the DAG runner built `@arcward/web` or restored its build from cache in Phase 2a.
  */
 export function didWebBuildSucceed(turboOutput: string): boolean {
   const clean = stripAnsi(turboOutput);
