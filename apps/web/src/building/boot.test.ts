@@ -12,6 +12,8 @@ import { A11Y_SETTINGS_CHANGE_EVENT, AUDIO_SOUNDSCAPE_CUE_EVENT } from '@arcward
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_A11Y_SETTINGS_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
+import { registerSharedEditsHost } from '../shared-edits/player-tools.ts';
+import { SHARED_EDITS_DELTA_EVENT } from '../shared-edits/types.ts';
 import {
   computeBuildingAcoustics,
   computeBuildingPartPan,
@@ -27,6 +29,7 @@ import {
   BUILDING_HUD_EVENT,
   BUILDING_MAX_PARTS,
   BUILDING_PART_KIND_ID,
+  BUILDING_PART_KINDS,
   BUILDING_READY_EVENT,
   BUILDING_RENDER_EVENT,
   BUILDING_STEP_H_M,
@@ -166,6 +169,104 @@ function makeFakeApp(initialName = 'verdant-halo') {
 }
 
 describe('building/boot (#1382)', () => {
+  it.each(['filter', 'reset', 'rollback'])('keeps local-only parts on shared %s', (reason) => {
+    const { app } = makeFakeApp();
+    const env = makeStubEnv();
+    const doc = env.doc as unknown as Document;
+    const ctrl = attachBuildingBridge(
+      { ...app, flags: ['building', 'sidekick', 'sidekick-build'] },
+      {
+        doc,
+        win: env.win as unknown as Window,
+        sharedMode: true,
+        store: createMemoryBuildingStore(),
+      },
+    );
+    const ringKey = ctrl.getState().ringKey;
+    const unregister = registerSharedEditsHost(doc, {
+      ringKey: () => ringKey,
+      authorId: () => 'p_alice',
+      verifiedAuthorId: () => null,
+      activeOps: () => [],
+      submitEdit: () => {},
+    });
+    const pos = { ts0: 0, s: 10, u: 0, h: 10 };
+    expect(ctrl.placePartAt('arch', pos)).toBe(true);
+    expect(ctrl.placePartAt('stone-wall', { ...pos, s: 14 })).toBe(true);
+    expect(ctrl.placePartAt('stone-wall', { ...pos, s: 18 }, 0, 2)).toBe(true);
+    env.doc.dispatchEvent({ type: SHARED_EDITS_DELTA_EVENT, detail: { reason, ringKey } });
+    const { parts } = ctrl.getState();
+    expect(parts.count).toBe(2);
+    expect(parts.partKindId[0]).toBe(BUILDING_PART_KIND_ID.arch);
+    expect(parts.partKindId[1]).toBe(BUILDING_PART_KIND_ID['stone-wall']);
+    expect(parts.mat?.[1]).toBe(2);
+    unregister();
+    ctrl.stop();
+  });
+
+  it('does not treat an unregistered URL token as a resolved feature', () => {
+    const { app } = makeFakeApp();
+    const ctrl = attachBuildingBridge(
+      { ...app, flags: ['building', 'sidekick', 'sidekick-build'] },
+      { registeredFlags: [], store: createMemoryBuildingStore() },
+    );
+    expect(ctrl.placePartAt('arch', { ts0: 0, s: 10, u: 0, h: 10 })).toBe(false);
+    ctrl.stop();
+  });
+  it('gates direct choices, placement and both cycle directions, not saved materials', () => {
+    const store = createMemoryBuildingStore();
+    const pos = { ts0: 0, s: 10, u: 0, h: 10 };
+    for (const flags of [
+      ['building', 'sidekick', 'sidekick-build'],
+      ['building'],
+      ['building', 'sidekick'],
+      ['building', 'sidekick-build'],
+      ['sidekick', 'sidekick-build'],
+    ]) {
+      const expanded = flags.length === 3;
+      const env = makeStubEnv(false);
+      const { app } = makeFakeApp();
+      const ctrl = attachBuildingBridge(
+        { ...app, flags },
+        {
+          doc: env.doc as unknown as Document,
+          win: env.win as unknown as Window,
+          store,
+        },
+      );
+      const hud = () =>
+        env.events.filter((e) => e.type === BUILDING_HUD_EVENT).at(-1)?.detail as BuildingHudDetail;
+      if (flags.includes('building')) {
+        if (!ctrl.panelOpen) env.win.dispatchKey({ code: 'KeyB', shiftKey: true });
+        env.dispatchAction({ action: 'select-part', partKind: 'timber-beam' });
+        env.win.dispatchKey({ code: 'BracketLeft' });
+        expect(hud().selectedPart).toBe(expanded ? 'canopy' : 'shelter-beacon');
+        env.win.dispatchKey({ code: 'BracketRight' });
+        expect(hud().selectedPart).toBe('timber-beam');
+        env.dispatchAction({ action: 'select-part', partKind: 'arch' });
+        expect(hud().selectedPart).toBe(expanded ? 'arch' : 'timber-beam');
+        expect(hud().unlockedKinds).toEqual(BUILDING_PART_KINDS.slice(0, expanded ? 20 : 5));
+        const before = ctrl.getState().count;
+        env.dispatchAction({ action: 'place-part', partKind: 'arch', mat: expanded ? 3 : 1 });
+        expect(ctrl.getState().count).toBe(before);
+      } else expect(ctrl.placePartAt('stone-wall', pos)).toBe(false);
+      expect(ctrl.placePartAt('arch', pos, 0, 99)).toBe(false);
+      expect(ctrl.placePartAt('arch', pos, 0, 1)).toBe(expanded);
+      if (flags.includes('building')) {
+        expect(ctrl.getState().parts.partKindId[0]).toBe(9);
+        expect(ctrl.getState().parts.mat?.[0]).toBe(1);
+      }
+      if (expanded) {
+        for (const [id, kind] of BUILDING_PART_KINDS.entries()) {
+          env.dispatchAction({ action: 'select-part', partKind: kind, mat: 2 });
+          expect(hud()).toMatchObject({ selectedPart: kind, selectedMat: 2 });
+          expect(ctrl.placePartAt(kind, { ...pos, s: 12 + id * 2 }, 0, 2)).toBe(true);
+          expect(ctrl.getState().parts.partKindId[id + 1]).toBe(id);
+        }
+      }
+      ctrl.stop();
+    }
+  });
   it('snaps coordinates onto the 2 m / 1.5 m ring-wrapping grid cleanly across s = 0', () => {
     const spec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
     const raw = fromAbsS(spec.circumferenceM - 0.5, spec.circumferenceM);
