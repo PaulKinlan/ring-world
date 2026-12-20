@@ -427,16 +427,14 @@ export class BuildingSharedSync {
       const part = parts[i];
       if (!part) continue;
       const eid = this.#entityIdByPartId.get(part.id);
-      if (!eid || !desired.has(eid)) {
-        parts.splice(i, 1);
-        if (eid) {
-          this.#entityIdByPartId.delete(part.id);
-          this.#partIdByEntityId.delete(eid);
-          this.#ownerByEntityId.delete(eid);
-        }
-        this.#host.onPulseRemoved(part.id);
-        changed = true;
-      }
+      // Expanded kinds and custom finishes have no shared entity to reconcile.
+      if (!eid || desired.has(eid)) continue;
+      parts.splice(i, 1);
+      this.#entityIdByPartId.delete(part.id);
+      this.#partIdByEntityId.delete(eid);
+      this.#ownerByEntityId.delete(eid);
+      this.#host.onPulseRemoved(part.id);
+      changed = true;
     }
 
     for (const [eid, { op, parsed }] of desired) {
