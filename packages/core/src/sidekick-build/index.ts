@@ -7,12 +7,28 @@ export const BLUEPRINT_MAX_PARTS = 512;
 export const BLUEPRINT_MAX_FOOTPRINT_M = 64;
 export const BLUEPRINT_MAX_HEIGHT_M = 32;
 
+/** Design 77 §3: the 20 sim catalogue kinds (`packages/sim/src/building/types.ts`, #7188), same order. */
 const partKinds = [
   'timber-beam',
   'stone-wall',
   'roof-slate',
   'alloy-strut',
   'shelter-beacon',
+  'floor',
+  'stair',
+  'door-frame',
+  'window-wall',
+  'arch',
+  'post',
+  'fence',
+  'railing',
+  'bridge-deck',
+  'lamp',
+  'roof-ridge',
+  'ramp',
+  'column',
+  'platform',
+  'canopy',
 ] as const;
 export type BuildingPartKind = (typeof partKinds)[number];
 
