@@ -40,8 +40,8 @@ struct ArtifactVertOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) worldRel: vec3<f32>,
   @location(1) worldNorm: vec3<f32>,
-  @location(2) @interpolate(flat) baseRgb: vec3<f32>,
-  @location(3) @interpolate(flat) glowRgb: vec3<f32>,
+  @location(2) @interpolate(flat, either) baseRgb: vec3<f32>,
+  @location(3) @interpolate(flat, either) glowRgb: vec3<f32>,
   @location(4) meta0: vec4<f32>, // (partTag, roughness, metallic, patina)
   @location(5) meta1: vec4<f32>, // (resonance, pulseWave, distFade, kindIdx)
 };

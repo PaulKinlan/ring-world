@@ -20,8 +20,12 @@ export const COLD_BOOT_BUDGET_BYTES = {
   bootFeaturesGz: 54_500,
   /** Gzip bytes for `assets/worldgen-boot-*.js` worker entry (`7,348 B` gz on `29035e80f`). */
   worldgenBootGz: 8_000,
-  /** Gzip bytes for Frame-1 `assets/default-passes-*.js` render chunk (`180,300 B` gz on `29035e80f`). */
-  frame1DefaultPassesGz: 188_000,
+  /**
+   * Gzip bytes for Frame-1 `assets/default-passes-*.js` render chunk (`180,300 B` gz on `29035e80f`).
+   * `188,100`: `@interpolate(flat, either)` for compatibility devices adds `27 B` gz (#7356;
+   * `187,984 B` before, `188,011 B` after).
+   */
+  frame1DefaultPassesGz: 188_100,
 } as const;
 
 /** Maximum initial `<script>` / `<link>` asset references in cold-boot `index.html` (`7` on `29035e80f`). */

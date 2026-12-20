@@ -35,9 +35,9 @@ struct SkyRainbowUniforms {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) rawDir: vec3<f32>,
-  @location(1) @interpolate(flat) dimsMax: vec2<i32>,
-  @location(2) @interpolate(flat) driftCap: vec2<f32>,
-  @location(3) @interpolate(flat) tint: srvec3,
+  @location(1) @interpolate(flat, either) dimsMax: vec2<i32>,
+  @location(2) @interpolate(flat, either) driftCap: vec2<f32>,
+  @location(3) @interpolate(flat, either) tint: srvec3,
 };
 
 const SR_RING_SEGS: u32 = 48u;
