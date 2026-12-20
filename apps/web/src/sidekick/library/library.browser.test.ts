@@ -1,6 +1,23 @@
 import { expect, it, vi } from 'vitest';
-import { createGameSaveRegistry } from '../../save-registry/index.ts';
-import { LIBRARY_KEY, mountBlueprintLibrary } from './index.ts';
+import { createSaveRegistry, defineStorageSave } from '../../save-registry/index.ts';
+import { mountBlueprintLibrary } from './index.ts';
+
+const LIBRARY_KEY = 'arcward.blueprints.v1';
+function libraryRegistry(kind: 'device' | 'progress' = 'device') {
+  const registry = createSaveRegistry();
+  registry.registerSave(
+    defineStorageSave({
+      name: 'blueprints',
+      version: 1,
+      kind,
+      owner: 'apps/web/src/sidekick/library',
+      holds: 'Private blueprints',
+      holdsText: true,
+      locations: [{ area: 'local', name: LIBRARY_KEY }],
+    }),
+  );
+  return registry;
+}
 
 const part = { kind: 'stone-wall', s: 0, u: 0, h: 0, rot: 0 } as const;
 const tower = { v: 1, footprintM: [2, 2], parts: [part], tags: ['not mine'] } as const;
@@ -15,8 +32,11 @@ function setup() {
   };
   const place = vi.fn(() => true);
   const lastJob = vi.fn((): unknown => tower);
-  const mount = (ownerId = 'me', flags = ['sidekick', 'sidekick-build']) =>
-    mountBlueprintLibrary(host, { flags, ownerId, storage, lastJob, place });
+  const mount = (
+    ownerId = 'me',
+    flags = ['sidekick', 'sidekick-build'],
+    registry = libraryRegistry(),
+  ) => mountBlueprintLibrary(host, { flags, ownerId, storage, registry, lastJob, place });
   function input(type: string, value: string) {
     const field = host.querySelector<HTMLInputElement>(`input[type=${type}]`);
     if (!field) throw new Error(`Missing ${type} field`);
@@ -28,10 +48,22 @@ function setup() {
 }
 
 it('keeps the library out of world exports', () => {
-  const registry = createGameSaveRegistry();
+  const registry = libraryRegistry();
+  const { mount, storage, save } = setup();
+  mount('me', undefined, registry);
+  save();
+  expect(storage.setItem).toHaveBeenCalledWith(LIBRARY_KEY, expect.any(String));
   const owner = registry.ownerOf('local', LIBRARY_KEY);
   expect(owner).toBeDefined();
   expect(registry.listSaves({ exportedOnly: true })).not.toContain(owner);
+});
+
+it('never opens an unregistered or world-exported store', () => {
+  const { mount, storage, host } = setup();
+  mount('me', undefined, createSaveRegistry());
+  mount('me', undefined, libraryRegistry('progress'));
+  expect(storage.getItem).not.toHaveBeenCalled();
+  expect(host.childElementCount).toBe(0);
 });
 
 it('does not touch storage or UI without both flags', () => {

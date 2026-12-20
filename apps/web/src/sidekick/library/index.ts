@@ -1,6 +1,7 @@
 import { BLUEPRINT_MAX_PARTS, type Blueprint, isBlueprint } from '@arcward/core';
+import { listSaves, type SaveRegistry } from '../../save-registry/index.ts';
 
-export const LIBRARY_KEY = 'arcward.blueprints.v1';
+const LIBRARY_OWNER = 'apps/web/src/sidekick/library';
 const MAX_TAG_CHARS = 160;
 const MAX_LIBRARY_CHARS = 512 * 1024;
 
@@ -15,6 +16,7 @@ interface Options {
   flags: readonly string[];
   ownerId: string;
   storage?: LibraryStorage;
+  registry?: Pick<SaveRegistry, 'listSaves'>;
   /** The current owner's last actual result, not the requested plan. */
   lastJob(): unknown;
   /** Queue through the owner's normal validated build path at the current target. */
@@ -35,8 +37,8 @@ function validEntry(entry: unknown): entry is Entry {
   );
 }
 
-function read(storage: LibraryStorage): Entry[] {
-  const raw = storage.getItem(LIBRARY_KEY);
+function read(storage: LibraryStorage, key: string): Entry[] {
+  const raw = storage.getItem(key);
   if (raw === null) return [];
   if (raw.length <= MAX_LIBRARY_CHARS) {
     const data: unknown = JSON.parse(raw);
@@ -49,6 +51,12 @@ function read(storage: LibraryStorage): Entry[] {
 export function mountBlueprintLibrary(host: HTMLElement, options: Options): () => void {
   const { flags, ownerId } = options;
   if (!ownerId || !flags.includes('sidekick') || !flags.includes('sidekick-build')) return () => {};
+  // The device-only registration owns the key. Never fall back to unregistered storage.
+  const saves = options.registry ? options.registry.listSaves() : listSaves();
+  const store = saves.find((save) => save.owner === LIBRARY_OWNER && save.kind === 'device');
+  const location = store?.locations.find((loc) => loc.area === 'local' && loc.match !== 'prefix');
+  if (!location) return () => {};
+  const key = location.name;
   const panel = document.createElement('details');
   const title = document.createElement('summary');
   title.textContent = 'Private blueprints · this browser';
@@ -111,7 +119,7 @@ export function mountBlueprintLibrary(host: HTMLElement, options: Options): () =
   let storage: LibraryStorage;
   try {
     storage = options.storage ?? window.localStorage;
-    entries = read(storage).filter(mine);
+    entries = read(storage, key).filter(mine);
     render();
   } catch {
     status.textContent = 'Could not open your library. Existing data was left untouched.';
@@ -134,14 +142,14 @@ export function mountBlueprintLibrary(host: HTMLElement, options: Options): () =
           .map((word) => word.trim())
           .filter(Boolean);
         const blueprint = { ...result, tags: [...new Set(words)] };
-        const all = read(storage);
+        const all = read(storage, key);
         all.unshift({ ownerId, id: crypto.randomUUID(), blueprint });
         const raw = JSON.stringify(all);
         if (raw.length > MAX_LIBRARY_CHARS || tags.value.length > MAX_TAG_CHARS) {
           status.textContent = 'Library full. This build was not saved.';
           return;
         }
-        storage.setItem(LIBRARY_KEY, raw);
+        storage.setItem(key, raw);
         entries = all.filter(mine);
         tags.value = search.value = count.value = '';
         render();
@@ -158,7 +166,7 @@ export function mountBlueprintLibrary(host: HTMLElement, options: Options): () =
       if (!(event.target instanceof HTMLButtonElement)) return;
       const id = event.target.dataset.id;
       try {
-        const entry = read(storage).find((item) => mine(item) && item.id === id);
+        const entry = read(storage, key).find((item) => mine(item) && item.id === id);
         if (entry) {
           const { v, parts, footprintM } = entry.blueprint;
           if (options.place({ v, parts, footprintM })) {
