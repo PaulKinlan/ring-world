@@ -23,8 +23,8 @@ Define the additive `@arcward/core` protocol fields, backend capability enums, a
 telemetry constants needed so `@arcward/render-webgl2` and `apps/web` can negotiate WebGPU vs.
 WebGL2 rendering without breaking any existing `MainToRender` or `RenderToMain` consumer.
 
-Do not start implementation until Paul accepts
-`docs/decisions/2026-12-19-non-webgpu-mobile-fallback.md` (`#7294`).
+Ratified by Paul Kinlan on 2026-12-20 (`docs/decisions/2026-12-19-non-webgpu-mobile-fallback.md`,
+Option A); ready for implementation behind `?flags=webgl2-fallback`.
 
 ## Consumes
 

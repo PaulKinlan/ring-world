@@ -1,8 +1,8 @@
 # Which non-WebGPU fallback path should Arcward build for adapter-null Android phones (#7294)?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-19-non-webgpu-mobile-fallback.md)
 - Asked: 2026-12-19 by antigravity (webgl2-architect), for design 78 / issue #7294
-- Blocks: Waves 61-64 non-WebGPU fallback implementation (no implementation dispatched until answered)
+- Blocks: nothing (answered 2026-12-20: Paul ratified Option A; Waves 61-64 unblocked)
 
 ## Context
 
@@ -33,5 +33,11 @@ c) **Explicit unsupported hardware mode + guidance only.** Keep `#7282` (`apps/w
 
 Option (a). It is the only option that makes Arcward genuinely playable on adapter-null Android
 phones while keeping WebGPU cold boot at `0 B` overhead, reusing 100% of sim/worldgen/HUD/shared
-worlds, and staying strictly scoped to 4 minimal passes behind a reversible flag. Per `#7294`,
-implementation waits for Paul's answer before Waves 61–64 are dispatched.
+worlds, and staying strictly scoped to 4 minimal passes behind a reversible flag.
+
+## Answer
+
+Paul ratified **Option (a)** on 2026-12-20 — see
+[`../decisions/2026-12-19-non-webgpu-mobile-fallback.md`](../decisions/2026-12-19-non-webgpu-mobile-fallback.md).
+Waves 61–64 (`@arcward/render-webgl2` behind `?flags=webgl2-fallback` / `?renderer=webgl2`) are
+unblocked for implementation.

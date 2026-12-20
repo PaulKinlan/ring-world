@@ -25,8 +25,8 @@ guarantee for WebGPU users, automatic pre-context fallback when WebGPU has no ad
 clean DOM `<canvas>` replacement for post-context `device-lost`, an accessible `Compatibility 3D`
 HUD badge, and privacy-safe `render.backend` telemetry.
 
-Do not start implementation until Paul accepts
-`docs/decisions/2026-12-19-non-webgpu-mobile-fallback.md` (`#7294`).
+Ratified by Paul Kinlan on 2026-12-20 (`docs/decisions/2026-12-19-non-webgpu-mobile-fallback.md`,
+Option A); ready for implementation once `webgl2-terrain-sky` and `webgl2-props-water` land.
 
 ## Consumes
 

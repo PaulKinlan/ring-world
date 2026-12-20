@@ -67,3 +67,13 @@ for Paul, and Wave 61–64 task specs for `#7294` without dispatching or writing
 
 - `pnpm tasks`: verified Waves 61–64 dependency DAG renders cleanly with zero schema errors or cycles.
 - `pnpm check`: verified all repo checks (`layers`, `imports`, `determinism`, `task files`, `decisions`, `no-model-names`, `pr-quality-guards`, `ratchets`, etc.) and affected checks pass on the committed head (exact commit SHA and elapsed line recorded in the PR check comment).
+
+## 2026-12-20 Ratification Update
+
+- Paul Kinlan ratified **Option A** (scoped lazy-loaded raw WebGL2 traversal renderer in
+  `@arcward/render-webgl2`, Waves 61–64) on 2026-12-20.
+- Updated `docs/decisions/2026-12-19-non-webgpu-mobile-fallback.md` to `Status: accepted`,
+  `docs/questions/2026-12-19-non-webgpu-mobile-fallback.md` to `Status: answered`, aligned
+  `docs/design/78-non-webgpu-mobile-fallback.md`, `docs/design/README.md`,
+  `docs/design/06-open-decisions.md` (D5 narrow fallback amendment), and lifted the pre-decision
+  hold notes across the 5 Wave 61–64 task files.

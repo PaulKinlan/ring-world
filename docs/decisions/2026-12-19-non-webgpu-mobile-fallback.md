@@ -1,8 +1,8 @@
 # Non-WebGPU mobile fallback path for adapter-null Android devices
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-19
-- Decided by: waiting for Paul (see ../questions/2026-12-19-non-webgpu-mobile-fallback.md)
+- Decided by: Paul Kinlan, 2026-12-20 (Option A ratified; see ../questions/2026-12-19-non-webgpu-mobile-fallback.md)
 
 ## Context
 
@@ -30,17 +30,18 @@ Options compared in `docs/design/78-non-webgpu-mobile-fallback.md`:
   and `apps/web/src/gpu-help/`) — zero renderer maintenance, permanently excludes adapter-null
   Android/Samsung phones from playing.
 
-## Proposed decision
+## Decision
 
-Accept **Option A**: build the scoped, lazy-loaded raw WebGL2 mobile traversal renderer in
-`packages/render-webgl2` behind `?flags=webgl2-fallback` (Waves 61–64, 5 PRs), amending D5 solely
-to allow an in-house raw WebGL2 fallback backend when WebGPU cannot obtain an adapter or device
+Paul ratified **Option A** on 2026-12-20: build the scoped, lazy-loaded raw WebGL2 mobile
+traversal renderer in `packages/render-webgl2` (`@arcward/render-webgl2`, layer 6) behind
+`?flags=webgl2-fallback` and `?renderer=webgl2` (Waves 61–64, 5 PRs), amending D5 solely to
+allow an in-house raw WebGL2 fallback backend when WebGPU cannot obtain an adapter or device
 (keeping raw WebGPU as primary and preserving zero third-party rendering engines).
 
-## Consequences if accepted
+## Consequences
 
 - Waves 61–64 (`contract-webgl2-backend`, `webgl2-backend-core`, `webgl2-terrain-sky`,
-  `webgl2-props-water`, `webgl2-web-fallback-wiring`) open for implementation behind
+  `webgl2-props-water`, `webgl2-web-fallback-wiring`) are unblocked for implementation behind
   `?flags=webgl2-fallback` (default OFF until real-Android hardware sign-off).
 - WebGPU users incur 0 B of WebGL2 bundle cost and zero changes to `packages/render` WebGPU
   passes or browser tests.
@@ -49,6 +50,3 @@ to allow an in-house raw WebGL2 fallback backend when WebGPU cannot obtain an ad
   group only, never raw `UNMASKED_RENDERER_WEBGL`).
 - Existing `#7282` help panel and `?flags=preview-fallback` remain as the last-resort fallback
   when a device lacks both WebGPU and WebGL2.
-- If Paul chooses Option B or Option C instead, Waves 61–64 close as not planned; Option B
-  opens a smaller 2D atlas/preview task in `apps/web/src/fallback/`, and Option C requires no
-  further renderer work.

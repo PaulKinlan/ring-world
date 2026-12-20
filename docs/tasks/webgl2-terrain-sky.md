@@ -20,8 +20,8 @@ sky, star, Rayleigh/Mie horizon gradient, and curved overhead ring arch from `Ov
 and Pass 2 (curved-ring terrain tile streaming and rendering from `TileData` using a 64-slot
 LRU `TEXTURE_2D_ARRAY` cache and `@arcward/content` material palette).
 
-Do not start implementation until Paul accepts
-`docs/decisions/2026-12-19-non-webgpu-mobile-fallback.md` (`#7294`).
+Ratified by Paul Kinlan on 2026-12-20 (`docs/decisions/2026-12-19-non-webgpu-mobile-fallback.md`,
+Option A); ready for implementation once `webgl2-backend-core` lands.
 
 ## Consumes
 

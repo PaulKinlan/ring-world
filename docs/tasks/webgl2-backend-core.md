@@ -27,8 +27,8 @@ handling, a `FrameUniforms` `std140` UBO uploader, a standard-Z WebGL2 camera, a
 mobile frame-pacing loop, pass registry hooks compatible with `linkWorldgen`, and a
 `startWebGl2RenderWorker` entry matching `@arcward/render`'s `WorkerScope` protocol.
 
-Do not start implementation until Paul accepts
-`docs/decisions/2026-12-19-non-webgpu-mobile-fallback.md` (`#7294`).
+Ratified by Paul Kinlan on 2026-12-20 (`docs/decisions/2026-12-19-non-webgpu-mobile-fallback.md`,
+Option A); ready for implementation once `contract-webgl2-backend` lands.
 
 ## Consumes
 

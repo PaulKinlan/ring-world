@@ -1,9 +1,9 @@
 # 78. Non-WebGPU Mobile Fallback Renderer (Architecture & Task Plan)
 
-Status: **proposed architecture, awaiting Paul's decision** (issue `#7294`, question
-`docs/questions/2026-12-19-non-webgpu-mobile-fallback.md`, proposed decision
-`docs/decisions/2026-12-19-non-webgpu-mobile-fallback.md`). **Do not dispatch implementation
-tasks until Paul ratifies the direction.**
+Status: **accepted (Option A ratified by Paul Kinlan on 2026-12-20)** — issue `#7294`,
+answered question `docs/questions/2026-12-19-non-webgpu-mobile-fallback.md`, accepted decision
+`docs/decisions/2026-12-19-non-webgpu-mobile-fallback.md`. Waves 61–64 are ready for
+implementation behind `?flags=webgl2-fallback`.
 
 Builds on: `04-rendering.md`, `05-architecture.md`, `06-open-decisions.md` (D5, D7),
 `14-threads-and-workers.md`, `30-accessibility.md`, `32-telemetry-privacy.md`,
@@ -306,8 +306,7 @@ explicitly excluded from Option A:
 - **Explicit override**: `?renderer=webgl2` (forces WebGL2 even on WebGPU machines for
   testing/QA) and `?renderer=webgpu` (forces WebGPU-only with no auto-fallback).
 - **Rollout gates**:
-  1. **Decision gate (now)**: Paul chooses Option A, B, or C via
-     `docs/questions/2026-12-19-non-webgpu-mobile-fallback.md`.
+  1. **Decision gate (done 2026-12-20)**: Paul ratified Option A (`docs/decisions/2026-12-19-non-webgpu-mobile-fallback.md`).
   2. **Behind flag (Waves 61–64)**: Implement and merge behind `?flags=webgl2-fallback`
      (default OFF on `main`). WebGPU default behavior is 100% unchanged.
   3. **Real-hardware sign-off**: Verify on Paul's Samsung Android Chrome/159 device plus the
