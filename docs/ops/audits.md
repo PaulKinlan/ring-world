@@ -50,8 +50,12 @@ it filed (label `audit`) and the report comment it left last time.
 
 Container notes: set `ARCWARD_CHROMIUM=/opt/pw-browsers/chromium-1243/chrome-linux64/chrome`
 (or whatever `ls /opt/pw-browsers` shows) for bench and browser tests. For Playwright
-preview checks, use `headlessGpuArgs()` from `tools/bench/src/headless-gpu.ts`.
-On Linux without a hardware GPU or Vulkan driver override, this gives:
+preview checks, use `webgpuLaunchOptions()` from `@arcward/testkit` (or `browserLaunchOptions()`
+/ `headlessGpuArgs()` from `tools/bench/src/headless-gpu.ts`). On macOS without
+`ARCWARD_CHROMIUM`, pass `channel: 'chromium'` alongside `headlessGpuArgs()` — Playwright's
+default `chromium_headless_shell` drops the WebGPU device (`A valid external Instance reference
+no longer exists`). On Linux without a hardware GPU or Vulkan driver override, `headlessGpuArgs()`
+gives:
 
 ```text
 --enable-unsafe-webgpu --enable-features=Vulkan --use-angle=vulkan --use-vulkan=swiftshader
@@ -61,15 +65,19 @@ The last flag keeps the compositor and WebGPU on the same software driver for
 screenshots. Don't force it on hardware. Software frame times are pessimistic;
 real-device numbers come from production telemetry.
 
-**Linux preview stops after four device losses?** In Playwright, set `DEBUG=pw:browser`
-and check Chromium stderr before the first loss. If `Could not find SharedImageBackingFactory`
-mentions `WebGPUSwapBufferProvider`, Chromium could not back the canvas. Relaunch with
-the bench args instead of `--enable-unsafe-webgpu` alone or explicit
-`--use-angle=swiftshader`. The adapter may still say SwiftShader; the difference is
-the presentation path. Check for actual scenery in the screenshot, not just a HUD
-or successful `requestDevice()`. See the [bare launch](../log/2026-12-15-gh-6659.md)
-and [explicit ANGLE comparison](../log/2026-12-14-gh-6118.md); don't assume every
-`destroyed` loss has this cause.
+**Preview stops after four device losses (or post-first-paint panels like `dialog.aw-sidekick`
+never mount)?** In Playwright, set `DEBUG=pw:browser` and check Chromium stderr before the
+first loss. If `Could not find SharedImageBackingFactory` mentions `WebGPUSwapBufferProvider`,
+Chromium could not back the canvas. Relaunch with `webgpuLaunchOptions()` / `headlessGpuArgs()`
+instead of `--enable-unsafe-webgpu` alone, explicit `--use-angle=swiftshader`, or macOS
+`chromium_headless_shell`. The adapter may still say SwiftShader; the difference is
+the presentation path. Note that `apps/web/src/skeleton/boot-gate.ts` intentionally defers
+post-first-paint flags (`sidekick`, etc.) until `app.firstFrame` and suppresses them on
+`render.fatal`, so a missing panel after early device losses is a consequence of the fatal
+renderer stop rather than a panel bug. Check for actual scenery in the screenshot, not just a HUD
+or successful `requestDevice()`. See the [bare launch](../log/2026-12-15-gh-6659.md),
+[explicit ANGLE comparison](../log/2026-12-14-gh-6118.md), and [sidekick preview check](../log/2026-12-19-fix-7221-sidekick-preview-device-loss.md);
+don't assume every `destroyed` loss has this cause.
 
 ## Performance audit
 

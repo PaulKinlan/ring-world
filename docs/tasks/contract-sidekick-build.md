@@ -6,6 +6,9 @@ wave: 57
 package: packages/core
 owns:
   - packages/core/src/sidekick-build/**
+  - packages/core/src/index.ts        # additive re-export of sidekick-build only
+  - packages/core/src/messages.ts     # additive: sidekickBuildJob, sidekickJobState, sidekickJobStop
+  - packages/core/src/messages.test.ts
 depends_on: []
 critical_path: false
 size: S
@@ -20,12 +23,12 @@ All of it stays behind `?flags=sidekick-build` (which needs `sidekick`) and must
 
 ## Produces
 
-`Blueprint` (v1, parts on the 2 m grid, caps), `BuildJob` and its phases, `BuildStep` (place, modify, layout_script, save), additive worker messages `sidekickBuildJob`, `sidekickJobState`, `sidekickJobStop`; exported from `@arcward/core`.
+`Blueprint` (v1, parts on the 2 m grid, caps), `BuildJob` and its phases, `BuildStep` (place, modify, layout_script, save), additive worker messages `sidekickBuildJob`, `sidekickJobState`, `sidekickJobStop`; exported from `@arcward/core` (`packages/core/src/index.ts`) and registered in `MainToSim`, `SimToMain`, and `MESSAGE_TYPES` (`packages/core/src/messages.ts`).
 
 ## Steps
 
-1. Additive only: new optional fields and new message types (label the PR `contract`).
-2. Unit tests for the type guards and the caps constants (512 parts, 64 by 64 m, 32 m high).
+1. Additive only: define new types and guards under `packages/core/src/sidekick-build/**`, re-export them from `packages/core/src/index.ts`, and register `sidekickBuildJob` and `sidekickJobStop` in `MainToSim`, `sidekickJobState` in `SimToMain`, and all three in `MESSAGE_TYPES` in `packages/core/src/messages.ts` (label the PR `contract`).
+2. Unit tests for the type guards, the caps constants (512 parts, 64 by 64 m, 32 m high), and worker message recognition in `packages/core/src/messages.test.ts`.
 3. Doc comments point to design 77 §1 to §3.
 
 ## Definition of done
