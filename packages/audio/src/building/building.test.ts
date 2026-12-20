@@ -4,9 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startBuildingAudio } from './start.ts';
 import {
   BUDGET_BUILDING_AUDIO_BLOCK_MS,
+  BUILDING_PART_AUDIO_KINDS,
   type BuildingAudioCueEvent,
   emptyBuildingAudioParams,
   formatBuildingCue,
+  isBuildingPartAudioKind,
 } from './types.ts';
 import { BuildingVoice } from './voice.ts';
 
@@ -466,5 +468,81 @@ describe('BuildingVoice modular placement & shelter wind muffling (#1453)', () =
     } finally {
       (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
     }
+  });
+
+  it('supports all 20 building catalogue kinds with part-specific captions and material-family voices (#7301)', () => {
+    expect(BUILDING_PART_AUDIO_KINDS).toEqual([
+      'timber-beam',
+      'stone-wall',
+      'roof-slate',
+      'alloy-strut',
+      'shelter-beacon',
+      'floor',
+      'stair',
+      'door-frame',
+      'window-wall',
+      'arch',
+      'post',
+      'fence',
+      'railing',
+      'bridge-deck',
+      'lamp',
+      'roof-ridge',
+      'ramp',
+      'column',
+      'platform',
+      'canopy',
+    ]);
+
+    expect(isBuildingPartAudioKind('arch')).toBe(true);
+    expect(isBuildingPartAudioKind('lamp')).toBe(true);
+    expect(isBuildingPartAudioKind('canopy')).toBe(true);
+    expect(isBuildingPartAudioKind('unknown-part')).toBe(false);
+    expect(isBuildingPartAudioKind('toString')).toBe(false);
+    expect(isBuildingPartAudioKind('__proto__')).toBe(false);
+
+    // Every catalogue part produces a distinct human-readable caption for place and remove.
+    const seenPlaceCaptions = new Set<string>();
+    const seenRemoveCaptions = new Set<string>();
+    const base = emptyBuildingAudioParams();
+    for (const kind of BUILDING_PART_AUDIO_KINDS) {
+      expect(isBuildingPartAudioKind(kind)).toBe(true);
+      const placeCue = formatBuildingCue(kind, 'place', 0, false);
+      const removeCue = formatBuildingCue(kind, 'remove', -0.5, false);
+      expect(placeCue.caption).not.toContain('Building part');
+      expect(removeCue.caption).not.toContain('Building part');
+      seenPlaceCaptions.add(placeCue.caption);
+      seenRemoveCaptions.add(removeCue.caption);
+
+      const voice = new BuildingVoice(RATE, 31, base);
+      voice.trigger(kind, 'place', 0, 1);
+      const out = renderBlocks(voice, 32, base);
+      expect(rms(out.left)).toBeGreaterThan(0.05);
+    }
+    expect(seenPlaceCaptions.size).toBe(20);
+    expect(seenRemoveCaptions.size).toBe(20);
+
+    // Compare arch captions directly to stone-wall (#7301).
+    expect(formatBuildingCue('arch', 'place', 0, false).caption).toBe('Arch placed (ahead)');
+    expect(formatBuildingCue('arch', 'remove', 0.6, false).caption).toBe('Arch removed (right)');
+    expect(formatBuildingCue('arch', 'place', -0.6, true).caption).toBe(
+      'Arch placed (left) — shelter enclosed',
+    );
+    expect(formatBuildingCue('stone-wall', 'place', 0, false).caption).toBe(
+      'Stone wall placed (ahead)',
+    );
+    expect(formatBuildingCue('bridge-deck', 'place', 0, false).caption).toBe(
+      'Bridge deck placed (ahead)',
+    );
+    expect(formatBuildingCue('lamp', 'remove', 0, false).caption).toBe('Lamp removed (ahead)');
+
+    // Metallic railing vs wooden floor keeps distinct acoustic material contrast.
+    const floorVoice = new BuildingVoice(RATE, 17, base);
+    const railingVoice = new BuildingVoice(RATE, 17, base);
+    floorVoice.trigger('floor', 'place', 0, 1);
+    railingVoice.trigger('railing', 'place', 0, 1);
+    const floorOut = renderBlocks(floorVoice, 90, base);
+    const railingOut = renderBlocks(railingVoice, 90, base);
+    expect(highFreqRatio(railingOut.left)).toBeGreaterThan(highFreqRatio(floorOut.left) * 2.0);
   });
 });
