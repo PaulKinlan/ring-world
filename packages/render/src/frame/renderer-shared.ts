@@ -234,6 +234,7 @@ export interface RendererState {
   shaderDebugSplitX: number | undefined;
   hasCraftState: boolean;
   readonly craftState: MutableCraftTelemetry;
+  cameraRollRad: number;
   readonly sidekick: SidekickStateRouter;
 }
 
@@ -299,6 +300,7 @@ export function createRendererState(
       exposure: 1,
       artDials,
       season: seasonLook,
+      rollRad: 0,
       resetHistory: false,
     },
     commands: [],
@@ -369,6 +371,7 @@ export function createRendererState(
     shaderDebugSplitX: undefined,
     hasCraftState: false,
     craftState: defaultCraftTelemetry(),
+    cameraRollRad: 0,
     sidekick: new SidekickStateRouter(),
   };
 }
