@@ -7,7 +7,7 @@
 //   3. Requires `vi.dynamicImportSettled()` in `apps/web/src/**/*.test.ts` Node tests that `.apply(`
 //      a lazy feature flag whose module calls `import(...)` (#4662, #4723): otherwise the flag's
 //      dynamic import can still be loading when Vitest tears the worker down, which surfaces as an
-//      `EnvironmentTeardownError` in a later test file under parallel Turbo load.
+//      `EnvironmentTeardownError` in a later test file under parallel test load.
 import { existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { stripNonCode } from './determinism.ts';

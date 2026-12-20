@@ -275,6 +275,19 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
       ],
       'sess-swiftshader',
     );
+    // Reduced telemetry must also work without the legacy arch or render.adapter marker.
+    await post(
+      [
+        {
+          k: 'event',
+          n: 'perf.device',
+          th: 'main',
+          t: 1100,
+          d: { vendor: 'unknown', isSoftware: true },
+        },
+      ],
+      'sess-coarse-software',
+    );
   });
   afterAll(async () => {
     await w?.dispose();
@@ -282,7 +295,7 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
 
   it('keeps everyone without the filter', async () => {
     const { body } = await get(w, '/admin/api/summary?since=1h');
-    expect(body.totals.sessions).toBe(3);
+    expect(body.totals.sessions).toBe(4);
     expect(body.totals.errors).toBe(3);
   });
 

@@ -1,6 +1,7 @@
 // Shared device capability, backing/internal size, WebGPU adapter limit, and `perf.device`
 // telemetry helpers for `?flags=perf-profiler`, bare-`/` Options export, and first-frame obs (#4575).
 import type { Quality } from '@arcward/core';
+import { gpuClass, gpuVendorGroup } from '@arcward/obs';
 
 export const PERF_DEVICE_EVENT = 'perf.device';
 
@@ -55,9 +56,6 @@ export interface LiveAppDeviceState {
   hasTimestampQuery?: boolean;
 }
 
-const SOFTWARE_ADAPTER_RE =
-  /swiftshader|llvmpipe|lavapipe|softpipe|basic render driver|microsoft basic|software/i;
-
 const liveDeviceByApp = new WeakMap<object, LiveAppDeviceState>();
 
 function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
@@ -85,6 +83,25 @@ function toPosIntOrNull(v: unknown): number | null {
     return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
   }
   return null;
+}
+
+/** Only legacy events carry a full adapter. Never shadow local ready data with a group. */
+export function recordPerfGpuEvent(state: LiveAppDeviceState, data: unknown): void {
+  if (ownProp(data, 'isSoftware') === undefined) state.adapter = parsePerfAdapterSummary(data);
+  const features = ownProp(data, 'features');
+  if (typeof features === 'string') {
+    const list = features
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    state.features = list;
+    state.hasShaderF16 = list.includes('shader-f16');
+    if (list.includes('timestamp-query')) state.hasTimestampQuery = true;
+  }
+  const timestamps = ownProp(data, 'timestamps');
+  if (typeof timestamps === 'boolean') state.hasTimestampQuery = timestamps;
+  const fallback = ownProp(data, 'isFallbackAdapter');
+  if (typeof fallback === 'boolean') state.isFallbackAdapter = fallback;
 }
 
 /** Parses WebGPU adapter metadata + `device.limits` from `render.on('ready')` or `gpu` obs events. */
@@ -140,9 +157,7 @@ export function isFallbackAdapterSummary(
   explicit?: boolean,
 ): boolean {
   if (typeof explicit === 'boolean') return explicit;
-  if (!adapter) return false;
-  const text = `${adapter.vendor} ${adapter.architecture} ${adapter.description}`;
-  return SOFTWARE_ADAPTER_RE.test(text);
+  return gpuClass(adapter ?? undefined) === 'software';
 }
 
 /** Records the render worker's `ready` adapter info, limits & features for a running `App`. */
@@ -235,6 +250,7 @@ export function buildPerfDeviceInfo(
 
 /** Formats flat primitive telemetry fields for `obs.event('perf.device', ...)`. */
 export function formatPerfDeviceEventFields(info: PerfDeviceInfo): Record<string, unknown> {
+  const gpu = gpuClass(info.adapter);
   const fields: Record<string, unknown> = {
     quality: info.quality,
     tier: info.tier,
@@ -242,9 +258,9 @@ export function formatPerfDeviceEventFields(info: PerfDeviceInfo): Record<string
     bh: info.backingSize.height,
     dpr: Math.round(info.backingSize.dpr * 100) / 100,
     cores: info.hardwareConcurrency ?? 0,
-    gpu: info.adapter.description || info.adapter.vendor || 'unknown',
-    vendor: info.adapter.vendor,
-    arch: info.adapter.architecture,
+    gpu,
+    vendor: gpuVendorGroup(info.adapter.vendor),
+    isSoftware: gpu === 'software',
   };
   if (info.deviceMemory !== null) fields.memGb = info.deviceMemory;
   if (info.internalSize) {

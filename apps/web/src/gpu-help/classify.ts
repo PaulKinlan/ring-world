@@ -31,7 +31,7 @@ export function classifyRenderFatal(reason: unknown): RenderFatalCategory {
 
 export function renderFatalReport(message: string) {
   const stage = classifyFatal(message);
-  return { reason: stage ?? message, category: categoryForStage(stage) };
+  return { reason: stage ?? 'other', category: categoryForStage(stage) };
 }
 
 export function gpuHelpNote(reason: string): string {

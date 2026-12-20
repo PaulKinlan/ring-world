@@ -25,7 +25,7 @@ import {
 } from '@arcward/core';
 import { flushObs, initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
 import { SnapshotReader } from '@arcward/transport';
-import { safeDestroyRenderer, safeDestroyRendererAsync } from './device/device.ts';
+import { NoWebGpuError, safeDestroyRenderer, safeDestroyRendererAsync } from './device/device.ts';
 import { FRAME_INTERVAL_METRIC, FrameIntervalMeter } from './frame/interval.ts';
 import { nextGenOptionsFromFlags } from './frame/nextgen-hooks.ts';
 import {
@@ -676,7 +676,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           msg.type === 'captureFrame',
       );
       releaseInitResources();
-      safeObsError(e, { kind: 'render.fatal' });
+      safeObsError(e instanceof NoWebGpuError ? 'GPU setup failed' : e, { kind: 'render.fatal' });
       for (const cap of pendingCaptures) postCapturedFrameError(cap.id, reason);
       post({ v: PROTOCOL_VERSION, type: 'fatal', reason });
       return;
