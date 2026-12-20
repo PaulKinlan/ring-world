@@ -10,10 +10,10 @@ import { join, relative, resolve } from 'node:path';
 import { readSnapshotText } from './snapshot.ts';
 import { stripWgslComments } from './wgsl.ts';
 
-export const COMPAT_WGSL_ROOTS = ['packages', 'apps'] as const;
+const COMPAT_WGSL_ROOTS = ['packages', 'apps'] as const;
 
 /** Matches `@interpolate(flat)` and `@interpolate(flat, first)`, any spacing; not `flat, either`. */
-export const FORBIDDEN_FLAT_RE = /@\s*interpolate\s*\(\s*flat\s*(?:,\s*first\s*)?,?\s*\)/g;
+const FORBIDDEN_FLAT_RE = /@\s*interpolate\s*\(\s*flat\s*(?:,\s*first\s*)?,?\s*\)/g;
 
 /** Returns `file:line: ...` errors for every forbidden flat interpolation in `src`. */
 export function lintCompatWgsl(src: string, label: string): string[] {
