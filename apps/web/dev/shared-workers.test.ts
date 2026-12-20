@@ -13,39 +13,56 @@ import {
 } from './shared-workers.ts';
 
 const WEB_ROOT = resolve(import.meta.dirname, '..');
-const STATIC_ASSET_COPY_PLUGINS = new Set([
-  'arcward-surfaces',
-  'arcward-models',
-  'arcward-service-worker',
-]);
+const HARNESS_ENTRY_ID = '\0arcward-shared-workers-harness';
 const execFileAsync = promisify(execFile);
 
-function flattenPluginNames(plugins: PluginOption[] | undefined): string[] {
+function flattenPlugins(plugins: PluginOption[] | undefined): PluginOption[] {
   if (!plugins) return [];
-  return plugins.flatMap((entry) => {
-    if (Array.isArray(entry)) return flattenPluginNames(entry);
-    if (entry && typeof entry === 'object' && 'name' in entry && typeof entry.name === 'string') {
-      return [entry.name];
-    }
-    return [];
-  });
+  return plugins.flatMap((entry) => (Array.isArray(entry) ? flattenPlugins(entry) : [entry]));
 }
 
-function stripSlowCopyPlugins(plugins: PluginOption[] | undefined): PluginOption[] {
-  if (!plugins) return [];
-  return plugins.flatMap((entry): PluginOption[] => {
-    if (Array.isArray(entry)) return [stripSlowCopyPlugins(entry)];
-    if (
-      entry &&
-      typeof entry === 'object' &&
-      'name' in entry &&
-      typeof entry.name === 'string' &&
-      STATIC_ASSET_COPY_PLUGINS.has(entry.name)
-    ) {
-      return [];
+function flattenPluginNames(plugins: PluginOption[] | undefined): string[] {
+  return flattenPlugins(plugins).flatMap((entry) =>
+    entry && typeof entry === 'object' && 'name' in entry && typeof entry.name === 'string'
+      ? [entry.name]
+      : [],
+  );
+}
+
+function findPluginByName(plugins: PluginOption[] | undefined, name: string): PluginOption | null {
+  for (const entry of flattenPlugins(plugins)) {
+    if (entry && typeof entry === 'object' && 'name' in entry && entry.name === name) {
+      return entry;
     }
-    return [entry];
-  });
+  }
+  return null;
+}
+
+/**
+ * Minimal parent entry that imports every `SHARED_ES_WORKER_ENTRIES` specifier via `?worker&url`
+ * so the real `arcward-shared-workers` plugin from `vite.config.ts` runs end-to-end (shared worker
+ * child build, `emitFile`, `import.meta.ROLLUP_FILE_URL_*` + `--base` resolution, hidden `.map`s,
+ * and `wgslStrip`) without compiling 3 unrelated HTML pages and 35 AudioWorklets in the same
+ * Rolldown process (#7218). Full client + AudioWorklet integration stays covered by
+ * `dev/worklet-dist.test.ts` and the `apps/web/dist` test below.
+ */
+function sharedWorkersHarnessPlugin(): PluginOption {
+  return {
+    name: 'arcward-shared-workers-test-harness',
+    resolveId(id) {
+      return id === HARNESS_ENTRY_ID ? HARNESS_ENTRY_ID : null;
+    },
+    load(id) {
+      if (id !== HARNESS_ENTRY_ID) return null;
+      const entries = Object.entries(SHARED_ES_WORKER_ENTRIES);
+      const imports = entries.map(([, rel], i) => {
+        const abs = resolve(WEB_ROOT, rel).replaceAll('\\', '/');
+        return `import w${i} from ${JSON.stringify(`${abs}?worker&url`)};`;
+      });
+      const refs = entries.map(([name], i) => `${JSON.stringify(name)}: w${i}`).join(', ');
+      return [...imports, `export const sharedWorkerUrls = { ${refs} };`].join('\n');
+    },
+  };
 }
 
 function walkTsFiles(dir: string): string[] {
@@ -279,11 +296,15 @@ describe('sharedWorkers build plugin (#6545)', () => {
           })
         : webViteConfig;
 
-    const buildNames = flattenPluginNames((await resolveCfg('build')).plugins);
+    const buildConfig = await resolveCfg('build');
+    const buildNames = flattenPluginNames(buildConfig.plugins);
     const serveNames = flattenPluginNames((await resolveCfg('serve')).plugins);
     expect(buildNames).toContain('arcward-shared-workers');
     expect(buildNames.indexOf('arcward-shared-workers')).toBeLessThan(
       buildNames.indexOf('arcward-wgsl-strip'),
+    );
+    expect(findPluginByName(buildConfig.plugins, 'arcward-shared-workers')).toHaveProperty(
+      'closeBundle',
     );
     expect(serveNames).not.toContain('arcward-shared-workers');
   });
@@ -334,20 +355,28 @@ describe('sharedWorkers build plugin (#6545)', () => {
             })
           : webViteConfig;
 
+      const sharedWorkersPlugin = findPluginByName(prodConfig.plugins, 'arcward-shared-workers');
+      expect(sharedWorkersPlugin).not.toBeNull();
+
       await viteBuild({
-        ...prodConfig,
         root: WEB_ROOT,
         configFile: false,
         mode: 'production',
         base: '/ring-world/',
         logLevel: 'silent',
-        plugins: stripSlowCopyPlugins(prodConfig.plugins),
+        define: prodConfig.define,
+        worker: prodConfig.worker,
+        plugins: [sharedWorkersHarnessPlugin(), sharedWorkersPlugin],
         build: {
-          ...prodConfig.build,
           outDir,
           emptyOutDir: true,
+          target: prodConfig.build?.target,
           sourcemap: 'hidden',
           reportCompressedSize: false,
+          rolldownOptions: {
+            input: { 'shared-workers-harness': HARNESS_ENTRY_ID },
+            preserveEntrySignatures: 'strict',
+          },
         },
       });
 
@@ -381,9 +410,12 @@ describe('sharedWorkers build plugin (#6545)', () => {
         })),
         { label: 'net-worker', file: netWorker },
       ];
-      const results = await Promise.allSettled(
-        probeTargets.map(({ file }) =>
-          execFileAsync(
+      // Run TDZ probes serially instead of spawning 8 concurrent Node processes on top of the
+      // Rolldown build fork's RSS, avoiding OOM SIGKILL under concurrent workspace checks (#7218).
+      const failures: string[] = [];
+      for (const { label, file } of probeTargets) {
+        try {
+          await execFileAsync(
             process.execPath,
             [
               '--input-type=module',
@@ -392,16 +424,11 @@ describe('sharedWorkers build plugin (#6545)', () => {
               `./assets/${file}`,
             ],
             { cwd: outDir },
-          ),
-        ),
-      );
-      const failures = results
-        .map((res, i) =>
-          res.status === 'rejected'
-            ? `${probeTargets[i]?.label}: ${String((res.reason as { stderr?: string }).stderr || res.reason)}`
-            : null,
-        )
-        .filter(Boolean);
+          );
+        } catch (err) {
+          failures.push(`${label}: ${String((err as { stderr?: string }).stderr || err)}`);
+        }
+      }
       expect(failures).toEqual([]);
     } finally {
       rmSync(outDir, { recursive: true, force: true });

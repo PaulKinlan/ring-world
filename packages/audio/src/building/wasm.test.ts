@@ -147,9 +147,15 @@ describe('BuildingVoice WAT/WASM DSP kernel', () => {
         triggers = [
           { kind: 'alloy-strut', action: 'place', pan: -0.75, gain: 0.95 },
           { kind: 'shelter-beacon', action: 'remove', pan: 0.65, gain: 0.85 },
+          { kind: 'arch', action: 'place', pan: 0.25, gain: 0.9 },
+          { kind: 'lamp', action: 'remove', pan: -0.35, gain: 0.8 },
         ];
       } else if (b === 340) {
-        triggers = [{ kind: 'roof-slate', action: 'place', pan: -0.5, gain: 1.0 }];
+        triggers = [
+          { kind: 'roof-slate', action: 'place', pan: -0.5, gain: 1.0 },
+          { kind: 'railing', action: 'place', pan: 0.4, gain: 0.9 },
+          { kind: 'canopy', action: 'remove', pan: 0.0, gain: 0.85 },
+        ];
       }
 
       const params =
