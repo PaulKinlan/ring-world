@@ -22,6 +22,7 @@ export * from './models.ts';
 export * from './obs.ts';
 export * from './plants.ts';
 export * from './quality.ts';
+export * from './render-backend/index.ts';
 export * from './render-pass.ts';
 export * from './render-targets.ts';
 export * from './ring-faults.ts';
