@@ -90,7 +90,7 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
       expect(src).not.toMatch(/\bmeta\s*:/);
       expect(src).not.toMatch(/\bdiscard\s*;/);
-      expect(src).toContain('@interpolate(flat) subDir');
+      expect(src).toContain('@interpolate(flat, either) subDir');
       expect(src).toContain('frame.viewport.z');
       const matches = src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g);
       let checked = 0;

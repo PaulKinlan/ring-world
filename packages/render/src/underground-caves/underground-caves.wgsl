@@ -51,8 +51,8 @@ struct CaveGlowUniforms {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: uc_v2,
-  @location(1) @interpolate(flat) color: uc_v3,
-  @location(2) @interpolate(flat) shape: uc_f,
+  @location(1) @interpolate(flat, either) color: uc_v3,
+  @location(2) @interpolate(flat, either) shape: uc_f,
 };
 
 fn caveHash(n: u32) -> f32 {

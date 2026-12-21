@@ -29,7 +29,7 @@ const EV_TWO_PI: f32 = 6.283185307179586;
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) ray: vec3<f32>,
-  @location(1) @interpolate(flat) animData: vec4<ev_f>,
+  @location(1) @interpolate(flat, either) animData: vec4<ev_f>,
 }
 
 @vertex

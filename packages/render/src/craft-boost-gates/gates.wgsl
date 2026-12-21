@@ -42,9 +42,9 @@ struct GateVOut {
   @builtin(position) pos: vec4<f32>,
   // uv in [-1, 1]^2 across gate ring plane
   @location(0) uv: vec2<f32>,
-  @location(1) @interpolate(flat) stateCode: f32,
-  @location(2) @interpolate(flat) distFade: f32,
-  @location(3) @interpolate(flat) phase: f32,
+  @location(1) @interpolate(flat, either) stateCode: f32,
+  @location(2) @interpolate(flat, either) distFade: f32,
+  @location(3) @interpolate(flat, either) phase: f32,
 };
 
 fn safeGateNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {

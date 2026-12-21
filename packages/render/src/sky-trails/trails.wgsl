@@ -36,7 +36,7 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
   @location(1) color: vec3<f32>,
-  @location(2) @interpolate(flat) kind: f32,
+  @location(2) @interpolate(flat, either) kind: f32,
 };
 
 fn stClampHdr(rgb: vec3<f32>) -> stvec3 {

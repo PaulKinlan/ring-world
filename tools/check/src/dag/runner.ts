@@ -334,6 +334,8 @@ export async function runDag(options: RunDagOptions): Promise<RunDagSummary> {
       : await spawnPackageScript(options.root, node, env, activeChildren, onLine);
 
     if (result.ok) {
+      // Post-build checks consume stdout only; a cache miss proves start, not completion.
+      if (node.task === 'build') emitOut(`${prefix}task succeeded\n`);
       succeeded++;
       if (node.rule.cache) {
         const outputManifest = hasOutputs
