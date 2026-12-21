@@ -296,6 +296,28 @@ describe('anti-bloat ratchets (#5445)', () => {
   });
 
   describe('default-flags-ceiling', () => {
+    it('keeps literal names and ignores commented defaults after other snapshot scans', () => {
+      withTempRepo(
+        {
+          'apps/web/src/flags/file.ts':
+            "export default { name: 'actual', defaultEnabled /* on */: true };",
+          'apps/web/src/flags/off.ts': "export default { name: 'off' }; // defaults: {}",
+        },
+        (root) => {
+          withRepoSnapshot(root, (snap) => {
+            snap.readStrippedCode(join(root, 'apps/web/src/flags/file.ts'), (src) =>
+              src.replace(/'[^']*'/g, '_'),
+            );
+            expect(checkDefaultFlagsCeiling(root, { maxFlags: 0 })).toEqual([
+              expect.stringContaining(
+                '1 default-on flags (max 0; flags/: 1, render-only: 0, scenery: 0): actual',
+              ),
+            ]);
+          });
+        },
+      );
+    });
+
     it('passes on live repository at pinned MAX_DEFAULT_ON_FLAGS and fails when exceeding ceiling', () => {
       withRepoSnapshot(REPO_ROOT, () => {
         expect(checkDefaultFlagsCeiling(REPO_ROOT)).toEqual([]);
