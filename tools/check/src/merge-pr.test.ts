@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evidenceBlocker } from './merge-pr.ts';
+import { evidenceBlocker, fetchMergePr } from './merge-pr.ts';
 
 const head = '4b6fd3a0d412eb4acd3cfc21c206e620ad8932b5';
 const pass = {
@@ -14,6 +14,46 @@ const review = {
 };
 
 describe('merge evidence on the checked head', () => {
+  it('requests GraphQL fields directly and reads connection nodes even on older gh', () => {
+    const pullRequest = {
+      state: 'OPEN',
+      isDraft: false,
+      url: 'https://example.org/pull/7247',
+      headRefOid: head,
+      baseRefName: 'main',
+      baseRefOid: 'e3dc856a5',
+      labels: { nodes: [{ name: 'ready' }] },
+      comments: { nodes: [pass] },
+      reviews: { nodes: [review] },
+    };
+    const pr = fetchMergePr('owner/project', 7247, (cmd, args) => {
+      expect([cmd, ...args.slice(0, 2)]).toEqual(['gh', 'api', 'graphql']);
+      const query = args.find((arg) => arg.startsWith('query='));
+      expect(query).toContain('baseRefOid');
+      expect(query).toMatch(/reviews\(last: 1\).*authorAssociation.*commit \{ oid \}/s);
+      return {
+        ok: true,
+        stderr: '',
+        stdout: JSON.stringify({ data: { repository: { pullRequest } } }),
+      };
+    });
+    expect(pr).toEqual(pullRequest);
+    expect(evidenceBlocker(pr.headRefOid, pr.comments.nodes, pr.reviews.nodes)).toBeNull();
+  });
+
+  it('rejects partial GraphQL data', () => {
+    expect(() =>
+      fetchMergePr('owner/project', 7247, () => ({
+        ok: true,
+        stderr: '',
+        stdout: JSON.stringify({
+          errors: [{ message: 'unavailable' }],
+          data: { repository: { pullRequest: {} } },
+        }),
+      })),
+    ).toThrow(/incomplete/i);
+  });
+
   it('blocks #7247 until both the check and the review catch up after merging main', () => {
     const stale = { ...review, body: review.body.replace('4b6fd3a0', '7a89bb72') };
     const comments = [

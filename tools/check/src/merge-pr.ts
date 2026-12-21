@@ -131,6 +131,64 @@ function detectRepoSlug(): string | null {
   return r.ok && r.stdout ? r.stdout : null;
 }
 
+interface MergePr {
+  state: string;
+  isDraft: boolean;
+  headRefOid: string;
+  url: string;
+  baseRefName: string;
+  baseRefOid: string;
+  labels: { nodes: { name: string }[] };
+  comments: { nodes: Evidence[] };
+  reviews: { nodes: Review[] };
+}
+
+// gh 2.46's `pr view --json` lacks baseRefOid and review authorAssociation.
+// Ask GitHub directly for a single snapshot. Missing evidence outside the last
+// page of comments blocks the merge rather than accepting an older page.
+export function fetchMergePr(repoSlug: string, number: number, run = execCmd): MergePr {
+  const [owner, name] = repoSlug.split('/');
+  const result = run('gh', [
+    'api',
+    'graphql',
+    '-f',
+    `owner=${owner}`,
+    '-f',
+    `name=${name}`,
+    '-F',
+    `number=${number}`,
+    '-f',
+    `query=query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+          state isDraft headRefOid url baseRefName baseRefOid
+          labels(first: 100) { nodes { name } }
+          comments(last: 100) { nodes { authorAssociation body } }
+          reviews(last: 1) { nodes { authorAssociation body state commit { oid } } }
+        }
+      }
+    }`,
+  ]);
+  if (!result.ok) throw new Error(`Failed to inspect PR #${number}: ${result.stderr}`);
+  const response = JSON.parse(result.stdout) as {
+    errors?: unknown[];
+    data?: { repository?: { pullRequest?: MergePr } };
+  };
+  const pr = response.data?.repository?.pullRequest;
+  if (
+    response.errors?.length ||
+    !pr?.baseRefOid ||
+    !pr.headRefOid ||
+    typeof pr.isDraft !== 'boolean' ||
+    !Array.isArray(pr.labels?.nodes) ||
+    !Array.isArray(pr.comments?.nodes) ||
+    !Array.isArray(pr.reviews?.nodes)
+  ) {
+    throw new Error(`Incomplete GitHub response for PR #${number}.`);
+  }
+  return pr;
+}
+
 function main() {
   const parsed = parseMergePrArgs(process.argv.slice(2));
   if ('error' in parsed) {
@@ -216,28 +274,7 @@ function main() {
     }
   }
 
-  const prRes = execCmd('gh', [
-    'pr',
-    'view',
-    String(parsed.prNumber),
-    '--json',
-    'state,isDraft,headRefOid,baseRefName,baseRefOid,url,labels,comments,reviews',
-  ]);
-  if (!prRes.ok) {
-    console.error(`Failed to inspect PR #${parsed.prNumber}: ${prRes.stderr}`);
-    process.exit(1);
-  }
-  const pr = JSON.parse(prRes.stdout) as {
-    state: string;
-    isDraft: boolean;
-    headRefOid: string;
-    url: string;
-    baseRefName: string;
-    baseRefOid: string;
-    labels: { name: string }[];
-    comments: Evidence[];
-    reviews: Review[];
-  };
+  const pr = fetchMergePr(repoSlug, parsed.prNumber);
   if (pr.state !== 'OPEN') {
     console.error(`PR #${parsed.prNumber} is ${pr.state}, not OPEN.`);
     process.exit(1);
@@ -257,11 +294,11 @@ function main() {
     console.error('PR base is not the checked origin/main. Fetch and verify again.');
     process.exit(1);
   }
-  if (!pr.labels.some((label) => label.name === 'ready')) {
+  if (!pr.labels.nodes.some((label) => label.name === 'ready')) {
     console.error('Missing ready label. Wait for the author.');
     process.exit(1);
   }
-  const blocker = evidenceBlocker(receipt.headSha, pr.comments, pr.reviews);
+  const blocker = evidenceBlocker(receipt.headSha, pr.comments.nodes, pr.reviews.nodes);
   if (blocker) {
     console.error(blocker);
     process.exit(1);
