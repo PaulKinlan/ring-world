@@ -55,3 +55,10 @@ Scaffolded and implemented the isolated sibling workspace package `@arcward/rend
   `stopAsync()` teardown.
 - Pure worker/renderer library; visible page wiring happens in Wave 64
   `webgl2-web-fallback-wiring`.
+
+## 2026-12-21: mirror removed
+
+PR #7338 (the Wave 61 contract) is on `main`. Deleted `context/contract-mirror.ts`; every
+file now imports `WebGl2Budgets`, `RENDER_BACKEND_EVENT` and `RenderFallbackReason` from
+`@arcward/core`, and the worker uses core's `RenderInit` and `RenderToMain` directly (the
+`backend` and `fallbackReason` fields are now part of them).

@@ -1,7 +1,6 @@
 // WebGL2 context acquisition, FrameUniforms UBO ownership, draw-call & VRAM tracking,
 // and context-lost/restored lifecycle (design `78-non-webgpu-mobile-fallback.md` §3.3, §3.7).
-import { FRAME_UNIFORMS_BYTES } from '@arcward/core';
-import { WebGl2Budgets } from './contract-mirror.ts';
+import { FRAME_UNIFORMS_BYTES, WebGl2Budgets } from '@arcward/core';
 import { classifyGlVendorGroup, type GlVendorGroup } from './limits.ts';
 
 /** Required WebGL2 context creation attributes (pure GLES 3.00 core, low-power mobile profile). */

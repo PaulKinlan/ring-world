@@ -6,7 +6,6 @@ import {
   type WorkerScope,
 } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import type { WebGl2RenderReadyMessage } from './context/contract-mirror.ts';
 import { compileProgram } from './context/program.ts';
 import type { WebGl2Pass, WebGl2PassContext } from './frame/pass.ts';
 import { FRAME_UNIFORMS_GLSL, FRAME_UNIFORMS_GLSL_FIELDS } from './frame/uniforms-glsl.ts';
@@ -41,7 +40,7 @@ void main() {
 describe('WebGL2 OffscreenCanvas browser integration', () => {
   it('verifies GLSL ES 3.00 FrameUniforms std140 byte offsets, renders a frame with zero GL errors, and tears down cleanly', async () => {
     const offscreen = new OffscreenCanvas(64, 64);
-    const posted: (RenderToMain | WebGl2RenderReadyMessage)[] = [];
+    const posted: RenderToMain[] = [];
     const listeners = new Set<(ev: MessageEvent) => void>();
 
     const scope: WorkerScope & {
@@ -150,7 +149,9 @@ describe('WebGL2 OffscreenCanvas browser integration', () => {
       obs: obsChannel.port1,
     });
 
-    const ready = posted.find((m) => m.type === 'ready') as WebGl2RenderReadyMessage | undefined;
+    const ready = posted.find((m) => m.type === 'ready') as
+      | Extract<RenderToMain, { type: 'ready' }>
+      | undefined;
     expect(ready).toBeDefined();
     expect(ready?.backend).toBe('webgl2');
     expect(ready?.fallbackReason).toBe('forced');

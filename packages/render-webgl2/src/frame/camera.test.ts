@@ -1,5 +1,5 @@
+import { WebGl2Budgets } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { WebGl2Budgets } from '../context/contract-mirror.ts';
 import { webgl2Invert, webgl2Mat4, webgl2Transform, webgl2ViewProjection } from './camera.ts';
 
 function at(arr: Float64Array, i: number): number {

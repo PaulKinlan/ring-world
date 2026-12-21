@@ -1,12 +1,12 @@
 import {
   type ObsPortMessage,
   PROTOCOL_VERSION,
+  RENDER_BACKEND_EVENT,
   type RenderToMain,
   type WorkerScope,
 } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
-import { RENDER_BACKEND_EVENT, type WebGl2RenderReadyMessage } from './context/contract-mirror.ts';
 import type { WebGl2CanvasLike } from './context/webgl2-context.ts';
 import type { WebGl2Pass } from './frame/pass.ts';
 import { startWebGl2RenderWorker } from './worker.ts';
@@ -135,7 +135,7 @@ function createFakeCanvas(
 }
 
 function createFakeScope() {
-  const posted: (RenderToMain | WebGl2RenderReadyMessage)[] = [];
+  const posted: RenderToMain[] = [];
   const listeners = new Set<(ev: MessageEvent) => void>();
   let nextRafId = 1;
   const rafQueue = new Map<number, (t: number) => void>();
@@ -237,7 +237,10 @@ describe('startWebGl2RenderWorker', () => {
       obs: obsPort.port,
     });
 
-    const ready = fakeScope.posted.find((m) => m.type === 'ready') as WebGl2RenderReadyMessage;
+    const ready = fakeScope.posted.find((m) => m.type === 'ready') as Extract<
+      RenderToMain,
+      { type: 'ready' }
+    >;
     expect(ready).toBeDefined();
     expect(ready.backend).toBe('webgl2');
     expect(ready.fallbackReason).toBe('no-adapter');

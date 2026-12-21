@@ -1,6 +1,6 @@
 // Mobile-tier resolution clamping and privacy-safe coarse GPU vendor bucketing
 // (design `78-non-webgpu-mobile-fallback.md` §3.6, §3.7; `32-telemetry-privacy.md`).
-import { WebGl2Budgets } from './contract-mirror.ts';
+import { WebGl2Budgets } from '@arcward/core';
 
 /** Privacy-safe coarse GPU vendor group; raw unmasked strings are never emitted. */
 export type GlVendorGroup =

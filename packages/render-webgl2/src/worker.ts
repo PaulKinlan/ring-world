@@ -7,23 +7,19 @@ import {
   isMessage,
   type MainToRender,
   PROTOCOL_VERSION,
+  RENDER_BACKEND_EVENT,
+  type RenderFallbackReason,
   type RenderInit,
   type RenderToMain,
   type RingSpec,
   type TransferItem,
   VIEW_SNAPSHOT_BYTES,
   type ViewState,
+  WebGl2Budgets,
   type WorkerScope,
 } from '@arcward/core';
 import { flushObs, initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
 import { SnapshotReader } from '@arcward/transport';
-import {
-  RENDER_BACKEND_EVENT,
-  type RenderFallbackReason,
-  WebGl2Budgets,
-  type WebGl2RenderInit,
-  type WebGl2RenderReadyMessage,
-} from './context/contract-mirror.ts';
 import { NoWebGl2Error } from './context/webgl2-context.ts';
 import type { WebGl2Pass } from './frame/pass.ts';
 import { WebGl2Renderer } from './frame/renderer.ts';
@@ -99,7 +95,7 @@ export function startWebGl2RenderWorker(
   let obsReady = false;
   const early: MainToRender[] = [];
 
-  const post = (msg: RenderToMain | WebGl2RenderReadyMessage, transfer?: TransferItem[]): void => {
+  const post = (msg: RenderToMain, transfer?: TransferItem[]): void => {
     if (stopped) return;
     try {
       if (transfer) scope.postMessage(msg, transfer);
@@ -321,7 +317,7 @@ export function startWebGl2RenderWorker(
     }
   };
 
-  const handleInit = (m: WebGl2RenderInit): void => {
+  const handleInit = (m: RenderInit): void => {
     try {
       snapshotPort = m.snapshotPort ?? null;
       if (m.obs) {
@@ -429,7 +425,7 @@ export function startWebGl2RenderWorker(
     if (m.type === 'init') {
       if (initialized) return;
       initialized = true;
-      handleInit(m as WebGl2RenderInit);
+      handleInit(m as RenderInit);
       return;
     }
     if (!renderer) {

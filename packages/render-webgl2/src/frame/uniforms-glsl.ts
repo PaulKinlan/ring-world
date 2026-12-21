@@ -13,10 +13,10 @@ import {
   type RingSpec,
   type SeasonLook,
   type ViewState,
+  WebGl2Budgets,
   writeFrameUniforms,
 } from '@arcward/core';
 import { createLightSample, dayLengthS, lightAtInto, lightUniforms } from '@arcward/light';
-import { WebGl2Budgets } from '../context/contract-mirror.ts';
 import { webgl2Invert, webgl2Mat4, webgl2ViewProjection } from './camera.ts';
 
 /**

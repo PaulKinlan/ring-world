@@ -1,5 +1,5 @@
+import { WebGl2Budgets } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
-import { WebGl2Budgets } from './contract-mirror.ts';
 import { clampBackingResolution, classifyGlVendorGroup, classifyGlVendorString } from './limits.ts';
 import { compileProgram } from './program.ts';
 

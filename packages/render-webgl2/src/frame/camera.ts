@@ -1,7 +1,7 @@
 // Standard-Z WebGL2 camera matrices matching `@arcward/render`'s local frame and handedness
 // (x = +s along spin, y = +u across, z = +h up; clockwise front faces; NDC Z in [-1, 1]).
 // All functions write into caller-owned arrays and allocate nothing.
-import { WebGl2Budgets } from '../context/contract-mirror.ts';
+import { WebGl2Budgets } from '@arcward/core';
 
 /** Column-major 4x4 matrix (`index = col * 4 + row`), matching GLSL `mat4` layout. */
 export type WebGl2Mat4 = Float64Array;
