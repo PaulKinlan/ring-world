@@ -1,4 +1,6 @@
 // GPU bind-group caching, submersion calculation, prepass/lit/motion-reactive draw submission.
+
+import { sceneDepthView } from '../frame/scene-depth.ts';
 import { ringFraction } from '../frame/view.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import type { WaterMotionReactiveHelper } from './motion-reactive.ts';
@@ -91,7 +93,7 @@ export function ensureWaterDepthBindGroup(
   res.depthBindGroup = device.createBindGroup({
     label: 'water.depth',
     layout: res.depthLayout,
-    entries: [{ binding: 0, resource: depthView }],
+    entries: [{ binding: 0, resource: sceneDepthView(device, depthView) }],
   });
   res.boundLitDepth = depthView;
 }
@@ -109,7 +111,7 @@ export function ensureWaterUnderwaterBindGroup(
     layout: res.underwaterLayout,
     entries: [
       { binding: 0, resource: { buffer: res.underwaterBuffer } },
-      { binding: 1, resource: depthView },
+      { binding: 1, resource: sceneDepthView(device, depthView) },
     ],
   });
   res.boundUwDepth = depthView;
