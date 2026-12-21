@@ -3,6 +3,7 @@ import { obs, type Sink } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../../app.ts';
 import {
+  applyLowTierDesktopGovernor,
   applyTier,
   DYNRES_BACKING_MIN_SCALE,
   REFRESH_PROBE_FRAMES,
@@ -90,6 +91,80 @@ function histRecord(t: number, p95: number, count = 120): ObsRecord {
     max: p95,
   };
 }
+
+describe('desktop Low GPU headroom (#7366)', () => {
+  function setup(usesGpuTime = true) {
+    const now = { now: 0 };
+    const env = { ...makeFakeEnv(makeDoc().doc, now), coarsePointer: false };
+    const { app, sinks, sent } = makeFakeApp();
+    const boot: AppOptions = {
+      canvas: { getBoundingClientRect: () => ({ width: 884, height: 983 }) } as HTMLCanvasElement,
+      message: {} as HTMLElement,
+    };
+    const stop = applyLowTierDesktopGovernor(app, boot, env);
+    const write = (...records: ObsRecord[]) => sinks[0]?.write(records, {} as never);
+    write({
+      k: 'event',
+      n: 'render.tier-heavy',
+      th: 'render',
+      t: 0,
+      d: {
+        tier: 'laptop',
+        scale: 0.6,
+        gpuMs: usesGpuTime ? 9.9 : 0,
+        statMs: 9.9,
+        budgetMs: 8,
+        usesGpuTime,
+        streak: 2,
+      },
+    });
+    const window = (gpuMs: number, count = 75, offset = 0) => {
+      now.now += 5000;
+      write(histRecord(now.now, 16.7), {
+        ...histRecord(now.now + offset, gpuMs, count),
+        n: 'gpu.frame',
+      });
+    };
+    window(24.5); // startup / prior tier
+    return { window, write, sent, stop };
+  }
+
+  it('reduces both pixel grids at 60 fps, holds near budget and follows the dynres floor', () => {
+    const { window, write, sent, stop } = setup();
+    expect(sent).toHaveLength(0);
+    window(11.7);
+    expect(sent).toEqual([expect.objectContaining({ type: 'resize', dpr: 1.1 })]);
+    window(7.8);
+    expect(sent).toHaveLength(1);
+    window(11.7);
+    expect(sent[1]).toMatchObject({ dpr: 0.8 });
+    window(20);
+    expect(sent).toHaveLength(2);
+    write({ k: 'event', n: 'render.dynres', th: 'render', t: 26000, d: { from: 0.6, to: 0.65 } });
+    window(20);
+    expect(sent).toHaveLength(2);
+    stop?.();
+  });
+
+  it('ignores stale or sparse GPU summaries, recovered dynres and interval-only floor reports', () => {
+    for (const timed of [true, false]) {
+      const { window, write, sent, stop } = setup(timed);
+      window(12, 75, -5000);
+      window(12, 1);
+      if (timed)
+        write({
+          k: 'event',
+          n: 'render.dynres',
+          th: 'render',
+          t: 16000,
+          d: { from: 0.6, to: 0.65 },
+        });
+      window(12);
+      expect(sent).toHaveLength(0);
+      stop?.();
+    }
+  });
+});
 
 describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424)', () => {
   afterEach(() => {
