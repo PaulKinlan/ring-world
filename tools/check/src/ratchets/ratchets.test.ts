@@ -169,7 +169,8 @@ describe('anti-bloat ratchets (#5445)', () => {
     });
 
     it('detects whether Phase 2a Turbo output ran @arcward/web:build cleanly (#5477)', () => {
-      expect(didWebBuildSucceed('@arcward/web:build: cache miss, executing abc123\n')).toBe(true);
+      expect(didWebBuildSucceed('@arcward/web:build: cache miss, executing abc123\n')).toBe(false);
+      expect(didWebBuildSucceed('@arcward/web:build: task succeeded\n')).toBe(true);
       expect(didWebBuildSucceed('\u001b[32m@arcward/web:build:\u001b[0m cache hit\n')).toBe(true);
       expect(
         didWebBuildSucceed(
@@ -183,7 +184,7 @@ describe('anti-bloat ratchets (#5445)', () => {
       const html =
         '<!doctype html><html><head><script type="module" src="/assets/boot-xyz.js"></script></head></html>';
       const chunk = 'export const x = 1;\n'.repeat(20);
-      const webBuiltLog = '@arcward/web:build: cache miss, executing abc123\n';
+      const webBuiltLog = '@arcward/web:build: task succeeded\n';
       const otherPkgLog = '@arcward/tool-bench:lint: cache hit\n';
 
       withTempRepo(
