@@ -266,9 +266,12 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
       const { env } = makeSpyEnv(db);
       const { human } = await testSession(env);
       const prepare = vi.spyOn(db, 'prepare');
-      const request = new Request('https://arcward.app/_/blueprints?flags=sidekick,sidekick-build', {
-        headers: human,
-      });
+      const request = new Request(
+        'https://arcward.app/_/blueprints?flags=sidekick,sidekick-build',
+        {
+          headers: human,
+        },
+      );
       expect((await route(request, env)).status).toBe(503);
       expect(prepare).not.toHaveBeenCalled();
     } finally {
@@ -276,31 +279,37 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
     }
   });
 
-  it.each(['PUT', 'DELETE'])('blueprint %s enforces both limits before D1 or R2', async (method) => {
-    const { db, close } = makeFullSqliteD1();
-    try {
-      const { human, playerId } = await testSession(makeSpyEnv(db).env);
-      const prepare = vi.spyOn(db, 'prepare');
-      const bucket = { get: vi.fn(), put: vi.fn(), delete: vi.fn() };
-      for (const deny of [{ denyWorldId: 'blueprints:' }, { denyWorldIp: 'blueprints:' }]) {
-        const { env, rlWorldId, rlWorldIp } = makeSpyEnv(db, deny);
-        const request = new Request('https://arcward.app/_/blueprints/home?flags=sidekick,sidekick-build', {
-          method,
-          headers: { ...human, 'CF-Connecting-IP': '192.0.2.81' },
-        });
-        const response = await route(request, { ...env, BLUEPRINTS_BUCKET: bucket });
-        expect(response.status).toBe(429);
-        expect(rlWorldId.calls).toEqual([`blueprints:id:${playerId}`]);
-        expect(rlWorldIp.calls).toEqual(['blueprints:ip:ip:192.0.2.81']);
-        expect(prepare).not.toHaveBeenCalled();
-        expect(bucket.put).not.toHaveBeenCalled();
-        expect(bucket.delete).not.toHaveBeenCalled();
-        expect(bucket.get).not.toHaveBeenCalled();
+  it.each(['PUT', 'DELETE'])(
+    'blueprint %s enforces both limits before D1 or R2',
+    async (method) => {
+      const { db, close } = makeFullSqliteD1();
+      try {
+        const { human, playerId } = await testSession(makeSpyEnv(db).env);
+        const prepare = vi.spyOn(db, 'prepare');
+        const bucket = { get: vi.fn(), put: vi.fn(), delete: vi.fn() };
+        for (const deny of [{ denyWorldId: 'blueprints:' }, { denyWorldIp: 'blueprints:' }]) {
+          const { env, rlWorldId, rlWorldIp } = makeSpyEnv(db, deny);
+          const request = new Request(
+            'https://arcward.app/_/blueprints/home?flags=sidekick,sidekick-build',
+            {
+              method,
+              headers: { ...human, 'CF-Connecting-IP': '192.0.2.81' },
+            },
+          );
+          const response = await route(request, { ...env, BLUEPRINTS_BUCKET: bucket });
+          expect(response.status).toBe(429);
+          expect(rlWorldId.calls).toEqual([`blueprints:id:${playerId}`]);
+          expect(rlWorldIp.calls).toEqual(['blueprints:ip:ip:192.0.2.81']);
+          expect(prepare).not.toHaveBeenCalled();
+          expect(bucket.put).not.toHaveBeenCalled();
+          expect(bucket.delete).not.toHaveBeenCalled();
+          expect(bucket.get).not.toHaveBeenCalled();
+        }
+      } finally {
+        close();
       }
-    } finally {
-      close();
-    }
-  });
+    },
+  );
 
   it.each(['/_/sidekick/build', '/_/sidekick/build/warm'])(
     '%s rejects either world-write limit before D1',

@@ -165,9 +165,7 @@
         "migrations_dir": "migrations"
       }
     ],
-    "r2_buckets": [
-      { "binding": "BLUEPRINTS_BUCKET", "bucket_name": "arcward-blueprints-preview" }
-    ],
+    "r2_buckets": [{ "binding": "BLUEPRINTS_BUCKET", "bucket_name": "arcward-blueprints-preview" }],
     "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs_preview" }],
     "durable_objects": {
       "bindings": [
