@@ -129,13 +129,32 @@ it('never drops the running job when seven live jobs are queued', () => {
   const rows = [...panel.querySelectorAll('li')];
   expect(rows).toHaveLength(6);
   expect(panel.textContent).toContain('Job 0');
-  expect(panel.textContent).not.toContain('Job 1');
+  expect(panel.textContent).toContain('Job 1');
+  expect(panel.textContent).not.toContain('Job 6');
   const stop = rows[0]?.querySelector('button');
   assert(stop);
   stop.click();
   expect(onStop).toHaveBeenCalledWith('0');
   jobs.update({ ...job('0'), phase: 'stopped', partsPlaced: 2 });
   expect(rows[0]?.querySelector('button')?.textContent).toBe('Undo');
+});
+
+it('keeps every live job reachable: a seventh waits off-list and appears when a slot frees', () => {
+  const { jobs, panel, onStop } = mount();
+  for (let i = 0; i < 7; i++) jobs.enqueue(job(String(i)));
+  expect(panel.querySelectorAll('li')).toHaveLength(6);
+  expect(panel.textContent).not.toContain('Job 6');
+  // Job 0 finishes: its card can make room, so the waiting seventh job gets a card.
+  jobs.update({ ...job('0'), phase: 'done', partsPlaced: 1 });
+  jobs.update({ ...job('6'), phase: 'waiting' });
+  expect(panel.textContent).toContain('Job 6');
+  // Job 1 starts building and still has its own Stop.
+  jobs.update({ ...job('1'), phase: 'building' });
+  const row1 = [...panel.querySelectorAll('li')].find((li) => li.textContent?.includes('Job 1'));
+  const stop = row1?.querySelector('button');
+  assert(stop);
+  stop.click();
+  expect(onStop).toHaveBeenCalledWith('1');
 });
 
 it('keeps a focused Undo available and removes the card when the fade finishes', async () => {

@@ -51,9 +51,39 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
   let enabled = flags.includes('sidekick') && flags.includes('sidekick-build');
   if (enabled) panel.append(style, list);
 
+  // Live jobs beyond six cards wait here (latest state kept) and get a card once a slot frees.
+  // Live cards are never dropped: each holds its job's Stop and later Undo.
+  const overflow = new Map<string, BuildJob>();
+
   function remove(id: string) {
     cards.get(id)?.row.remove();
     cards.delete(id);
+    promote();
+  }
+
+  function show(job: BuildJob) {
+    const card = createCard(job);
+    card.render(job);
+    cards.set(job.id, card);
+    list.append(card.row);
+  }
+
+  /** Make room by dropping the oldest finished card; false when all six are live. */
+  function makeRoom(): boolean {
+    if (cards.size < 6) return true;
+    const finished = [...cards].find(([, card]) => card.finished);
+    if (!finished) return false;
+    finished[1].row.remove();
+    cards.delete(finished[0]);
+    return true;
+  }
+
+  function promote() {
+    for (const [id, job] of overflow) {
+      if (!enabled || !makeRoom()) return;
+      overflow.delete(id);
+      show(job);
+    }
   }
 
   function createCard({ id, taskId, request }: BuildJob) {
@@ -115,29 +145,27 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
   return {
     enqueue(job: BuildJob) {
       const { id } = job;
-      if (!enabled || job.ownerId !== ownerId || job.sidekick !== sidekick || cards.has(id)) return;
-      if (cards.size === 6) {
-        // Make room by dropping the oldest finished card, else the oldest job still waiting.
-        // Never drop the job that is running: its Stop and later Undo live on that card.
-        const entries = [...cards];
-        const oldest =
-          entries.find(([, card]) => card.finished) ??
-          entries.find(([, card]) => card.phase === 'waiting');
-        if (oldest) remove(oldest[0]);
-      }
-      const card = createCard(job);
-      card.render(job);
-      cards.set(id, card);
-      list.append(card.row);
+      if (!enabled || job.ownerId !== ownerId || job.sidekick !== sidekick) return;
+      if (cards.has(id) || overflow.has(id)) return;
+      if (overflow.size === 0 && makeRoom()) show(job);
+      else overflow.set(id, job);
     },
     update(job: Omit<BuildJob, 'request'>) {
       if (job.ownerId !== ownerId || job.sidekick !== sidekick) return;
-      const card = cards.get(job.id);
-      if (card && card.taskId === job.taskId) card.render(job);
+      const waiting = overflow.get(job.id);
+      if (waiting) {
+        if (waiting.taskId === job.taskId)
+          overflow.set(job.id, { ...job, request: waiting.request });
+      } else {
+        const card = cards.get(job.id);
+        if (card && card.taskId === job.taskId) card.render(job);
+      }
+      promote();
     },
     dispose() {
       enabled = false;
       cards.clear();
+      overflow.clear();
       list.remove();
       style.remove();
     },
