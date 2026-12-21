@@ -51,7 +51,8 @@ const input = startInput(canvas, buffer, { bindings: defaultBindings });
 
 `Bindings` maps each action to a list of codes. Actions: `moveForward`, `moveBack`,
 `moveLeft`, `moveRight`, `run`, `jump`, `flyToggle`, `survey`, `crouch`,
-`releasePointer`, `speedUp`, `speedDown`. Defaults: WASD or arrows move, Shift run, Space jump, F fly toggle,
+`releasePointer`, `speedUp`, `speedDown`, `lookUp`, `lookDown`, `lookLeft`, `lookRight`,
+`togglePointerLock`, `holdReleasePointer`. Defaults: WASD or arrows move, Shift run, Space jump, F fly toggle,
 E survey, Ctrl or C crouch, Esc release. Pad: A jump, left stick click run, B crouch,
 X survey, Y fly toggle, d-pad up/down fly speed. `buttons` always reflects the current
 held state with no tap latch; `jump`, `flyToggle`, and `survey` also increment wrapping
@@ -81,8 +82,9 @@ the result into the move axes. Workbench: `/wb/input/flight-stick.html`.
 
 ## Not here yet
 
-Touch, the remapping UI, gamepad settings UI and per-pad button glyphs (design 26 and
-30, later tasks).
+Gamepad settings UI and per-pad button glyphs (design 26 and 30, later tasks). Touch
+(`integration/touch-api.ts`) and the remapping UI (`options-drawer/bindings-editor.ts`,
+`input/rebind.ts`) have landed.
 
 ## Budget
 

@@ -349,6 +349,54 @@ describe('sim worker telemetry metrics', () => {
     expect(world.view.pos.h).toBeGreaterThan(0);
   });
 
+  it('publishes the unboosted fly speed while hovering through wheel, Shift and preset changes', async () => {
+    vi.useFakeTimers();
+    try {
+      const { scope, posted, deliver } = fakeScope();
+      const obs = new MessageChannel();
+      const snapshots = new MessageChannel();
+      ports.push(obs.port1, obs.port2, snapshots.port1, snapshots.port2);
+      const input = new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES);
+      const writer = new SnapshotWriter(input, { name: 'input' });
+      const state = emptyInputState();
+      writer.write(writeInput, state);
+      handle = startSimWorker(scope);
+      deliver({
+        v: 1,
+        type: 'init',
+        flags: ['fly', 'traversal-feel'],
+        snapshots: { input, view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES) },
+        snapshotPort: snapshots.port2,
+        obs: obs.port2,
+      });
+      const spawn = { ts0: 0, s: 25, u: 0, h: 50_000 };
+      const { spec } = ringSpecFromName('worker-hover', presets.small);
+      deliver({ v: 1, type: 'setRing', spec, spawn, look: [0, 0] });
+
+      async function expectHover(speed: number) {
+        posted.length = 0;
+        await vi.advanceTimersByTimeAsync(550); // Cross a periodic 2 Hz view boundary.
+        expect(posted).toContainEqual(
+          expect.objectContaining({ type: 'view', mode: 'fly', pos: spawn, flySpeedLog10: speed }),
+        );
+      }
+      const seed = Math.log10(25);
+      await expectHover(seed);
+      state.wheelAccum = 100;
+      writer.write(writeInput, state);
+      await expectHover(seed + 0.25);
+      state.buttons = INPUT_BUTTONS.run;
+      writer.write(writeInput, state);
+      await expectHover(seed + 0.25);
+      state.wheelAccum = 200;
+      writer.write(writeInput, state);
+      deliver({ v: 1, type: 'setFlySpeed', speedLog10: 3 });
+      await expectHover(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('syncs pending wheelAccum when setFlySpeed arrives so earlier wheel input does not overwrite the preset', async () => {
     const { scope, deliver } = fakeScope();
     const obsCh = new MessageChannel();

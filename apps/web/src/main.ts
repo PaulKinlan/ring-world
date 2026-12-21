@@ -29,7 +29,17 @@ function bootPage(): void {
 
 // `?phone-report=1` on any ring link opens the phone report page at that place
 // (task bench-phone-report): src/bench/phone/.
-if (new URLSearchParams(location.search).has('phone-report')) {
+if (new URLSearchParams(location.search).get('gpu-trace') === '1') {
+  void import('./gpu-trace/page.ts')
+    .then(({ showTrace }) => showTrace())
+    .catch(() => {
+      const message = document.getElementById('boot-message');
+      if (message) {
+        message.hidden = false;
+        message.textContent = 'WebGPU diagnostic page could not start.';
+      }
+    });
+} else if (new URLSearchParams(location.search).has('phone-report')) {
   const address = `${stripBase(location.pathname)}${location.search}`;
   location.replace(withBase(`/bench/phone/?address=${encodeURIComponent(address)}`));
 } else if (needsOptInConfigurePreload(location.search)) {

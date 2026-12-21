@@ -279,7 +279,6 @@ export function createModelStore(
     if (existing) return existing;
 
     const myGen = gen;
-    let promise: Promise<ResidentModel | undefined> | null = null;
     const next = (async (): Promise<ResidentModel | undefined> => {
       try {
         const raw = await fetchBytes(entry.file, entry);
@@ -295,13 +294,11 @@ export function createModelStore(
           obs.error(err, { kind: 'render.models.load', id: entry.id });
         }
         return undefined;
-      } finally {
-        if (promise && inFlight.get(entry.id) === promise) {
-          inFlight.delete(entry.id);
-        }
       }
-    })();
-    promise = next;
+    })().finally(() => {
+      // Run after registration even when fetchBytes throws before its first await.
+      if (inFlight.get(entry.id) === next) inFlight.delete(entry.id);
+    });
     inFlight.set(entry.id, next);
     return next;
   };

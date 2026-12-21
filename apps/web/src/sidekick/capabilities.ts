@@ -8,6 +8,7 @@ import {
   toWebMcpTools,
 } from '@arcward/capabilities';
 import type {
+  ResolvedSidekickRef,
   SidekickBehaviour,
   SidekickRef,
   SidekickRenderState,
@@ -366,6 +367,90 @@ export function projectSidekickRenderState(
   };
 }
 
+const MAX_SELECTED_EXTENT_M = 10_000;
+const MAX_SELECTED_PARTS = 10_000;
+
+function ownDataValue(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) return undefined;
+  const desc = Object.getOwnPropertyDescriptor(obj, key);
+  return desc !== undefined && Object.hasOwn(desc, 'value') ? desc.value : undefined;
+}
+
+/** Explicitly copies only validated numeric build bounds and part count for `@selected`. */
+export function projectSelectedSummary(raw: unknown): ResolvedSidekickRef['selected'] | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const bounds = ownDataValue(raw, 'bounds');
+  const sizeS = ownDataValue(bounds, 'sizeS');
+  const sizeU = ownDataValue(bounds, 'sizeU');
+  const heightM = ownDataValue(bounds, 'heightM');
+  const partCount = ownDataValue(raw, 'partCount');
+  if (
+    typeof sizeS !== 'number' ||
+    !Number.isFinite(sizeS) ||
+    sizeS <= 0 ||
+    sizeS > MAX_SELECTED_EXTENT_M ||
+    typeof sizeU !== 'number' ||
+    !Number.isFinite(sizeU) ||
+    sizeU <= 0 ||
+    sizeU > MAX_SELECTED_EXTENT_M ||
+    typeof heightM !== 'number' ||
+    !Number.isFinite(heightM) ||
+    heightM <= 0 ||
+    heightM > MAX_SELECTED_EXTENT_M ||
+    typeof partCount !== 'number' ||
+    !Number.isSafeInteger(partCount) ||
+    partCount < 1 ||
+    partCount > MAX_SELECTED_PARTS
+  ) {
+    return undefined;
+  }
+  return {
+    bounds: { sizeS, sizeU, heightM },
+    partCount,
+  };
+}
+
+export interface ProjectedCardRef {
+  readonly ref: SidekickRef;
+  readonly radiusM: number;
+  readonly slopeDeg: number;
+  readonly surface: SidekickCardSurface;
+  readonly featureKind?: ResolvedSidekickRef['featureKind'];
+  readonly selected?: ResolvedSidekickRef['selected'];
+}
+
+/** Projects up to 6 resolved refs into card entries, keeping numeric `@selected` summaries only when enabled. */
+export function projectCardRefs(
+  resolvedRefs: readonly ResolvedSidekickRef[],
+  allowSelected: boolean,
+): ProjectedCardRef[] {
+  const refs: ProjectedCardRef[] = [];
+  for (const r of resolvedRefs) {
+    if (refs.length >= 6) break;
+    if (r.ref === '@selected') {
+      if (!allowSelected) continue;
+      const selected = projectSelectedSummary(r.selected);
+      if (!selected) continue;
+      refs.push({
+        ref: '@selected',
+        radiusM: r.radiusM,
+        slopeDeg: r.slopeDeg,
+        surface: mapMaterialToCardSurface(r.surface),
+        selected,
+      });
+      continue;
+    }
+    refs.push({
+      ref: r.ref,
+      radiusM: r.radiusM,
+      slopeDeg: r.slopeDeg,
+      surface: mapMaterialToCardSurface(r.surface),
+      ...(r.featureKind !== undefined ? { featureKind: r.featureKind } : {}),
+    });
+  }
+  return refs;
+}
+
 /** Maps numeric worldgen material IDs onto the closed 7-word context card surface vocabulary. */
 export function mapMaterialToCardSurface(materialId: number): SidekickCardSurface {
   switch (materialId) {
@@ -400,9 +485,18 @@ export interface ModelContextRegisterLike {
 
 const PLACE_MENTION_RE = /@place:([\p{L}\p{N}_-][\p{L}\p{M}\p{N}_ -]{0,47})/gu;
 
-/** Collects up to six candidate refs (`@target`, `@player`, `feature:nearest`, and mentioned `@place:` refs). */
-export function collectCandidateRefs(text: string): SidekickRef[] {
+export interface CollectCandidateRefsOptions {
+  /** Include `@selected` when `?flags=sidekick-build` is active (Design 77 §4). */
+  readonly includeSelected?: boolean;
+}
+
+/** Collects up to six candidate refs (`@target`, `@player`, optional `@selected`, `feature:nearest`, and mentioned `@place:` refs). */
+export function collectCandidateRefs(
+  text: string,
+  options?: CollectCandidateRefsOptions,
+): SidekickRef[] {
   const refs: SidekickRef[] = ['@target', '@player', 'feature:nearest'];
+  if (options?.includeSelected) refs.push('@selected');
   for (const m of text.matchAll(PLACE_MENTION_RE)) {
     const place = m[1]?.trim();
     if (!place) continue;

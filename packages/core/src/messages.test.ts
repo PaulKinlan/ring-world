@@ -17,6 +17,52 @@ import {
 } from './messages.ts';
 
 describe('messages', () => {
+  it('recognises the sidekick build job, stop and state messages (#7187)', () => {
+    const address = { ownerId: 'owner-a', sidekick: 'sk-1' } as const;
+    const job: Extract<MainToSim, { type: 'sidekickBuildJob' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'sidekickBuildJob',
+      job: { id: 'job-a', taskId: 'task-a', ...address },
+      step: {
+        kind: 'place',
+        blueprint: {
+          v: 1,
+          parts: [{ kind: 'floor', s: 0, u: 0, h: 0, rot: 0 }],
+          footprintM: [2, 2],
+        },
+        at: '@target',
+      },
+    };
+    const stop: Extract<MainToSim, { type: 'sidekickJobStop' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'sidekickJobStop',
+      jobId: 'job-a',
+      ...address,
+    };
+    const state: Extract<SimToMain, { type: 'sidekickJobState' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'sidekickJobState',
+      id: 'job-a',
+      taskId: 'task-a',
+      ...address,
+      phase: 'building',
+      partsPlaced: 1,
+      stepsSkipped: 0,
+    };
+    for (const message of [job, stop, state]) {
+      expect(isMessage(message)).toBe(true);
+      expect(isMessage({ ...message, v: 2 })).toBe(false);
+    }
+    // Layout scripts stay in the sandbox and never reach the sim.
+    const script: Extract<MainToSim, { type: 'sidekickBuildJob' }>['step'] = {
+      // @ts-expect-error Only place and modify steps are sim messages.
+      kind: 'layout_script',
+      source: 'return []',
+      at: '@target',
+    };
+    void script;
+  });
+
   it('carries one ring-scoped solo repair or an explicit clear without a sky mask', () => {
     type Update = Extract<MainToRender, { type: 'setWaterHouseSite' }>;
     const pos = { ts0: 272725, s: 21.3333, u: -214435.11, h: 681.13 };
@@ -34,6 +80,37 @@ describe('messages', () => {
     // @ts-expect-error Even a clear must identify its owner ring.
     const unscoped: Update = { v: 1, type: 'setWaterHouseSite', site: null };
     void [incomplete, list, unscoped];
+  });
+
+  it('separates page world context from job bounds and transfers both views or neither', () => {
+    type Setup = Extract<MainToRender, { type: 'setRing' }>;
+    type Request = Extract<MainToRender, { type: 'captureSidekickBuild' }>;
+    type Reply = Extract<RenderToMain, { type: 'sidekickBuildCapture' }>;
+    const context: Setup['buildCaptureContext'] = { solo: true, pathname: '/' };
+    const request: Request = {
+      v: PROTOCOL_VERSION,
+      type: 'captureSidekickBuild',
+      id: 7,
+      ringKey: 'ring-a',
+      job: { id: 'job-a', phase: 'checking', partsPlaced: 1 },
+      parts: [{ ts0: 123, s: 4, u: 5, h: 6, radius: 2 }],
+    };
+    const webps = [new ArrayBuffer(3), new ArrayBuffer(5)] as const;
+    const reply: Reply = { v: 1, type: 'sidekickBuildCapture', id: request.id, webps };
+    const denied: Reply = { ...reply, webps: null };
+    for (const message of [request, reply, denied]) {
+      expect(isMessage(message)).toBe(true);
+      expect(isMessage({ ...message, v: 2 })).toBe(false);
+    }
+    expect(
+      structuredClone(reply, { transfer: [...webps] }).webps?.map((b) => b.byteLength),
+    ).toEqual([3, 5]);
+    expect(webps.map((b) => b.byteLength)).toEqual([0, 0]);
+    // @ts-expect-error A capture request cannot declare its own solo permission.
+    const selfAuthorized: Request = { ...request, buildCaptureContext: context };
+    // @ts-expect-error Never deliver a partial pair.
+    const partial: Reply = { ...reply, webps: [new ArrayBuffer(1)] };
+    void [selfAuthorized, partial];
   });
 
   it('recognises current-version messages only', () => {
@@ -301,6 +378,23 @@ describe('messages', () => {
       type: 'setCraftState',
     };
     expect(isMessage(toRender)).toBe(true);
+  });
+
+  it('allows a fly view to report the selected speed even while hovering (#7260)', () => {
+    type View = Extract<SimToMain, { type: 'view' }>;
+    const hover: View = {
+      v: PROTOCOL_VERSION,
+      type: 'view',
+      pos: { ts0: 1, s: 2, u: 0, h: 10 },
+      look: [0, 0],
+      timeS: 42,
+      mode: 'fly',
+    };
+    const selected: View = { ...hover, flySpeedLog10: Math.log10(25) };
+    expect(isMessage(hover)).toBe(true);
+    expect(isMessage(selected)).toBe(true);
+    expect(hover.flySpeedLog10).toBeUndefined();
+    expect(selected.flySpeedLog10).toBe(Math.log10(25));
   });
 
   it('supports optional droppedPack marker on SimToMain view messages (#5965)', () => {

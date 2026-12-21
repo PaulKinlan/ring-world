@@ -34,7 +34,7 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
   @location(1) color: sbvec3,
-  @location(2) @interpolate(flat) phase: f32,
+  @location(2) @interpolate(flat, either) phase: f32,
 };
 
 fn sbShaftPalette(paletteId: f32, vFrac: f32) -> sbvec3 {

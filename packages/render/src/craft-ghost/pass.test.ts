@@ -378,10 +378,10 @@ describe('CraftGhostPass (?flags=craft-ghost)', () => {
     for (const src of [CRAFT_GHOST_SHADER_WGSL, CRAFT_GHOST_SHADER_F16_WGSL]) {
       const noComments = src.replace(/\/\/[^\n]*/g, '');
       expect(noComments).toContain('@location(0) uv: gg_vec2,');
-      expect(noComments).toContain('@location(1) @interpolate(flat) kind: gg_f,');
-      expect(noComments).toContain('@location(2) @interpolate(flat) ageBoost: gg_f,');
-      expect(noComments).toContain('@location(3) @interpolate(flat) mode: gg_f,');
-      expect(noComments).toContain('@location(4) @interpolate(flat) distFade: gg_f,');
+      expect(noComments).toContain('@location(1) @interpolate(flat, either) kind: gg_f,');
+      expect(noComments).toContain('@location(2) @interpolate(flat, either) ageBoost: gg_f,');
+      expect(noComments).toContain('@location(3) @interpolate(flat, either) mode: gg_f,');
+      expect(noComments).toContain('@location(4) @interpolate(flat, either) distFade: gg_f,');
       expect(noComments).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20))');
       expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
     }

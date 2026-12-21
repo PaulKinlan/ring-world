@@ -9,6 +9,11 @@ import { createFlatGround, EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player
 import { getPlayerGround } from '../player/system.ts';
 import { isTraversalFeelEnabled } from '../player/traversal-feel.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from '../water/state.ts';
+import {
+  type CraftVehicleAttitude,
+  createCraftVehicleAttitude,
+  resetCraftVehicleAttitude,
+} from './attitude.ts';
 import { setCraftControllingView } from './control.ts';
 import {
   CRAFT_ONEILL_INTERIOR_CEILING_FRAC,
@@ -46,6 +51,8 @@ export interface CraftRuntime {
   summonSettleS: number;
   /** Previous tick Mach number for rising-edge transonic boom detection. */
   prevMach: number;
+  /** Independent vehicle heading, pitch, and bank-to-turn attitude state (#7184). */
+  attitude: CraftVehicleAttitude;
 }
 
 const runtimes = new WeakMap<World, CraftRuntime>();
@@ -103,6 +110,7 @@ export function getOrCreateCraftRuntime(world: World): CraftRuntime {
       reducedMotion: false,
       summonSettleS: 0,
       prevMach: 0,
+      attitude: createCraftVehicleAttitude(world.view?.yaw ?? 0),
     };
     runtimes.set(world, rt);
   }
@@ -253,6 +261,7 @@ export function mountCraft(world: World, tier: MountedCraftTier): void {
   rt.prevMach = 0;
   rt.lastRing = ring;
   resetCraftAux(rt.state, params.hoverTargetM);
+  resetCraftVehicleAttitude(rt.attitude, world.view?.yaw ?? 0);
   dryWaterState(getWaterState(world));
   setCraftControllingView(world, true);
 
@@ -316,6 +325,7 @@ export function dismountCraft(world: World): void {
   rt.summonSettleS = 0;
   rt.prevMach = 0;
   resetCraftAux(rt.state);
+  resetCraftVehicleAttitude(rt.attitude, world.view?.yaw ?? 0);
   setCraftControllingView(world, false);
 
   if (world.view?.pos) {
@@ -372,4 +382,10 @@ export function setCraftReducedMotion(world: World, reducedMotion: boolean): voi
 export function getCraftReducedMotion(world: World): boolean {
   if (!isWorldObject(world)) return false;
   return runtimes.get(world)?.reducedMotion ?? false;
+}
+
+/** Returns the live independent vehicle attitude (`headingYawRad`, `pitchRad`, `bankRollRad`) for `world`. */
+export function getCraftVehicleAttitude(world: World): Readonly<CraftVehicleAttitude> | null {
+  if (!isWorldObject(world)) return null;
+  return runtimes.get(world)?.attitude ?? null;
 }

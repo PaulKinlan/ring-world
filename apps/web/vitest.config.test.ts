@@ -21,6 +21,11 @@ it('runs production builds in serial, disposable forks outside the shared Node s
         pool: 'forks',
         isolate: true,
         maxWorkers: 1,
+        env: expect.objectContaining({
+          RAYON_NUM_THREADS: '1',
+          TOKIO_WORKER_THREADS: '1',
+          MALLOC_ARENA_MAX: '1',
+        }),
       }),
     }),
   );

@@ -982,8 +982,8 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
 
   it('specializes W_LOW_QUALITY and W_COUPLED pipelines and preserves vertex-hoisted flat varyings, depth gate, and zero-alpha discard (#5409)', async () => {
     for (const src of [WEATHER_SHADER_WGSL, WEATHER_SHADER_F16_WGSL]) {
-      expect(src).toContain('@interpolate(flat) motion: vec4<f32>');
-      expect(src).toContain('@interpolate(flat) fallPhase: vec4<f32>');
+      expect(src).toContain('@interpolate(flat, either) motion: vec4<f32>');
+      expect(src).toContain('@interpolate(flat, either) fallPhase: vec4<f32>');
       expect(src).toContain('REVERSED_Z_NEAR_M / 140.0');
       expect(src).toContain('discard;');
       const fsSrc = src.slice(src.indexOf('fn fs('));

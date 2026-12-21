@@ -7,7 +7,12 @@ import type { MaterialId } from './worldgen.ts';
 /** `${ownerId}:${n}`. An address, not proof of ownership. */
 export type SidekickId = string;
 /** Opaque ids must be aliased before entering model context (design 40 A1.2). */
-export type SidekickRef = '@player' | '@target' | `@place:${string}` | `feature:${string}`;
+export type SidekickRef =
+  | '@player'
+  | '@target'
+  | '@selected'
+  | `@place:${string}`
+  | `feature:${string}`;
 
 export type SidekickBehaviour =
   | { kind: 'follow'; keepDistM: number }
@@ -58,6 +63,12 @@ export interface ResolvedSidekickRef {
   surface: MaterialId;
   slopeDeg: number;
   featureKind?: FeatureKind;
+  /** Only for @selected (design 77 §4). pos is the centre; instance identity stays in sim. */
+  selected?: {
+    /** Full extents in metres along the ring, across it and vertically. */
+    bounds: { sizeS: number; sizeU: number; heightM: number };
+    partCount: number;
+  };
 }
 
 /** Maximum sidekick drones carried in a bounded render state projection. */

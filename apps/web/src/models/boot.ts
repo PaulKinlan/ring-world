@@ -1,9 +1,9 @@
 // `?flags=models` (#1116): offload site sweeps to site-worker.ts when possible,
 // pack nearby sites, surveyed fixtures and mounted craft into one reused buffer.
 import {
+  type CraftTelemetry,
   type CraftTier,
   MODEL_INSTANCE_STRIDE,
-  MODEL_MANIFEST_VERSION,
   type ModelManifest,
   type ModelSite,
   type RingPos,
@@ -11,21 +11,37 @@ import {
   type TileKey,
   tileKeyString,
 } from '@arcward/core';
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { subscribeCraftTelemetry } from '../craft/bridge.ts';
+import { readLatestCraftTelemetry, subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import { currentPlatform, onPlatformMotion } from '../transit/relay-bridge.ts';
+import { createAirTerminal } from './air-terminal.ts';
 import { berthSource } from './berth-source.ts';
-import { harborSites } from './harbor.ts';
-import { isFinitePos, safeRingKey, safeYaw, trackCraftView } from './mounted-view.ts';
 import {
-  appendCraftModelInstance,
+  defaultFetchManifest,
+  isOfflineManifestError,
+  isValidManifest,
+  safeCall,
+  safeObsCount,
+  safeObsError,
+  sanitizeBaseUrl,
+  sanitizePositiveFinite,
+} from './boot-support.ts';
+import { createMountedCraftChaseDriver } from './chase-driver.ts';
+import { harborSites } from './harbor.ts';
+import {
+  isFinitePos,
+  readMountedCamera,
+  safePitch,
+  safeRingKey,
+  safeYaw,
+  trackCraftView,
+} from './mounted-view.ts';
+import {
   MODELS_DRAW_DISTANCE_M,
   MODELS_FADE_START_M,
   MODELS_MAX_INSTANCES,
-  type MountedCraftModelPose,
   packModelInstancesInto,
 } from './packer.ts';
 import { createPassengerTrain } from './passenger-train.ts';
@@ -38,8 +54,9 @@ import {
   ModelSiteTileCache,
   type ModelSiteTileCacheOptions,
 } from './tile-cache.ts';
+import { inspectWing } from './wing-view.ts';
 
-export const DEFAULT_MODELS_BASE_URL = `${import.meta.env.BASE_URL}assets/models/`;
+export { DEFAULT_MODELS_BASE_URL } from './boot-support.ts';
 
 export interface ModelsStats {
   readonly ringKey: string;
@@ -56,6 +73,8 @@ export interface ModelsController {
 }
 
 export interface AttachModelsOptions extends ModelSiteTileCacheOptions {
+  readonly wingPort?: MessagePort | null;
+  readonly inspectSuit?: boolean;
   /** Dedicated MessagePort connected to the render worker. */
   readonly renderPort?: MessagePort | null;
   /** Injectable render sender (tests). */
@@ -77,101 +96,6 @@ export interface AttachModelsOptions extends ModelSiteTileCacheOptions {
   readonly maxDistM?: number;
   readonly maxInstances?: number;
   readonly renderWater?: boolean;
-}
-
-function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
-  return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
-}
-
-function isValidManifest(value: unknown): value is ModelManifest {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  return (
-    ownProp(value, 'version') === MODEL_MANIFEST_VERSION && Array.isArray(ownProp(value, 'models'))
-  );
-}
-
-function sanitizeBaseUrl(raw: unknown): string {
-  if (typeof raw !== 'string') return DEFAULT_MODELS_BASE_URL;
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.length > 512) return DEFAULT_MODELS_BASE_URL;
-  for (let i = 0; i < trimmed.length; i++) {
-    const c = trimmed.charCodeAt(i);
-    if (c < 0x20 || c === 0x7f || (c >= 0x80 && c <= 0x9f)) return DEFAULT_MODELS_BASE_URL;
-  }
-  return trimmed;
-}
-
-function sanitizePositiveFinite(value: number | undefined, fallback: number, min: number): number {
-  if (value === undefined || !Number.isFinite(value)) return fallback;
-  return Math.max(min, value);
-}
-
-function safeObsError(err: unknown, fields: Record<string, unknown>): void {
-  try {
-    obs.error(err, fields);
-  } catch {
-    // Isolate telemetry failures.
-  }
-}
-
-function safeObsCount(name: string, n = 1): void {
-  try {
-    obs.count(name, n);
-  } catch {
-    // Isolate telemetry failures.
-  }
-}
-
-function isNavigatorOffline(): boolean {
-  try {
-    return typeof globalThis.navigator !== 'undefined' && globalThis.navigator.onLine === false;
-  } catch {
-    return false;
-  }
-}
-
-function isOfflineManifestError(err: unknown): boolean {
-  return isNavigatorOffline() || err instanceof TypeError;
-}
-
-function safeCall(fn: (() => void) | null | undefined): void {
-  if (typeof fn !== 'function') return;
-  try {
-    fn();
-  } catch {
-    // Ignore teardown errors so every cleanup step runs.
-  }
-}
-
-async function defaultFetchManifest(baseUrl: string): Promise<ModelManifest | null> {
-  if (typeof fetch !== 'function') {
-    if (isNavigatorOffline()) safeObsCount('asset.manifest.offline', 1);
-    return null;
-  }
-  const url = `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}manifest.json`;
-  try {
-    const res = await fetch(url);
-    if (!res.ok) {
-      void res.body?.cancel?.().catch(() => {});
-      if (isNavigatorOffline()) safeObsCount('asset.manifest.offline', 1);
-      return null;
-    }
-    const ct = res.headers?.get?.('content-type') ?? '';
-    if (ct && !ct.includes('json')) {
-      void res.body?.cancel?.().catch(() => {});
-      return null;
-    }
-    const json: unknown = await res.json();
-    return isValidManifest(json) ? json : null;
-  } catch (err) {
-    if (isOfflineManifestError(err)) {
-      safeObsCount('asset.manifest.offline', 1);
-    } else {
-      safeObsError(err, { kind: 'models.manifest.fetch', url });
-    }
-    return null;
-  }
 }
 
 /**
@@ -212,14 +136,17 @@ export function attachModels(
   let stopped = false;
   let activeSpec: RingSpec | undefined = app?.spec;
   let activeRingKey = safeRingKey(activeSpec);
+  let airTerminal = createAirTerminal(activeRingKey, app);
   const passengerTrain = createPassengerTrain(app);
   let manifest: ModelManifest | null = null;
   let lastViewPos: RingPos | null = null;
   let lastYawRad = 0;
+  let lastPitchRad = 0;
   let lastInstanceCount = 0;
   let lastSentCount = -1;
   let lastSentRingKey = '';
   let activeCraft: { tier: CraftTier; mounted: boolean } | null = null;
+  let latestTelemetry: CraftTelemetry | null = null;
   const craftView = trackCraftView();
 
   let siteWorker: Worker | null = null;
@@ -360,28 +287,8 @@ export function attachModels(
     }
   };
 
-  const currentCamera = (): { readonly pos: RingPos; readonly yawRad: number } | null => {
-    try {
-      const live = app?.readLiveView?.();
-      if (live && isFinitePos(live.pos)) {
-        return { pos: live.pos, yawRad: safeYaw(live.look, lastYawRad) };
-      }
-    } catch {
-      // Fall back to snapshot/cached camera if readLiveView throws.
-    }
-    try {
-      const snap = app?.readCurrentView?.();
-      if (snap && isFinitePos(snap.pos)) {
-        return { pos: snap.pos, yawRad: safeYaw(snap.look, lastYawRad) };
-      }
-    } catch {
-      // Fall back to cached camera if readCurrentView throws.
-    }
-    if (lastViewPos && isFinitePos(lastViewPos)) {
-      return { pos: lastViewPos, yawRad: lastYawRad };
-    }
-    return null;
-  };
+  const currentCamera = () => readMountedCamera(app, lastViewPos, lastYawRad, lastPitchRad);
+  let chaseDriver: ReturnType<typeof createMountedCraftChaseDriver> | null = null;
 
   const refresh = (reuseSites?: readonly ModelSite[]): number => {
     if (stopped || !activeSpec || !manifest || manifest.models.length === 0) {
@@ -407,6 +314,7 @@ export function attachModels(
     }
     const repack = () => refresh(sites);
     const hull = craftView.visible && activeCraft?.mounted ? activeCraft : null;
+    const inspecting = !hull && craftView.visible && wing?.visible(activeRingKey);
     let count = packModelInstancesInto(
       packedScratch,
       sites,
@@ -417,11 +325,12 @@ export function attachModels(
         fadeStartM,
         maxDistM,
         // Reserve the last slot for the player's hull even in a dense port.
-        maxInstances: hull ? maxInstances - 1 : maxInstances,
+        maxInstances: hull || inspecting ? maxInstances - 1 : maxInstances,
         fixtures: passengerTrain(
           activeSpec,
           cam.pos,
-          berths?.fixtures(cam.pos, activeCraft) ??
+          airTerminal?.fixtures(activeSpec, cam.pos, repack) ??
+            berths?.fixtures(cam.pos, activeCraft) ??
             harborSites(activeRingKey, safeOpts.renderWater === true),
           currentPlatform(app, activeSpec),
           repack,
@@ -429,25 +338,39 @@ export function attachModels(
       },
     );
 
-    if (hull) {
-      const craftPose: MountedCraftModelPose = {
-        tier: hull.tier,
-        mounted: true,
-        yawRad: cam.yawRad,
-      };
-      count = appendCraftModelInstance(packedScratch, count, craftPose, manifest);
-    }
+    // Only the prefix is world-anchored. The appended chase hull follows the camera.
+    const worldCount = count;
+    count = chaseDriver
+      ? chaseDriver.appendAndSync({
+          out: packedScratch,
+          count,
+          ringKey: activeRingKey,
+          tier: hull?.tier,
+          mounted: Boolean(hull?.mounted),
+          visible: craftView.visible,
+          camYawRad: cam.yawRad,
+          camPitchRad: cam.pitchRad,
+          telemetry: latestTelemetry ?? readLatestCraftTelemetry(app as App),
+          manifest,
+          sender,
+        })
+      : count;
 
+    if (inspecting && wing)
+      count = wing.append(packedScratch, count, activeRingKey, cam.yawRad, manifest, sender);
     lastInstanceCount = count;
     if (count === 0 && lastSentCount === 0 && lastSentRingKey === activeRingKey) {
       return 0;
     }
     lastSentCount = count;
     lastSentRingKey = activeRingKey;
-    sender?.sendInstances(activeRingKey, packedScratch, count);
+    sender?.sendInstances(activeRingKey, packedScratch, count, { ...cam.pos, worldCount });
     return count;
   };
 
+  const wing = safeOpts.wingPort
+    ? inspectWing(safeOpts.wingPort, refresh, safeOpts.inspectSuit === true)
+    : null;
   const berths = berthSource(app, refresh);
 
   let manifestRequest: Promise<void> | null = null;
@@ -458,26 +381,36 @@ export function attachModels(
     activeCraft = { tier, mounted };
     if (prevTier !== tier || prevMounted !== mounted) {
       // A new mount is a retry opportunity, not every telemetry sample.
+      wing?.reset();
       if (mounted && !manifest) void ensureManifest();
       refresh();
     }
   };
 
+  chaseDriver = createMountedCraftChaseDriver(() => {
+    if (!stopped && activeCraft?.mounted && craftView.visible) refresh();
+  });
+
   const offView = app?.sim?.on('view', (m) => {
     if (stopped || !m || !isFinitePos(m.pos)) return;
     craftView.update(m.mode);
     lastViewPos = m.pos;
-    if (Array.isArray(m.look) && Number.isFinite(m.look[0])) lastYawRad = m.look[0];
+    if (Array.isArray(m.look)) {
+      if (Number.isFinite(m.look[0])) lastYawRad = m.look[0];
+      if (Number.isFinite(m.look[1])) lastPitchRad = m.look[1];
+    }
     refresh();
   });
 
   const offCraft = app?.sim?.on('craft', (m) => {
     if (!m) return;
+    latestTelemetry = m;
     updateCraft(m.tier, m.mounted);
   });
 
   const offCraftBridge = subscribeCraftTelemetry(app as App, (m) => {
     if (!m) return;
+    latestTelemetry = m;
     updateCraft(m.tier, m.mounted);
   });
 
@@ -486,15 +419,21 @@ export function attachModels(
     offRingChange = app?.onRingChange?.((next) => {
       if (stopped || !next?.spec) return;
       const prevRingKey = activeRingKey;
+      wing?.reset();
       berths?.clear();
       activeCraft = null;
+      latestTelemetry = null;
       craftView.reset();
       activeSpec = next.spec;
       activeRingKey = safeRingKey(next.spec);
+      airTerminal?.clear();
+      airTerminal = createAirTerminal(activeRingKey, app);
       if (isFinitePos(next.spawn)) {
         lastViewPos = next.spawn;
       }
       lastYawRad = safeYaw(next.look, 0);
+      lastPitchRad = safePitch(next.look, 0);
+      chaseDriver?.reset(lastYawRad);
       lastSentCount = -1;
       lastSentRingKey = '';
       inFlightTiles.clear();
@@ -580,10 +519,13 @@ export function attachModels(
     stop() {
       if (stopped) return;
       stopped = true;
+      airTerminal?.clear();
       onPlatformMotion(app);
       safeCall(offView);
       safeCall(offCraft);
       safeCall(offCraftBridge);
+      wing?.stop();
+      chaseDriver?.stop();
       craftView.stop();
       safeCall(offRingChange);
       safeCall(stopSiteWorker);

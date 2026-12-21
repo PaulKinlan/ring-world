@@ -141,6 +141,7 @@ export function createViewBinding(
           dayFraction: tAt(activeSpec, m.pos, m.timeS, app.flags),
           mode: m.mode,
           altitudeM: m.pos.h,
+          ...(Number.isFinite(m.flySpeedLog10) ? { flySpeedLog10: m.flySpeedLog10 } : {}),
           ...(speedMps !== undefined ? { speedMps } : {}),
           ...(previewEnded ? { timeScale: 1 } : {}),
         });
@@ -155,6 +156,7 @@ export function createViewBinding(
         lastPos = nextPos;
         ui.update({
           ring: ringInfo(u.address.ring, u.spec, explore),
+          flySpeedLog10: undefined,
           address: u.address,
           dayFraction: tAt(u.spec, u.spawn, u.timeS, app.flags),
         });

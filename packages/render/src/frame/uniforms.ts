@@ -54,6 +54,8 @@ export interface UniformInputs {
    * that). Defaults to `NEUTRAL_SEASON_LOOK`, today's look.
    */
   season?: Readonly<SeasonLook>;
+  /** Subtle camera bank roll in radians around the forward look axis (default 0). */
+  rollRad?: number;
   /** Forces `prevViewProj` to match the current unjittered `viewProj` (no cross-frame reprojection). */
   resetHistory?: boolean;
 }
@@ -187,8 +189,9 @@ export class FrameUniformWriter {
     const yaw = finiteOr(i.view.yaw, 0);
     const pitch = finiteOr(i.view.pitch, 0);
     const fovRad = finiteOr(i.view.fovRad, 1.2);
+    const rollRad = finiteOr(i.rollRad, 0);
 
-    viewProjection(yaw, pitch, fovRad, w / h, this.unjitteredViewProj);
+    viewProjection(yaw, pitch, fovRad, w / h, this.unjitteredViewProj, rollRad);
 
     const ringChanged = this.#hasPrev && ring !== this.#prevRing;
     let dx = 0;

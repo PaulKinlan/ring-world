@@ -23,12 +23,30 @@ import {
 
 const POOL_SIZE = 8;
 
+// Maps each building part kind to one of the 5 material-family acoustic profiles (0..4)
+// matching `PROFILES` and the 5-slot WASM `profileTable` in `building-kernel.wat`:
+// 0=timber/planked, 1=stone/masonry, 2=slate/roof/canopy, 3=alloy/metal, 4=beacon/lamp.
 const KIND_CODE: Record<BuildingPartAudioKind, number> = {
   'timber-beam': 0,
   'stone-wall': 1,
   'roof-slate': 2,
   'alloy-strut': 3,
   'shelter-beacon': 4,
+  floor: 0,
+  stair: 0,
+  'door-frame': 0,
+  'window-wall': 1,
+  arch: 1,
+  post: 0,
+  fence: 0,
+  railing: 3,
+  'bridge-deck': 0,
+  lamp: 4,
+  'roof-ridge': 2,
+  ramp: 1,
+  column: 1,
+  platform: 0,
+  canopy: 2,
 };
 
 interface TriggerProfile {

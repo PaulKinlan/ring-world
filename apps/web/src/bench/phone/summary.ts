@@ -259,7 +259,7 @@ export interface PhoneReportInput {
   errors: readonly string[];
 }
 
-/** Builds the event data. Nothing that identifies the device beyond what the adapter says. */
+/** Builds the local report. Both network paths replace adapter details with coarse groups. */
 export function buildPhoneReport(i: PhoneReportInput): PhoneReport {
   const s = summariseIntervals(i.windows);
   return {

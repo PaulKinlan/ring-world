@@ -32,12 +32,12 @@ struct VsOut {
   // x: uCoord, y: vCoord, z: slantBias, w: hdrCap
   @location(0) uvHdr: lsvec4,
   // x: effAlphaScale, y: rippleFreq, z/w: wrapped shimmer phases
-  @location(1) @interpolate(flat) attrib: vec4<f32>,
+  @location(1) @interpolate(flat, either) attrib: vec4<f32>,
   // x/y: wrapped sway phases
-  @location(2) @interpolate(flat) phases: lsvec4,
-  @location(3) @interpolate(flat) deepAquaLit: lsvec3,
-  @location(4) @interpolate(flat) surfTurqLit: lsvec3,
-  @location(5) @interpolate(flat) coreHiLit: lsvec3,
+  @location(2) @interpolate(flat, either) phases: lsvec4,
+  @location(3) @interpolate(flat, either) deepAquaLit: lsvec3,
+  @location(4) @interpolate(flat, either) surfTurqLit: lsvec3,
+  @location(5) @interpolate(flat, either) coreHiLit: lsvec3,
 }
 
 fn lsWrapAngle(angleRad: f32) -> f32 {

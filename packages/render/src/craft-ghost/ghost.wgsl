@@ -41,10 +41,10 @@ struct GhostUniforms {
 struct GhostVOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: gg_vec2,
-  @location(1) @interpolate(flat) kind: gg_f,
-  @location(2) @interpolate(flat) ageBoost: gg_f,
-  @location(3) @interpolate(flat) mode: gg_f,
-  @location(4) @interpolate(flat) distFade: gg_f,
+  @location(1) @interpolate(flat, either) kind: gg_f,
+  @location(2) @interpolate(flat, either) ageBoost: gg_f,
+  @location(3) @interpolate(flat, either) mode: gg_f,
+  @location(4) @interpolate(flat, either) distFade: gg_f,
 };
 
 fn safeGhostNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {

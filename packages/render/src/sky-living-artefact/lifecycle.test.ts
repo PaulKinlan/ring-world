@@ -371,7 +371,7 @@ describe('SkyLivingArtefactPass lifecycle, fast-skip, scissor, and sharedColorPa
     pass.destroy();
 
     expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('override SIG_KIND_MASK: u32 = 15u;');
-    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('@interpolate(flat) pixAng: f32,');
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('@interpolate(flat, either) pixAng: f32,');
     expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('coreArg >= 16.0');
     expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let quadIdx = min(inst, 15u);');
     expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let validW = abs(nearP.w) > 1e-6;');

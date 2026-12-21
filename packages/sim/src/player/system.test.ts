@@ -166,6 +166,22 @@ describe('player system', () => {
     expect(getPlayerState(w)?.grounded).toBe(true);
   });
 
+  it('leaves the player airborne when the whole search area has been dug out', () => {
+    const w = createWorld();
+    const target = { ts0: 3, s: 5, u: 2, h: 0 };
+    setRing(w, ringWithGravity(1), target, [0, 0]);
+    const placed = placePlayer(
+      w,
+      { heightAt: () => 15, sweepCapsule: (_from, to) => ({ pos: to }) },
+      target,
+      [0, 0],
+    );
+    expect(placed.mode).toBe('fly');
+    expect(placed.exact).toBe(false);
+    expect(w.view.pos.h).toBeGreaterThan(15);
+    expect(getPlayerState(w)?.grounded).toBe(false);
+  });
+
   it('pauses walking during followPath and syncs cleanly after teleport', () => {
     const ring = ringWithGravity(1);
     const C = ring.circumferenceM;

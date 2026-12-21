@@ -25,7 +25,7 @@ function flatSweep(heightAt: Ground['heightAt']): Ground {
     heightAt,
     sweepCapsule(from, to) {
       const h = heightAt(to.ts0, to.s, to.u);
-      return { pos: to.h < h ? { ...from, h } : to };
+      return to.h < h ? { pos: { ...from, h }, hitNormal: [0, 0, 1] } : { pos: to };
     },
   };
 }

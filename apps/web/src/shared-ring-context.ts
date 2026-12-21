@@ -1,5 +1,23 @@
 import type { RingSpec } from '@arcward/core';
-import { type RingContext, ringContext } from '@arcward/worldgen';
+import { obs } from '@arcward/obs';
+import {
+  ensureGeneratorForSpec,
+  needsWorldGeneratorLoad,
+  type RingContext,
+  ringContext,
+} from '@arcward/worldgen';
+
+/** Transit must not survey fallback terrain. Keep warm/default scans synchronous. */
+export function prepareMainRingGenerator(spec: RingSpec): Promise<boolean> | null {
+  if (!needsWorldGeneratorLoad(spec)) return null;
+  return ensureGeneratorForSpec(spec).then(
+    () => !needsWorldGeneratorLoad(spec),
+    (err: unknown) => {
+      obs.error(err, { kind: 'transit.generator' });
+      return false;
+    },
+  );
+}
 
 const mainRingContextCache = new WeakMap<RingSpec, RingContext>();
 

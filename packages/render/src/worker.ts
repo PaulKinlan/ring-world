@@ -5,7 +5,6 @@
 //   render -> main: ready, firstFrame, fatal
 import {
   clampHdrHeadroom,
-  FRAME_BUDGET_MS,
   type HullWalkRenderView,
   INPUT_SNAPSHOT_BYTES,
   isMessage,
@@ -25,7 +24,7 @@ import {
 } from '@arcward/core';
 import { flushObs, initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
 import { SnapshotReader } from '@arcward/transport';
-import { safeDestroyRenderer, safeDestroyRendererAsync } from './device/device.ts';
+import { NoWebGpuError, safeDestroyRenderer, safeDestroyRendererAsync } from './device/device.ts';
 import { FRAME_INTERVAL_METRIC, FrameIntervalMeter } from './frame/interval.ts';
 import { nextGenOptionsFromFlags } from './frame/nextgen-hooks.ts';
 import {
@@ -40,6 +39,13 @@ import {
   enqueueRenderWorkerEarly,
 } from './frame/pass-targets.ts';
 import { Renderer } from './frame/renderer.ts';
+import {
+  baseGpuBudgetForQuality,
+  type ResolvePacingTarget,
+  wireResolvePacing,
+  wireResolveTierTelemetry,
+  wireTerrainGroundSamplers,
+} from './frame/worker-wiring.ts';
 import { renderGroves } from './groves/index.ts';
 import { outputRangeFor } from './hdr/range.ts';
 import type { SeasonLookTarget } from './season-preview/channel.ts';
@@ -75,81 +81,13 @@ export interface RenderWorkerHooks {
 
 const MAX_EARLY_MESSAGES = 64;
 
-/**
- * Connects `HeroLandmarksPass` to `TerrainPass.sampleResidentHeight` when both are mounted in
- * the same renderer pass list, preserving `syntheticHeightAt` for isolated unit/workbench runs
- * that lack a `TerrainPass` (#3153).
- */
-export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): boolean {
-  if (!Array.isArray(passes)) return false;
-  type TerrainSource = {
-    sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null;
-  };
-  type LandmarkTarget = {
-    setGroundSampler(
-      sampler:
-        | ((ring: RingSpec, ts0: number, sOffsetM: number, uM: number) => number | null)
-        | null,
-    ): void;
-  };
-  let terrain: TerrainSource | null = null;
-  let heroLandmarks: LandmarkTarget | null = null;
-
-  for (let i = 0; i < passes.length; i++) {
-    const pass = passes[i];
-    if (!pass) continue;
-    if (
-      pass.name === 'terrain' &&
-      typeof (pass as { sampleResidentHeight?: unknown }).sampleResidentHeight === 'function'
-    ) {
-      terrain = pass as TerrainSource;
-    } else if (
-      pass.name === 'hero-landmarks' &&
-      typeof (pass as { setGroundSampler?: unknown }).setGroundSampler === 'function'
-    ) {
-      heroLandmarks = pass as LandmarkTarget;
-    }
-  }
-
-  if (terrain && heroLandmarks) {
-    const source = terrain;
-    try {
-      heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) => {
-        const height = source.sampleResidentHeight(ts0, sOffsetM, uM);
-        return Number.isFinite(height) ? height : null;
-      });
-      return true;
-    } catch {
-      // Ignore faulty pass hooks during pass wiring.
-    }
-  }
-  return false;
-}
-
-/**
- * Connects `ResolvePass.setOnTierHeavy` so persistent floor overload (`render.tier-heavy`)
- * flushes telemetry over the worker's `obs` port immediately instead of waiting up to 1 s (#4573).
- */
-export function wireResolveTierTelemetry(passes: readonly RenderPass[], onHeavy: () => void): void {
-  if (!Array.isArray(passes) || typeof onHeavy !== 'function') return;
-  for (let i = 0; i < passes.length; i++) {
-    const pass = passes[i];
-    if (pass?.name !== 'resolve') continue;
-    const target = pass as { setOnTierHeavy?: unknown };
-    if (typeof target.setOnTierHeavy !== 'function') continue;
-    try {
-      (target as { setOnTierHeavy(cb: (() => void) | null): void }).setOnTierHeavy(() => {
-        try {
-          onHeavy();
-        } catch {
-          // Isolate telemetry flush failures from the frame loop.
-        }
-      });
-    } catch {
-      // Ignore faulty pass hooks during pass wiring.
-    }
-  }
-}
+export {
+  baseGpuBudgetForQuality,
+  type ResolvePacingTarget,
+  wireResolvePacing,
+  wireResolveTierTelemetry,
+  wireTerrainGroundSamplers,
+};
 
 function safeObsError(err: unknown, meta: Record<string, string>): void {
   try {
@@ -165,52 +103,6 @@ function safeObsEvent(name: string, fields: Record<string, unknown>): void {
   } catch {
     // Telemetry failures must never interrupt worker execution or frame pacing.
   }
-}
-
-/** Base 60 fps GPU budget for the given quality setting (`12 ms` hero/high/ultra, `10 ms` medium, `8 ms` low). */
-export function baseGpuBudgetForQuality(quality: Quality, preset?: QualityPreset): number {
-  if (preset === 'low') return FRAME_BUDGET_MS.gpu;
-  if (preset === 'medium') return (FRAME_BUDGET_MS.gpu + FRAME_BUDGET_MS.gpuHero) * 0.5;
-  if (preset === 'high' || preset === 'ultra') return FRAME_BUDGET_MS.gpuHero;
-  return quality === 'high' ? FRAME_BUDGET_MS.gpuHero : FRAME_BUDGET_MS.gpu;
-}
-
-export interface ResolvePacingTarget {
-  setGpuBudgetMs(budgetMs: number | null): void;
-  setOnGpuSample(cb: ((gpuMs: number) => void) | null): void;
-}
-
-/**
- * Connects `ResolvePass` GPU timestamp samples and dynamic-resolution budget updates to the
- * worker's `FramePacingController` (#4574).
- */
-export function wireResolvePacing(
-  passes: readonly RenderPass[],
-  pacing: FramePacingController,
-): ResolvePacingTarget | null {
-  if (!Array.isArray(passes) || !pacing) return null;
-  let wired: ResolvePacingTarget | null = null;
-  for (let i = 0; i < passes.length; i++) {
-    const pass = passes[i];
-    if (pass?.name !== 'resolve') continue;
-    const candidate = pass as Partial<ResolvePacingTarget>;
-    if (
-      typeof candidate.setOnGpuSample !== 'function' ||
-      typeof candidate.setGpuBudgetMs !== 'function'
-    ) {
-      continue;
-    }
-    try {
-      candidate.setOnGpuSample((gpuMs) => {
-        pacing.recordGpuSample(gpuMs);
-      });
-      candidate.setGpuBudgetMs(pacing.gpuBudgetMs());
-      wired = candidate as ResolvePacingTarget;
-    } catch {
-      // Ignore faulty pass hooks during pass wiring.
-    }
-  }
-  return wired;
 }
 
 function ownHook<K extends keyof RenderWorkerHooks>(hooks: unknown, key: K): RenderWorkerHooks[K] {
@@ -404,11 +296,11 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   const tick = (t: number): void => {
     pendingFrameId = null;
     const r = renderer;
-    if (stopped || !r) return;
+    if (stopped || failed || !r) return;
     const now = Number.isFinite(t) ? t : performance.now();
     const pacingStep = pacing.beginRaf(now);
     if (!pacingStep.draw) {
-      if (!stopped) scheduleFrame(tick);
+      if (!stopped && !failed) scheduleFrame(tick);
       return;
     }
     interval ??= new FrameIntervalMeter(obs.hist(FRAME_INTERVAL_METRIC));
@@ -418,7 +310,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     } catch (e) {
       safeObsError(e, { kind: 'render.frame' });
     }
-    if (stopped || renderer !== r) return;
+    if (stopped || failed || renderer !== r) return;
     if (onViewHook && r.view.tick > 0 && r.view.tick !== lastViewTick) {
       lastViewTick = r.view.tick;
       try {
@@ -426,14 +318,14 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       } catch (e) {
         safeObsError(e, { kind: 'render.onView' });
       }
-      if (stopped || renderer !== r) return;
+      if (stopped || failed || renderer !== r) return;
     }
     pacing.recordCpuSample(r.stats.lastCpuMs, now);
     if (!firstSent && Number.isFinite(r.firstFrameMs) && r.firstFrameMs >= 0) {
       firstSent = true;
       post({ v: PROTOCOL_VERSION, type: 'firstFrame', ms: Math.round(r.firstFrameMs) });
     }
-    if (!stopped) scheduleFrame(tick);
+    if (!stopped && !failed) scheduleFrame(tick);
   };
 
   const apply = (m: MainToRender): void => {
@@ -568,6 +460,41 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     }
   };
 
+  const detachResolve = (): void => {
+    const resolveTarget = activeResolve;
+    activeResolve = null;
+    try {
+      resolveTarget?.setOnGpuSample(null);
+    } catch {
+      // Ignore pass hook teardown errors.
+    }
+  };
+
+  const failWorker = (reason: string, target: Renderer | null, err?: unknown): void => {
+    if (stopped || failed) return;
+    failed = true;
+    running = false;
+    const active = target ?? renderer ?? pendingRenderer;
+    renderer = null;
+    pendingRenderer = null;
+    cancelScheduledFrame();
+    detachMessageListener();
+    detachResolve();
+    sidekickCapture.reset();
+    const pendingCaptures = early.filter(
+      (msg): msg is Extract<MainToRender, { type: 'captureFrame' }> => msg.type === 'captureFrame',
+    );
+    releaseInitResources();
+    safeDestroyRenderer(active);
+    if (err !== undefined) {
+      safeObsError(err instanceof NoWebGpuError ? 'GPU setup failed' : err, {
+        kind: 'render.fatal',
+      });
+    }
+    for (const cap of pendingCaptures) postCapturedFrameError(cap.id, reason);
+    post({ v: PROTOCOL_VERSION, type: 'fatal', reason });
+  };
+
   const init = async (m: RenderInit): Promise<void> => {
     let r: Renderer | null = null;
     try {
@@ -606,7 +533,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         outputRange: outputRangeFor(m.outputRange, m.quality, initPreset),
         view,
         input,
-        onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
+        onFatal: (reason) => failWorker(reason, renderer ?? pendingRenderer),
         onPasses: (passes, ring) => {
           const grounded = wireTerrainGroundSamplers(passes);
           // Never attach the verified site to a workbench/synthetic sampler.
@@ -650,6 +577,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         releaseInitResources();
         return;
       }
+      if (failed) return;
       renderer = r;
       const isFallbackAdapter = Boolean(
         (gpu.adapter as { isFallbackAdapter?: boolean } | undefined)?.isFallbackAdapter ??
@@ -663,29 +591,19 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       post({ v: PROTOCOL_VERSION, type: 'ready', adapter: gpu.info, features: gpu.features });
     } catch (e) {
       pendingRenderer = null;
-      safeDestroyRenderer(r);
       if (stopped) {
+        safeDestroyRenderer(r);
         releaseInitResources();
         return;
       }
-      failed = true;
-      detachMessageListener();
-      const reason = e instanceof Error ? e.message : String(e);
-      const pendingCaptures = early.filter(
-        (msg): msg is Extract<MainToRender, { type: 'captureFrame' }> =>
-          msg.type === 'captureFrame',
-      );
-      releaseInitResources();
-      safeObsError(e, { kind: 'render.fatal' });
-      for (const cap of pendingCaptures) postCapturedFrameError(cap.id, reason);
-      post({ v: PROTOCOL_VERSION, type: 'fatal', reason });
+      failWorker(e instanceof Error ? e.message : String(e), r, e);
       return;
     }
     for (const e of early.splice(0)) {
-      if (stopped) break;
+      if (stopped || failed) break;
       apply(e);
     }
-    if (!stopped && !running) {
+    if (!stopped && !failed && !running) {
       running = true;
       scheduleFrame(tick);
     }
@@ -718,13 +636,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     renderer = null;
     pendingRenderer = null;
     callHook(onStopHook, 'render.onStop');
-    const resolveTarget = activeResolve;
-    activeResolve = null;
-    try {
-      resolveTarget?.setOnGpuSample(null);
-    } catch {
-      // Ignore pass hook teardown errors.
-    }
+    detachResolve();
     cancelScheduledFrame();
     detachMessageListener();
     releaseInitResources();

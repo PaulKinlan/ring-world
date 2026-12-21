@@ -16,10 +16,10 @@ const flag: FeatureFlag = {
     label: 'Topopolis Systems Lab',
     milestone: 'm3-living-ring',
     description:
-      'Coupled quad-river ecology, amphibious physiology, and dual-layer infrastructure inspector for topopolis habitats (Alt+Shift+T).',
+      'Coupled quad-river ecology, amphibious physiology, and dual-layer infrastructure inspector for topopolis habitats (Alt+Shift+PgUp).',
   },
   turnsOn:
-    'Topopolis Systems Lab (Alt+Shift+T): 4-tab coupled hydrology, double-shell thermal, biosphere drift & governor lab for topopolis habitats',
+    'Topopolis Systems Lab (Alt+Shift+PgUp): 4-tab coupled hydrology, double-shell thermal, biosphere drift & governor lab for topopolis habitats',
   apply(app) {
     let stopped = false;
     let detach: (() => void) | undefined;

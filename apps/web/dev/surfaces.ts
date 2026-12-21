@@ -2,14 +2,24 @@
 // `/assets/surfaces/` during `pnpm dev` / `pnpm wb` / `pnpm bench`, and copies its
 // runtime files (`manifest.json`, `1k/`, `2k/`) into `dist/assets/surfaces/` during
 // `vite build` for Cloudflare Workers Static Assets deployment (#569).
-import { cpSync, createReadStream, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import {
+  cpSync,
+  createReadStream,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  statSync,
+} from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
 import type { Plugin } from 'vite';
 
 export const SURFACES_URL_PREFIX = '/assets/surfaces/';
 export const SURFACES_MANIFEST_CACHE = 'public, max-age=300';
 export const SURFACES_TEXTURE_CACHE = 'public, max-age=31536000, immutable';
 
+const FRONDS_URL_PREFIX = '/assets/flora/fronds/';
+const FROND_TEXTURE_RE = /^([a-z0-9-]+)\/\1\.(?:at|normal)\.(?:ktx2|png)$/;
 const TEXTURE_REL_RE =
   /^(?:1k\/(?:bc\/[a-zA-Z0-9._-]+\.ktx2|fallback\/[a-zA-Z0-9._-]+\.png)|2k\/bc\/[a-zA-Z0-9._-]+\.ktx2)$/;
 
@@ -29,13 +39,26 @@ export function resolveSurfaceAsset(
   surfacesRoot: string,
   url: string,
 ): ResolvedSurfaceAsset | null {
+  return resolveTextureAsset(surfacesRoot, url, SURFACES_URL_PREFIX, TEXTURE_REL_RE);
+}
+
+export function resolveFrondAsset(root: string, url: string): ResolvedSurfaceAsset | null {
+  return resolveTextureAsset(root, url, FRONDS_URL_PREFIX, FROND_TEXTURE_RE);
+}
+
+function resolveTextureAsset(
+  root: string,
+  url: string,
+  prefix: string,
+  texturePattern: RegExp,
+): ResolvedSurfaceAsset | null {
   const pathEnd = url.search(/[?#]/);
   const rawPath = pathEnd >= 0 ? url.slice(0, pathEnd) : url;
-  if (!rawPath.startsWith(SURFACES_URL_PREFIX)) return null;
+  if (!rawPath.startsWith(prefix)) return null;
 
   let relPath: string;
   try {
-    relPath = decodeURIComponent(rawPath.slice(SURFACES_URL_PREFIX.length));
+    relPath = decodeURIComponent(rawPath.slice(prefix.length));
   } catch {
     return null;
   }
@@ -49,13 +72,12 @@ export function resolveSurfaceAsset(
     contentType = 'application/json; charset=utf-8';
     cacheControl = SURFACES_MANIFEST_CACHE;
   } else {
-    const m = TEXTURE_REL_RE.exec(relPath);
-    if (!m) return null;
+    if (!texturePattern.test(relPath)) return null;
     contentType = relPath.endsWith('.ktx2') ? 'image/ktx2' : 'image/png';
     cacheControl = SURFACES_TEXTURE_CACHE;
   }
 
-  const rootAbs = resolve(surfacesRoot);
+  const rootAbs = resolve(root);
   const filePath = resolve(rootAbs, relPath);
   if (!filePath.startsWith(`${rootAbs}${sep}`)) return null;
   return { filePath, relPath, contentType, cacheControl };
@@ -101,12 +123,24 @@ function countFiles(dir: string): number {
   return n;
 }
 
-/**
- * Vite plugin mounting `<repo>/assets/surfaces/` at `/assets/surfaces/` in dev and copying
- * its runtime files into `<outDir>/assets/surfaces/` during `vite build`.
- */
+/** Frond directories mix runtime textures with generation prompts and source notes. */
+export function copyFrondAssets(root: string, outDir: string): void {
+  const dest = join(outDir, FRONDS_URL_PREFIX);
+  cpSync(root, dest, {
+    recursive: true,
+    filter(src) {
+      const path = relative(root, src).split(sep).join('/');
+      const entry = lstatSync(src);
+      if (entry.isDirectory()) return path === '' || /^[a-z0-9-]+$/.test(path);
+      return entry.isFile() && (path === 'manifest.json' || FROND_TEXTURE_RE.test(path));
+    },
+  });
+}
+
+/** Serve terrain and frond textures in dev and stage both for Workers Static Assets. */
 export function surfaces(repo: string): Plugin {
   const surfacesRoot = resolve(repo, 'assets', 'surfaces');
+  const frondsRoot = resolve(repo, 'assets/flora/fronds');
   let outDir = '';
   let isBuild = false;
 
@@ -121,7 +155,8 @@ export function surfaces(repo: string): Plugin {
         const url = req.url ?? '';
         const pathEnd = url.search(/[?#]/);
         const rawPath = pathEnd >= 0 ? url.slice(0, pathEnd) : url;
-        if (!rawPath.startsWith(SURFACES_URL_PREFIX)) {
+        const isFrond = rawPath.startsWith(FRONDS_URL_PREFIX);
+        if (!isFrond && !rawPath.startsWith(SURFACES_URL_PREFIX)) {
           next();
           return;
         }
@@ -141,7 +176,9 @@ export function surfaces(repo: string): Plugin {
           return;
         }
 
-        const asset = resolveSurfaceAsset(surfacesRoot, url);
+        const asset = isFrond
+          ? resolveFrondAsset(frondsRoot, url)
+          : resolveSurfaceAsset(surfacesRoot, url);
         if (!asset) {
           res.statusCode = 404;
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -187,6 +224,7 @@ export function surfaces(repo: string): Plugin {
     closeBundle() {
       if (!isBuild || !outDir) return;
       copySurfaceAssets(surfacesRoot, outDir);
+      copyFrondAssets(frondsRoot, outDir);
     },
   };
 }

@@ -23,6 +23,7 @@ const jsonAt = (path: string) =>
 const AUTOMATED_SESSIONS_SQL =
   'SELECT session FROM events WHERE received_at >= ? AND (' +
   `(name = 'obs.start' AND ${jsonAt('$.automated')} = 1)` +
+  ` OR (name IN ('gpu', 'perf.device') AND ${jsonAt('$.isSoftware')} = 1)` +
   ` OR (name = 'perf.device' AND lower(${jsonAt('$.arch')}) IN ('swiftshader', 'llvmpipe'))` +
   ` OR (name = 'render.adapter' AND ${jsonAt('$.isFallbackAdapter')} = 1))`;
 
