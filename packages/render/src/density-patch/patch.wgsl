@@ -34,8 +34,8 @@ fn hit(p: vec3f, n: vec3f, i: u32, disc: bool, caster: bool) -> Hit {
   var q = p;
   if disc {
     uv = vec2f(f32(i & 1u),f32((i >> 1u) & 1u))*2-1;
-    let ref = select(vec3f(0,0,1),vec3f(1,0,0),abs(n.z)>0.93);
-    let t = normalize(cross(n,ref));
+    let referenceAxis = select(vec3f(0,0,1),vec3f(1,0,0),abs(n.z)>0.93);
+    let t = normalize(cross(n,referenceAxis));
     q += (uv.x*t+uv.y*cross(n,t))*scene.sun.w*0.96;
   }
   return Hit(select(project(q),shadow(q),caster),q,n,uv);
