@@ -3,3 +3,10 @@
 Fleet implementer, #7190 / #7220. Merged main after #7347. Two new catalogue cases failed against the old five-kind schema. Switched to core limits and `isBuildStep` for placements and modifications. Core exports `BuildingPartKind` as a type only, so the runtime schema checks its 20 keys exhaustively against that union.
 
 Frozen install and Biome passed. #7219 still blocks validation: capabilities has no core workspace dependency (TS2307), no local effect for `build.save` (TS2322), and no public build export. Those files are outside `src/build/**`. Leave draft until the package surfaces land and the full check passes. Page wiring belongs to #7205.
+
+2026-12-21 (finishing #7219 here so the task can land): added `@arcward/core` as a dependency
+of `@arcward/capabilities` (lockfile updated) and a `./build` subpath export for #7205.
+`build.save` uses the registry's existing `self` effect (owner-only, never the shared world)
+instead of a new `local` value: design 77's table says "local", but the registry's vocabulary
+from design 39 has no such value and widening it would ripple into the collector catalogue and
+the brain policy. Fixing the effect cleared the TS2322 and the failing check.

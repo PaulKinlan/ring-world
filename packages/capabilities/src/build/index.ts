@@ -142,7 +142,8 @@ function request(name: Edit | 'build.save', summary: string, tags: string[], inp
     tags,
     input,
     surfaces,
-    effect: name === 'build.save' ? 'local' : 'world-edit',
+    // Saving touches only the owner's private library, never the shared world.
+    effect: name === 'build.save' ? 'self' : 'world-edit',
     budget: { perMinute: 6 },
     run(args, ctx) {
       checkRequest(name, args);

@@ -36,7 +36,7 @@ it('requires both flags and exposes one set of schemas on all three surfaces', (
     'world-edit',
     'read',
     'world-edit',
-    'local',
+    'self',
     'world-edit',
     'world-edit',
   ]);
