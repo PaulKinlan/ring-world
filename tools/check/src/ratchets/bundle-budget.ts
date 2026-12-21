@@ -222,7 +222,8 @@ export function checkBundleBudget(root: string, options: BundleBudgetOptions = {
   return errors;
 }
 
-const WEB_BUILD_TASK_RE = /^@arcward\/web:build:/m;
+// runStreaming forwards DAG failures to stderr without capturing them (#7355).
+const WEB_BUILD_TASK_RE = /^@arcward\/web:build: (?:cache hit\b|task succeeded$)/m;
 const WEB_BUILD_FAILED_RE = /@arcward\/web#build\b/;
 
 function stripAnsi(text: string): string {
