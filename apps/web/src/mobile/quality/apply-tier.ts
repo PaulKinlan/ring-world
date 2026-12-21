@@ -45,8 +45,12 @@ export const REFRESH_REPROBE_MS = 15_000;
 
 // Render histograms share a flush timestamp, but registration order isn't guaranteed.
 // Never pair an interval with GPU work from another window or the previous tier.
-function gpuLoadForWindow(records: readonly ObsRecord[], t: number, budgetMs: number): number {
-  if (!(budgetMs > 0)) return 0;
+function gpuLoadForWindow(
+  records: readonly ObsRecord[],
+  t: number,
+  budgetMs: number,
+): number | null | undefined {
+  if (!(budgetMs > 0)) return undefined;
   for (const r of records) {
     if (
       tierOwnProp(r, 'k') !== 'hist' ||
@@ -64,12 +68,12 @@ function gpuLoadForWindow(records: readonly ObsRecord[], t: number, budgetMs: nu
       count >= MIN_WINDOW_FRAMES &&
       typeof median === 'number' &&
       Number.isFinite(median) &&
-      median > 0
+      median >= 0
     ) {
       return median / budgetMs;
     }
   }
-  return 0;
+  return null;
 }
 
 function hasDynresActive(app: Pick<App, 'flags'>, seenDynres: boolean): boolean {

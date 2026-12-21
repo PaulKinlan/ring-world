@@ -73,9 +73,11 @@ export interface ResolutionGovernor {
   readonly maxScale: number;
   /**
    * One window of frame intervals: their p95 (ms) and how long the window lasted (ms).
+   * Omit gpuBudgetFraction for interval-only control. Null means GPU timing is
+   * required but unavailable this window: allow downshifts, not upward probes.
    * Returns the new scale when this window caused a step, otherwise undefined.
    */
-  observe(p95Ms: number, spanMs: number, gpuBudgetFraction?: number): number | undefined;
+  observe(p95Ms: number, spanMs: number, gpuBudgetFraction?: number | null): number | undefined;
   /** Updates the minimum scale floor and lifts the active scale cleanly if below it. */
   setMinScale(minScale: number): void;
   /** A new ceiling (quality or DPR changed). Clamps the scale down at once if needed. */
@@ -217,7 +219,7 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
       return maxScale;
     },
     observe(p95Ms, spanMs, gpuBudgetFraction = 0) {
-      const gpuLoad = finiteNonNeg(gpuBudgetFraction, 0);
+      const gpuLoad = finiteNonNeg(gpuBudgetFraction ?? 0, 0);
       if (!(spanMs > 0 && Number.isFinite(spanMs)) || !(p95Ms >= 0 && Number.isFinite(p95Ms))) {
         return undefined;
       }
@@ -240,7 +242,8 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
       }
       if (keep < recent.length) recent = recent.slice(recent.length - keep);
       const probeRatio = Math.min(scale + step, maxScale) / scale;
-      goodMs = p95Ms < upBelowMs && gpuLoad * probeRatio ** 2 < 0.8 ? goodMs + spanMs : 0;
+      const canProbe = gpuBudgetFraction !== null && gpuLoad * probeRatio ** 2 < 0.8;
+      goodMs = p95Ms < upBelowMs && canProbe ? goodMs + spanMs : 0;
 
       if (t - lastStepAt < minStepGapMs) return undefined;
 
