@@ -440,7 +440,7 @@ describe('MeadowFirefliesPass (Node)', () => {
 
     expect(buildMeadowFirefliesShaderWgsl(true)).not.toContain('discard;');
     expect(MEADOW_FIREFLIES_SHADER_WGSL).not.toContain('discard;');
-    expect(MEADOW_FIREFLIES_SHADER_WGSL).toContain('@interpolate(flat) traits');
+    expect(MEADOW_FIREFLIES_SHADER_WGSL).toContain('@interpolate(flat, either) traits');
     pass.destroy();
   });
 

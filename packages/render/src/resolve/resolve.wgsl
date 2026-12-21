@@ -86,10 +86,10 @@ alias hvec3 = vec3<f32>;
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
   // `frame.prevViewProj * frame.invViewProj`, computed once per vertex (3x per frame).
-  @location(0) @interpolate(flat) reproj0: vec4<f32>,
-  @location(1) @interpolate(flat) reproj1: vec4<f32>,
-  @location(2) @interpolate(flat) reproj2: vec4<f32>,
-  @location(3) @interpolate(flat) reproj3: vec4<f32>,
+  @location(0) @interpolate(flat, either) reproj0: vec4<f32>,
+  @location(1) @interpolate(flat, either) reproj1: vec4<f32>,
+  @location(2) @interpolate(flat, either) reproj2: vec4<f32>,
+  @location(3) @interpolate(flat, either) reproj3: vec4<f32>,
 };
 
 @vertex

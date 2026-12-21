@@ -32,9 +32,9 @@ struct CloudGloriesParams {
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) rawRay: vec3<f32>,
-  @location(1) @interpolate(flat) antiDir: vec3<f32>,
-  @location(2) @interpolate(flat) tanU: vec3<f32>,
-  @location(3) @interpolate(flat) tanV: vec3<f32>,
+  @location(1) @interpolate(flat, either) antiDir: vec3<f32>,
+  @location(2) @interpolate(flat, either) tanU: vec3<f32>,
+  @location(3) @interpolate(flat, either) tanV: vec3<f32>,
 };
 
 fn cgIncludeBoundPt(

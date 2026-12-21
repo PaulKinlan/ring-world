@@ -706,8 +706,8 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     for (const wgsl of [MICRO_LIFE_SHADER_WGSL, MICRO_LIFE_SHADER_F16_WGSL]) {
       const noComments = wgsl.replace(/\/\/[^\n]*/g, '');
       expect(noComments).toContain('@location(0) uv: mlvec2,');
-      expect(noComments).toContain('@location(1) @interpolate(flat) color: mlvec3,');
-      expect(noComments).toContain('@location(2) @interpolate(flat) shape: mlf16,');
+      expect(noComments).toContain('@location(1) @interpolate(flat, either) color: mlvec3,');
+      expect(noComments).toContain('@location(2) @interpolate(flat, either) shape: mlf16,');
       expect(noComments).toContain('fn mlSafeF16Vec3(');
       expect(noComments).toContain('(c32 >= vec3<f32>(0.0)) & (c32 <= vec3<f32>(1e20))');
       expect(noComments).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
