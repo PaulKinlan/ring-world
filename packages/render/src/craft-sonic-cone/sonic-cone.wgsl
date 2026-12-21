@@ -51,7 +51,7 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) viewDotN: scf16,
   @location(1) uvPhi: vec2<f32>,
-  @location(2) @interpolate(flat) partMeta: vec2<f32>,
+  @location(2) @interpolate(flat, either) partMeta: vec2<f32>,
 };
 
 @vertex

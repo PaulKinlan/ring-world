@@ -30,7 +30,7 @@ struct OrbitalRelaysParams {
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) rawRay: vec3<f32>,
-  @location(1) @interpolate(flat) starTint: or_vec3,
+  @location(1) @interpolate(flat, either) starTint: or_vec3,
 };
 
 fn or_include_bound_pt(

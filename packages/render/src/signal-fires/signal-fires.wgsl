@@ -19,7 +19,7 @@ const FIRE_COLOUR: vec3<f32> = vec3<f32>(2.04, 0.775, 0.163);
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) q: vec2<f32>,
-  @location(1) @interpolate(flat) brightness: f32,
+  @location(1) @interpolate(flat, either) brightness: f32,
 };
 
 @vertex

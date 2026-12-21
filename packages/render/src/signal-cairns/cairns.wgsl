@@ -38,8 +38,8 @@ struct VOut {
   // uv in [-1, 1] x [0, 1]: (0, 0) = base stone center, (0, 1) = top/lantern
   @location(0) uv: sc_v2,
   // x: kind (0 = cairn, 1 = beacon, 2 = lap), y: distFade, z: glowFade, w: catchFactor * distFade
-  @location(1) @interpolate(flat) metaGlowFade: sc_v4,
-  @location(2) @interpolate(flat) stoneLitFade: sc_v3,
+  @location(1) @interpolate(flat, either) metaGlowFade: sc_v4,
+  @location(2) @interpolate(flat, either) stoneLitFade: sc_v3,
 };
 
 fn safeNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {

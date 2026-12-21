@@ -18,7 +18,7 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) ndc: vec2<f32>,
   // x: thirstStart, y: airStart, z: coldReachMin, w: minRim
-  @location(1) @interpolate(flat) starts: vec4<f32>,
+  @location(1) @interpolate(flat, either) starts: vec4<f32>,
 };
 
 const BORDER_UNIT_VERTS = array<vec2<f32>, 24>(
