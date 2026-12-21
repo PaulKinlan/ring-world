@@ -15,11 +15,12 @@ import { ringKey } from '@arcward/ringspec';
 import { featuresNear, materialAt, sectorFeatures, vistaOffsetPos } from '@arcward/worldgen';
 import { isFeatureKind, isValidPos } from '../atlas/atlas.ts';
 import { type FeatureSource, featureRefFor } from '../atlas/state.ts';
-import { buildingEnabled, getBuildingLog } from '../building/system.ts';
+import { buildingEnabled } from '../building/system.ts';
 import type { BuildingPartRecord } from '../building/types.ts';
 import type { View, World } from '../core/types.ts';
 import { getActiveDigVolume } from '../digging/state.ts';
 import { getPlayerGround, isFullRingSpec } from '../player/system.ts';
+import { getSidekickBuildInstances } from '../sidekick-build/session.ts';
 import { viewDirection } from '../survey/arch.ts';
 import { getArtificialRepairedMask } from '../survey/artificial-state.ts';
 import { groundSurveyRangeM, surveyViewWithHit } from '../survey/survey.ts';
@@ -62,31 +63,20 @@ export interface BuildSelectionLike {
 export interface RefResolverOptions {
   /** Optional session-local BuildSelection instance (defaults to a new `BuildSelection`). */
   readonly selection?: BuildSelectionLike;
-  /** Optional live builds provider for the active ring (defaults to the world building log). */
+  /** Optional live builds provider for the active ring (defaults to tracked build instances). */
   readonly builds?: (world: World) => SelectedBuildMap;
 }
 
 const EMPTY_BUILDS: SelectedBuildMap = new Map();
 
+/**
+ * Whole tracked sidekick build instances, keyed by the instance id `build.modify` takes
+ * (#7331), each with all of its live parts. Never single parts: "make this taller" must see
+ * the whole build.
+ */
 function liveBuildsForWorld(world: World): SelectedBuildMap {
   if (!buildingEnabled(world) || !world.ring) return EMPTY_BUILDS;
-  const parts = getBuildingLog(world).parts;
-  if (parts.length === 0) return EMPTY_BUILDS;
-  const builds = new Map<number, readonly SelectedBuildPart[]>();
-  for (const part of parts) {
-    if (!Number.isSafeInteger(part.id)) continue;
-    builds.set(part.id, [
-      {
-        kind: part.kind,
-        pos: part.pos,
-        yawRad: part.yawRad,
-        scaleX: part.scaleX,
-        scaleY: part.scaleY,
-        scaleZ: part.scaleZ,
-      },
-    ]);
-  }
-  return builds;
+  return getSidekickBuildInstances(world);
 }
 
 function extractSelectedSummary(

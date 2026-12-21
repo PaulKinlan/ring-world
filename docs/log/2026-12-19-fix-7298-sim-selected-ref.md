@@ -30,3 +30,13 @@ Staged `#7298` strictly inside `packages/sim/src/sidekick-refs/resolver.ts`, `pa
 Merged `main` and #7213. `resolver.ts` now uses `BuildSelection` from `./selected.ts`; the
 local copy of its reticle and binding code is deleted. The resolver still projects only the
 core `selected` fields (centre, bounds, part count) into the reply, never `instanceId`.
+
+## 2026-12-21: fixes after independent review
+
+Merged #7331. `@selected` now resolves whole tracked sidekick build instances
+(`getSidekickBuildInstances`), keyed by the instance id `build.modify` takes, instead of
+treating every building part as its own build. `selectBuild(world, partId)` maps the part the
+owner selected to the instance that contains it (or clears). The worker test now builds a
+two-storey tower through the sidekick build queue and checks `partCount: 2` and the full
+height; a loose player part is never named. Dispatch unit tests pass an explicit
+one-part-per-build provider.

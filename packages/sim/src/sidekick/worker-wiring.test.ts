@@ -19,6 +19,13 @@ import { teleport } from '../core/world.ts';
 import { drainDirtyChunks, getDiggingState } from '../digging/state.ts';
 import { createHeightFieldGround } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
+import {
+  bindSidekickBuild,
+  enqueueSidekickBuild,
+  getSidekickBuildInstances,
+  getSidekickBuildJobState,
+  stepWorldSidekickBuild,
+} from '../sidekick-build/index.ts';
 import { ringContextForSpec } from '../sidekick-terraform/guards.ts';
 import { SIDEKICK_CADENCE_TICKS } from '../sidekick-terraform/types.ts';
 import { createSidekickWorkerBridge } from '../sidekick-worker.ts';
@@ -582,14 +589,46 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     setPlayerGround(world, flatGround);
     setBuildingGround(world, flatGround);
 
-    const placed = placeWorldBuildingPart(world, {
-      kind: 'stone-wall',
-      pos: { ts0: 0, s: 10, u: 0, h: flatH },
-      yawRad: 0,
-      author: 'other-player',
+    // A loose player part is not a tracked build, so @selected never names it.
+    expect(
+      placeWorldBuildingPart(world, {
+        kind: 'stone-wall',
+        pos: { ts0: 0, s: 6, u: 6, h: flatH },
+        yawRad: 0,
+        author: 'other-player',
+      }).placed,
+    ).toBe(true);
+
+    // A two-storey sidekick build ahead of the player: @selected covers the whole instance.
+    const site = { ts0: 0, s: 10, u: 0, h: flatH };
+    bindSidekickBuild(world, {
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      featureSource: { featuresNear: () => [] },
+      // Keep the spawn protection zone away from the test site.
+      spawnAnchor: { ts0: 40, s: 0, u: 0, h: flatH },
     });
-    expect(placed.placed).toBe(true);
-    if (!placed.part) throw new Error('expected placed part');
+    enqueueSidekickBuild(world, {
+      id: 'tower',
+      taskId: 'task-tower',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      blueprint: {
+        v: 1,
+        parts: [
+          { kind: 'stone-wall', s: 0, u: 0, h: 0, rot: 0 },
+          { kind: 'stone-wall', s: 0, u: 0, h: 1, rot: 0 },
+        ],
+        footprintM: [2, 2],
+      },
+      at: site,
+    });
+    stepWorldSidekickBuild(world, TICK_S, { pos: { ...site }, grounded: true });
+    const built = getSidekickBuildInstances(world);
+    expect(built.size, JSON.stringify(getSidekickBuildJobState(world, 'tower'))).toBe(1);
+    const [, towerParts] = [...built][0] ?? [];
+    const placed = { part: towerParts?.[0] };
+    if (!placed.part) throw new Error('expected a tracked build');
     const opsBefore = getBuildingLog(world).ops.length;
 
     // Unbound worker drops @selected requests
@@ -626,9 +665,9 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
       bounds: {
         sizeS: expect.closeTo(2.0, 6),
         sizeU: expect.closeTo(0.45, 6),
-        heightM: expect.closeTo(2.4, 6),
+        heightM: expect.closeTo(2.4 + 1.5, 6),
       },
-      partCount: 1,
+      partCount: 2,
     });
     expect('instanceId' in (workerReply?.refs[0] ?? {})).toBe(false);
 
@@ -658,7 +697,7 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
       id: 601,
       refs: ['@selected'],
     });
-    expect(selectedReply?.refs[0]?.selected?.partCount).toBe(1);
+    expect(selectedReply?.refs[0]?.selected?.partCount).toBe(2);
 
     // Switching owner clears alice's selection
     bridge.setSession(world, { ownerId: 'bob', sidekick: 'bob:1' });

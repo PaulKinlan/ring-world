@@ -3,12 +3,19 @@ import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { assertNoRawIdentityTokens, createRedteamTwoOwnerScene } from '@arcward/testkit';
 import { heightAt } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
-import { placeWorldBuildingPart, setBuildingGround } from '../building/system.ts';
+import { getBuildingLog, placeWorldBuildingPart, setBuildingGround } from '../building/system.ts';
+import type { World } from '../core/types.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import { createHeightFieldGround } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
 import { sharedRingContext } from '../water/state.ts';
 import { createRefResolver } from './resolver.ts';
+
+// Unit tests of dispatch treat each loose part as its own build; production groups tracked
+// sidekick build instances (getSidekickBuildInstances).
+const eachPartABuild = {
+  builds: (w: World) => new Map(getBuildingLog(w).parts.map((p) => [p.id, [p]] as const)),
+};
 
 describe('sim sidekick-refs red-team isolation & sanitization (#4883)', () => {
   const { spec } = ringSpecFromName('redteam-refs', presets.small);
@@ -150,11 +157,16 @@ describe('sim sidekick-refs red-team isolation & sanitization (#4883)', () => {
     expect(placed.placed).toBe(true);
     if (!placed.part) throw new Error('expected placed part');
 
-    const ownerResolver = createRefResolver({ ownerId: owner.ownerId, sidekick: owner.sidekick });
-    const attackerResolver = createRefResolver({
-      ownerId: attacker.ownerId,
-      sidekick: attacker.sidekick,
-    });
+    const ownerResolver = createRefResolver(
+      { ownerId: owner.ownerId, sidekick: owner.sidekick },
+      undefined,
+      eachPartABuild,
+    );
+    const attackerResolver = createRefResolver(
+      { ownerId: attacker.ownerId, sidekick: attacker.sidekick },
+      undefined,
+      eachPartABuild,
+    );
 
     // Owner selects the build; attacker's resolver sees nothing (looking away, no selection).
     ownerResolver.selection.select(world, placed.part.id);

@@ -11,6 +11,7 @@ import {
 } from './core/worker-sideband.ts';
 import { isFullRingSpec } from './player/system.ts';
 import { bindSidekick, handleSidekick } from './sidekick/entity.ts';
+import { getSidekickBuildInstances } from './sidekick-build/session.ts';
 import { createRefResolver, type RefResolverOptions } from './sidekick-refs/resolver.ts';
 
 type SidekickCommand = Parameters<typeof handleSidekick>[1];
@@ -37,7 +38,8 @@ interface SidekickWorkerBridge {
   handleCommand(world: World, message: SidekickCommand, flushOutbox: (w: World) => void): boolean;
   handleResolveRefs(world: World, message: ResolveRefsMessage): RefsResolvedReply | null;
   handlePlace(world: World, message: SidekickPlaceSimMessage): SidekickPlacesReply | null;
-  selectBuild(world: World, instanceId: number | null): boolean;
+  /** Select the tracked build that contains this building part (null clears). */
+  selectBuild(world: World, partId: number | null): boolean;
   dispose(world: World): void;
 }
 
@@ -133,9 +135,20 @@ export function createSidekickWorkerBridge(
         : { __arcwardSidekickPlaces: true, ringKey: rk, places };
     },
 
-    selectBuild(world, instanceId) {
+    selectBuild(world, partId) {
       if (!world.flags.has('sidekick') || !world.flags.has('sidekick-build')) return false;
       if (!trusted || !resolver || !world.ring) return false;
+      // The owner selects a building part in the world; select the tracked build instance
+      // that contains it (the id `build.modify` takes), or nothing.
+      let instanceId: number | null = null;
+      if (partId !== null) {
+        for (const [id, parts] of getSidekickBuildInstances(world)) {
+          if (parts.some((part) => part.id === partId)) {
+            instanceId = id;
+            break;
+          }
+        }
+      }
       resolver.selection.select(world, instanceId);
       return true;
     },

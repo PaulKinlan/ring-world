@@ -3,10 +3,12 @@ import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, raycastGround, sectorFeatures } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import {
+  getBuildingLog,
   placeWorldBuildingPart,
   removeWorldBuildingPart,
   setBuildingGround,
 } from '../building/system.ts';
+import type { World } from '../core/types.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import { createHeightFieldGround } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
@@ -14,6 +16,12 @@ import { viewDirection } from '../survey/arch.ts';
 import { groundSurveyRangeM } from '../survey/survey.ts';
 import { setWorldWater, sharedRingContext } from '../water/state.ts';
 import { createRefResolver } from './resolver.ts';
+
+// Unit tests of dispatch treat each loose part as its own build; production groups tracked
+// sidekick build instances (getSidekickBuildInstances).
+const eachPartABuild = {
+  builds: (w: World) => new Map(getBuildingLog(w).parts.map((p) => [p.id, [p]] as const)),
+};
 
 const { spec } = ringSpecFromName('sidekick-refs', presets.small);
 const ctx = sharedRingContext(spec);
@@ -203,7 +211,7 @@ describe('bound sidekick references', () => {
     expect(placedB.placed).toBe(true);
     if (!placedA.part || !placedB.part) throw new Error('expected placed parts');
 
-    const resolver = createRefResolver(owner);
+    const resolver = createRefResolver(owner, undefined, eachPartABuild);
 
     // Reticle fallback hits placedA along +s ray
     const reticleReply = resolver.handle(world, request('@selected'));
