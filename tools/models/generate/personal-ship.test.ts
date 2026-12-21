@@ -261,3 +261,52 @@ it('steps three wing fences down towards each tip, clear of the shoulder intakes
     expect(peaks.map((y) => Math.round(y * 1000))).toEqual([1360, 1325, 1290]);
   }
 });
+
+it('adds continuous canopy spine, nose beacon, wingtip nav-pods, and recessed rear nacelle bells (#6897)', () => {
+  const mesh = buildPersonalShip();
+  const vertexCount = mesh.positions.length / 3;
+  let hasCenterSpine = false;
+  let hasNoseBeacon = false;
+  let leftTipGlass = 0;
+  let rightTipGlass = 0;
+  let leftAftNacelle = 0;
+  let rightAftNacelle = 0;
+  for (let i = 0; i < vertexCount; i++) {
+    const x = num(mesh.positions, i * 3);
+    const y = num(mesh.positions, i * 3 + 1);
+    const z = num(mesh.positions, i * 3 + 2);
+    const mat = num(mesh.materialIds, i);
+    if (
+      mat === PERSONAL_SHIP_MATERIALS.trim &&
+      Math.abs(z) < 0.04 &&
+      x > 1.5 &&
+      x < 2.3 &&
+      y > 1.85
+    ) {
+      hasCenterSpine = true;
+    }
+    if (
+      mat === PERSONAL_SHIP_MATERIALS.glass &&
+      Math.abs(z) < 0.1 &&
+      x > 4.15 &&
+      y > 0.8 &&
+      y < 0.95
+    ) {
+      hasNoseBeacon = true;
+    }
+    if (mat === PERSONAL_SHIP_MATERIALS.glass && x < -1.2 && x > -1.7 && Math.abs(z) > 2.8) {
+      if (z > 0) leftTipGlass++;
+      else rightTipGlass++;
+    }
+    if (mat === PERSONAL_SHIP_MATERIALS.thruster && x < -4.05 && Math.abs(z) > 0.8) {
+      if (z > 0) leftAftNacelle++;
+      else rightAftNacelle++;
+    }
+  }
+  expect(hasCenterSpine).toBe(true);
+  expect(hasNoseBeacon).toBe(true);
+  expect(leftTipGlass).toBeGreaterThan(0);
+  expect(leftTipGlass).toBe(rightTipGlass);
+  expect(leftAftNacelle).toBeGreaterThan(0);
+  expect(leftAftNacelle).toBe(rightAftNacelle);
+});

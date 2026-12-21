@@ -38,10 +38,10 @@ struct MonoVOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) worldNormal: es_v3,
   @location(1) camRelPos: vec3<f32>,
-  @location(2) @interpolate(flat) albedo: vec3<f32>,
-  @location(3) @interpolate(flat) emissive: es_v3,
+  @location(2) @interpolate(flat, either) albedo: vec3<f32>,
+  @location(3) @interpolate(flat, either) emissive: es_v3,
   // x: specPow, y: specScale
-  @location(4) @interpolate(flat) specParams: es_v2,
+  @location(4) @interpolate(flat, either) specParams: es_v2,
 };
 
 // Pipeline specialization flags set by EchoStonesPass (keeps f32 path identical with zero shader variants).
@@ -285,9 +285,9 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
 struct RingVOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) localUv: vec2<f32>,
-  @location(1) @interpolate(flat) preGlow: vec3<f32>,
+  @location(1) @interpolate(flat, either) preGlow: vec3<f32>,
   // x: p1, y: p2, z: band1Scale, w: band2Scale
-  @location(2) @interpolate(flat) ringParams: es_v4,
+  @location(2) @interpolate(flat, either) ringParams: es_v4,
 };
 
 @vertex

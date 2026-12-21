@@ -4,6 +4,7 @@
 // shortest cylindrical signed arc (`deltaPosS`), condition-aware edge weights, and compressed
 // 8-22 s ride timing independent of ring circumference.
 import type { RingContext } from '../context/ring-context.ts';
+import { needsWorldGeneratorLoad } from '../generators/lazy.ts';
 import { getTransitLayout, materializeStation, parseStationId } from './lattice.ts';
 import {
   buildTransitRoute,
@@ -218,7 +219,8 @@ export function findTransitRoute(
     !ctx.spec ||
     typeof ctx.spec !== 'object' ||
     !Number.isFinite(ctx.spec.circumferenceM) ||
-    ctx.spec.circumferenceM <= 0
+    ctx.spec.circumferenceM <= 0 ||
+    needsWorldGeneratorLoad(ctx.spec)
   ) {
     return null;
   }

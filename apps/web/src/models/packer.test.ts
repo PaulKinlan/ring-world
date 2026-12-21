@@ -365,6 +365,7 @@ describe('models/render-bridge & boot', () => {
 
     const receivedManifests: Array<{ manifest: ModelManifest; baseUrl?: string }> = [];
     const receivedCounts: number[] = [];
+    const origins: unknown[] = [];
     const fakePass: RenderPass & ModelsPassTaker = {
       name: 'models',
       order: 230,
@@ -375,8 +376,9 @@ describe('models/render-bridge & boot', () => {
       setManifest(m, opts) {
         receivedManifests.push({ manifest: m, baseUrl: opts?.baseUrl });
       },
-      setInstances(_packed, count) {
+      setInstances(_packed, count, origin) {
         receivedCounts.push(count);
+        origins.push(origin);
       },
     };
 
@@ -465,6 +467,7 @@ describe('models/render-bridge & boot', () => {
       expect(receivedManifests[1]?.baseUrl).toBe(DEFAULT_MODELS_BASE_URL);
       expect(receivedCounts.at(-1)).toBe(1);
 
+      expect(origins.at(-1)).toEqual({ ...currentPos, worldCount: 1 });
       // Switching ring in the render worker clears stale specA instances immediately.
       hooks.onRing?.(specB);
       expect(receivedCounts.at(-1)).toBe(0);
@@ -498,6 +501,7 @@ describe('models/render-bridge & boot', () => {
         timeout: 5_000,
       });
       expect(ctrl.getStats().instanceCount).toBe(2);
+      expect(origins.at(-1)).toEqual({ ...currentPos, worldCount: 1 });
 
       // Switching craft via publishCraftTelemetry bridge updates the mounted craft too.
       const beforeShip = portDeliveries;

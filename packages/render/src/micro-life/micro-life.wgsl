@@ -33,8 +33,8 @@ struct MicroLifeUniforms {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: mlvec2,
-  @location(1) @interpolate(flat) color: mlvec3,
-  @location(2) @interpolate(flat) shape: mlf16,
+  @location(1) @interpolate(flat, either) color: mlvec3,
+  @location(2) @interpolate(flat, either) shape: mlf16,
 };
 
 fn mlSafeF16Vec3(rgb: vec3<f32>, maxVal: f32) -> mlvec3 {

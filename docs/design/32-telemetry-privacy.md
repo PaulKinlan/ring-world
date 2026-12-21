@@ -18,7 +18,7 @@ before public launch, especially for the EU and UK.
 | --- | --- | --- | --- |
 | Performance | Frame time percentiles, GPU time per pass | Budgets (08) | No |
 | Errors and crashes | Stack trace, WebGPU error, crash report | Fixing bugs | No, once scrubbed (below) |
-| Device class | GPU vendor and tier, core count, browser version | Group results by hardware | Low on its own; kept coarse |
+| Device class | Allowlisted GPU vendor group (otherwise `unknown`) and tier, core count, browser version | Group results by hardware | Low on its own; kept coarse |
 | World address | Ring and position | Reproduce the problem (08) | **Possibly**: see below |
 | Gameplay events | Time to first discovery, deaths | Tuning (31, 27) | No |
 | Session id | Random, per visit | Group one visit's records | No |

@@ -54,9 +54,9 @@ struct DelighterUniforms {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) ray: vec3<f32>,
-  @location(1) @interpolate(flat) quadIdx: u32,
-  @location(2) @interpolate(flat) flatA: vec4<f32>,
-  @location(3) @interpolate(flat) flatB: vec4<f32>,
+  @location(1) @interpolate(flat, either) quadIdx: u32,
+  @location(2) @interpolate(flat, either) flatA: vec4<f32>,
+  @location(3) @interpolate(flat, either) flatB: vec4<f32>,
 };
 
 @vertex

@@ -48,7 +48,7 @@ struct VOut {
   // xy: (segT, vHeight), z: intensity, w: grazing foldGlow
   @location(0) uvIntFold: auvec4,
   // x: paletteId, y: phase (rad)
-  @location(1) @interpolate(flat) palPhase: vec2<f32>,
+  @location(1) @interpolate(flat, either) palPhase: vec2<f32>,
 };
 
 fn auroraPaletteColor(paletteId: f32, vHeight: auf16) -> auvec3 {

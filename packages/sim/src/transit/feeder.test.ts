@@ -1,20 +1,27 @@
 import { absS, fromAbsS } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { heightAt, ringContext, stationById } from '@arcward/worldgen';
+import { ensureGeneratorForSpec, heightAt, ringContext, stationById } from '@arcward/worldgen';
 import { expect, it } from 'vitest';
 import type { RingClock } from '../clock/clock.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import { createFeederAuthority, type FeederStop, feederProgress } from './feeder.ts';
-import { advanceTransitRelay } from './relay.ts';
+import {
+  advanceTransitRelay,
+  createTransitTimetableSample,
+  sampleCorridorTimetableInto,
+} from './relay.ts';
 
-function fixture(generator: 'alpine-fjord-v1' | 'cloud-forest-v1' = 'alpine-fjord-v1') {
+async function fixture(generator: 'alpine-fjord-v1' | 'cloud-forest-v1' = 'alpine-fjord-v1') {
+  // Match the two surveyed air terminals, not Umber Reach's fallback FOM (#7179).
+  const alpine = generator === 'alpine-fjord-v1';
   const spec = ringSpecFromName(
-    'umber-reach',
+    alpine ? 'mountain-371' : 'umber-reach',
     { ringClass: 'orbital', generator },
     { classAtmosphere: true },
   ).spec;
+  await ensureGeneratorForSpec(spec);
   const ctx = ringContext(spec);
-  const hub = stationById(ctx, 'st:290:0');
+  const hub = stationById(ctx, alpine ? 'st:286:0' : 'st:47:0');
   if (!hub) throw new Error('Missing hub');
   const world = createWorld(['transit']);
   setRing(world, spec, hub.surfacePos, [0, 0]);
@@ -42,11 +49,14 @@ function fixture(generator: 'alpine-fjord-v1' | 'cloud-forest-v1' = 'alpine-fjor
     world.clock.timeS = s;
     return service.snapshot();
   };
-  return { world, pads, host, blocked, exits, service, at, hub, recovered };
+  const clock = createTransitTimetableSample();
+  sampleCorridorTimetableInto(world, hub, 'tube', clock);
+  const boardS = clock.nextDepartureEtaS + clock.headwayS - 2;
+  return { world, pads, host, blocked, exits, service, at, hub, recovered, boardS };
 }
 
-it('requires local, distinct pads at a generated accessible surface hub', () => {
-  const { world, pads, host, hub } = fixture();
+it('requires local, distinct pads at a generated accessible surface hub', async () => {
+  const { world, pads, host, hub } = await fixture();
   expect(createFeederAuthority(world, 'st:291:0', pads, host)).toBeNull();
   for (const lookout of [pads.hub, { ...pads.lookout, h: NaN }, { ...pads.lookout, u: 9000000 }]) {
     expect(createFeederAuthority(world, hub.id, { ...pads, lookout }, host)).toBeNull();
@@ -54,10 +64,10 @@ it('requires local, distinct pads at a generated accessible surface hub', () => 
 });
 
 for (const generator of ['alpine-fjord-v1', 'cloud-forest-v1'] as const) {
-  it(`${generator}: shares one cabin, rejects stale/distant requests, reconstructs mid-leg and returns`, () => {
-    const { service, pads, at, blocked, exits } = fixture(generator);
-    expect(at(9).boarding).toBe(false);
-    const view = at(25);
+  it(`${generator}: shares one cabin, rejects stale/distant requests, reconstructs mid-leg and returns`, async () => {
+    const { service, pads, at, blocked, exits, boardS } = await fixture(generator);
+    expect(at(boardS - 10).boarding).toBe(false);
+    const view = at(boardS);
     expect(view.craft).toBe(generator === 'alpine-fjord-v1' ? 'sky-gondola' : 'solar-dirigible');
     expect(view.boarding).toBe(true);
     const board = (id: string) => service.board(id, view.trip, pads.hub);
@@ -94,9 +104,9 @@ for (const generator of ['alpine-fjord-v1', 'cloud-forest-v1'] as const) {
   });
 }
 
-it('holds when no safe exit exists and retries at origin even after skipped ticks', () => {
-  const { pads, at, service, blocked, exits } = fixture();
-  const view = at(25);
+it('holds when no safe exit exists and retries at origin even after skipped ticks', async () => {
+  const { pads, at, service, blocked, exits, boardS } = await fixture();
+  const view = at(boardS);
   expect(service.board('a', view.trip, pads.hub)).toBe(true);
   blocked.add('hub');
   blocked.add('lookout');
@@ -107,9 +117,9 @@ it('holds when no safe exit exists and retries at origin even after skipped tick
   expect(exits).toEqual([['a', 'hub']]);
 });
 
-it('keeps a committed leg through relay repair and does not clear a failed landing', () => {
-  const { world, pads, at, service, host, hub, exits } = fixture();
-  const view = at(25);
+it('keeps a committed leg through relay repair and does not clear a failed landing', async () => {
+  const { world, pads, at, service, host, hub, exits, boardS } = await fixture();
+  const view = at(boardS);
   expect(service.board('a', view.trip, pads.hub)).toBe(true);
   expect(advanceTransitRelay(world, hub.id, 'online').changed).toBe(true);
   expect(at(view.departS + 1).trip).toBe(view.trip);
@@ -121,11 +131,11 @@ it('keeps a committed leg through relay repair and does not clear a failed landi
   expect(exits).toEqual([['a', 'lookout']]);
 });
 
-it('pins real ring time through previews and recovers once on ring switch', () => {
-  const { world, pads, at, service, recovered, hub } = fixture();
+it('pins real ring time through previews and recovers once on ring switch', async () => {
+  const { world, pads, at, service, recovered, hub, boardS } = await fixture();
   const clock: RingClock = world.clock;
   clock.mode = 'real';
-  clock.ringNowS = 25;
+  clock.ringNowS = boardS;
   const view = at(900);
   expect(service.board('a', view.trip, pads.hub)).toBe(true);
   clock.ringNowS = view.departS;

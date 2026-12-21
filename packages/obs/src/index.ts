@@ -15,7 +15,13 @@ export {
   TELEMETRY_COOKIE,
   telemetryEnabled,
 } from './consent.ts';
-export { gpuErrorScope, markDeviceDestroyed, watchDevice } from './gpu.ts';
+export {
+  gpuClass,
+  gpuErrorScope,
+  gpuVendorGroup,
+  markDeviceDestroyed,
+  watchDevice,
+} from './gpu.ts';
 export { HIST_BUCKETS, HIST_MAX_MS, HIST_MIN_MS, Hist, type HistSummary } from './hist.ts';
 export { type Hub, type HubOptions, startHub } from './hub.ts';
 export {

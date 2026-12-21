@@ -1,14 +1,14 @@
 // Static feature-flag lifecycle governance validator (#5455, Wave D #5422).
 // Enforces that every new `apps/web/src/flags/*.ts` file declares `stage` (and valid
 // `ownerIssue` / `reviewBy` / non-default rules) while freezing legacy unannotated flags.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { getActiveRepoSnapshot, readSnapshotStrippedCode } from './snapshot.ts';
+import { stripFlagComments } from './flag-source.ts';
+import { getActiveRepoSnapshot, readSnapshotText } from './snapshot.ts';
 import { listTs } from './workspace.ts';
 
 const VALID_STAGES = new Set(['experimental', 'opt-in', 'core', 'deprecated']);
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const COMMENT_OR_STR_RE = /(['"`])(?:\\.|(?!\1)[^\\])*\1|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
 
 /**
  * Frozen snapshot of pre-existing `apps/web/src/flags/*.ts` files on `1f8890da6` that predate
@@ -197,16 +197,6 @@ export interface FlagLifecycleCheckOptions {
   readonly checkStaleLegacy?: boolean;
 }
 
-function stripComments(src: string): string {
-  return src.replace(COMMENT_OR_STR_RE, (match, quote?: string) => (quote ? match : ' '));
-}
-
-function readCode(file: string): string {
-  return getActiveRepoSnapshot()
-    ? readSnapshotStrippedCode(file, stripComments)
-    : stripComments(readFileSync(file, 'utf8'));
-}
-
 function isValidIsoDate(value: string): boolean {
   const match = ISO_DATE_RE.exec(value);
   if (!match) return false;
@@ -367,8 +357,12 @@ export function checkFlagLifecycle(
     }
     const base = basename(file);
     seenFiles.add(base);
+    const source = readSnapshotText(file);
+    // An unstaged legacy flag can only fail on explicit owner or review metadata.
+    // Defaults matter only for experimental/deprecated stages. Keep stale tracking above.
+    if (legacyFiles.has(base) && !/stage|ownerIssue|reviewBy/.test(source)) continue;
     const rel = relative(absRoot, file).split(sep).join('/');
-    const code = readCode(file);
+    const code = stripFlagComments(source);
     const consts = collectConsts(code);
     const fields = extractTopLevelFields(code);
 

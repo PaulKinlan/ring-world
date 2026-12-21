@@ -164,6 +164,8 @@ export class BenchCollector implements Sink {
   readonly #errors: string[] = [];
   readonly #workerThreads = new Set<string>();
   readonly #histListeners = new Set<(thread: string) => void>();
+  #hasLocalAdapter = false;
+  #software = false;
   #adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
   #timestamps = false;
   #firstFrameMs: number | null = null;
@@ -183,6 +185,7 @@ export class BenchCollector implements Sink {
 
   recordAdapter(info: Record<string, string>, features: readonly string[] = []): void {
     const safeInfo = info && typeof info === 'object' && !Array.isArray(info) ? info : {};
+    this.#hasLocalAdapter = true;
     const vendor = ownProp(safeInfo, 'vendor');
     const architecture = ownProp(safeInfo, 'architecture');
     const description = ownProp(safeInfo, 'description');
@@ -274,21 +277,14 @@ export class BenchCollector implements Sink {
         if (r.n === 'first-frame' && typeof ms === 'number') {
           this.recordFirstFrame(ms);
         } else if (r.n === 'gpu' && r.d && typeof r.d === 'object' && !Array.isArray(r.d)) {
+          // Telemetry has only a vendor group; prefer the full local ready-channel record.
           const vendor = dField(r.d, 'vendor');
-          const architecture = dField(r.d, 'architecture');
-          const description = dField(r.d, 'description');
-          const device = dField(r.d, 'device');
-          const timestamps = dField(r.d, 'timestamps');
-          this.#adapter = {
-            vendor: typeof vendor === 'string' ? vendor : this.#adapter.vendor,
-            architecture:
-              typeof architecture === 'string' ? architecture : this.#adapter.architecture,
-            description: typeof description === 'string' ? description : this.#adapter.description,
-            ...(typeof device === 'string' && device ? { device } : {}),
-          };
-          if (timestamps === true) this.#timestamps = true;
+          if (!this.#hasLocalAdapter && typeof vendor === 'string') this.#adapter.vendor = vendor;
+          this.#software = dField(r.d, 'isSoftware') === true;
+          if (dField(r.d, 'timestamps') === true) this.#timestamps = true;
         } else if (r.n === 'render.fatal') {
-          this.recordError(`[render] fatal: ${String(dField(r.d, 'reason'))}`);
+          const stage = dField(r.d, 'reason') ?? dField(r.d, 'category') ?? 'other';
+          this.recordError(`[render] fatal: ${String(stage)}`);
         } else if (r.n === COALESCED_GPU_PASSES_EVENT) {
           const parsed = parseCoalescedGpuEvent(r.d);
           if (parsed !== undefined) this.#coalescedGpuPasses = parsed;
@@ -370,7 +366,7 @@ export class BenchCollector implements Sink {
       counts[k] = round3(v);
     }
 
-    const isSoftware = isSoftwareAdapterInfo(adapter);
+    const isSoftware = this.#software || isSoftwareAdapterInfo(adapter);
     let gpuSumP50 = 0;
     let gpuSumP95 = 0;
     let hasGpu = false;

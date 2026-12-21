@@ -49,7 +49,7 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: sqvec2,
   @location(1) sheetData: sqvec4,
-  @location(2) @interpolate(flat) fallPhases: sqvec4,
+  @location(2) @interpolate(flat, either) fallPhases: sqvec4,
 };
 
 @vertex

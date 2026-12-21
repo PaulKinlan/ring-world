@@ -136,6 +136,23 @@ body:has(.aw-ui.aw-clean) .aw-ws-cockpit {
   background: #3a2308;
   color: #fde68a;
 }
+.aw-ws-cp-hint {
+  display: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(15, 23, 42, 0.55);
+  color: #cbd5e1;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.aw-ws-cockpit[data-presentation="hud-strip"] .aw-ws-cp-hint {
+  display: inline-flex;
+  align-items: center;
+}
 .aw-ws-cp-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -254,6 +271,7 @@ body:has(.aw-ui.aw-clean) .aw-ws-cockpit {
     gap: 8px;
   }
   .aw-ws-cockpit[data-presentation="hud-strip"] .aw-ws-cp-sub,
+  .aw-ws-cockpit[data-presentation="hud-strip"] .aw-ws-cp-hint,
   .aw-ws-cockpit[data-presentation="hud-strip"] .aw-ws-cp-card[data-card="waypoint"] {
     display: none;
   }
@@ -275,7 +293,8 @@ body:has(.aw-ui.aw-clean) .aw-ws-cockpit {
   .aw-ws-cockpit[data-craft="ship"],
   .aw-ws-cockpit[data-presentation="hud-strip"],
   .aw-ws-cp-card,
-  .aw-ws-cp-badge {
+  .aw-ws-cp-badge,
+  .aw-ws-cp-hint {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
@@ -438,8 +457,13 @@ export function createCockpitView(
   wpSub.textContent = 'Set one in Atlas';
   wpCard.append(wpLbl, wpRow, wpSub);
 
+  const viewHint = doc.createElement('span');
+  viewHint.className = 'aw-ws-cp-hint';
+  viewHint.setAttribute('data-field', 'view-hint');
+  viewHint.textContent = 'V View';
+
   grid.append(speed.card, height.card, heading.card, wpCard);
-  root.append(header, grid);
+  root.append(header, grid, viewHint);
 
   return {
     root,

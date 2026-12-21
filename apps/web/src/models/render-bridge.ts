@@ -11,6 +11,7 @@ import type {
   ModelManifest,
   RenderPass,
   RingKey,
+  RingPos,
   RingSpec,
   WorkerScope,
 } from '@arcward/core';
@@ -25,6 +26,8 @@ export interface ModelsPortMessage {
   readonly port: MessagePort;
 }
 
+type BatchOrigin = RingPos & { worldCount: number };
+
 export type ModelsPortPayload =
   | {
       readonly type: 'setManifest';
@@ -36,6 +39,7 @@ export type ModelsPortPayload =
       readonly ringKey: RingKey;
       readonly packed: Float32Array;
       readonly count: number;
+      readonly origin?: BatchOrigin | undefined;
     }
   | {
       readonly type: 'setCraftAttitude';
@@ -52,7 +56,7 @@ export type ModelsPortPayload =
 
 /** Pass interface matching `packages/render/src/models/pass.ts` (`ModelPass`). */
 export interface ModelsPassTaker {
-  setInstances(packed: Float32Array, count: number): void;
+  setInstances(packed: Float32Array, count: number, origin?: BatchOrigin): void;
   setCraftAttitude?(
     modelIndex: number,
     pitchRad: number,
@@ -78,7 +82,7 @@ export interface CraftExternalModelPassTaker {
 
 export interface ModelsSender {
   setManifest(manifest: ModelManifest, baseUrl: string): void;
-  sendInstances(ringKey: RingKey, packed: Float32Array, count: number): void;
+  sendInstances(ringKey: RingKey, packed: Float32Array, count: number, origin?: BatchOrigin): void;
   sendCraftAttitude?(
     ringKey: RingKey,
     modelIndex: number,
@@ -195,7 +199,7 @@ export function createModelsSender(port: MessagePort): ModelsSender {
       if (!manifest || typeof manifest !== 'object' || typeof baseUrl !== 'string') return;
       post({ type: 'setManifest', manifest, baseUrl });
     },
-    sendInstances(rk: RingKey, packed: Float32Array, count: number): void {
+    sendInstances(rk: RingKey, packed: Float32Array, count: number, origin?: BatchOrigin): void {
       if (!isValidRingKey(rk)) return;
       if (!(packed instanceof Float32Array)) {
         post({ type: 'setInstances', ringKey: rk, packed: new Float32Array(0), count: 0 });
@@ -209,7 +213,9 @@ export function createModelsSender(port: MessagePort): ModelsSender {
       // Copy strictly the active slice into an owned ArrayBuffer so the caller's scratch
       // buffer stays intact and transferable zero-copy across the MessagePort.
       const copy = packed.slice(0, safeCount * MODEL_INSTANCE_STRIDE);
-      post({ type: 'setInstances', ringKey: rk, packed: copy, count: safeCount }, [copy.buffer]);
+      post({ type: 'setInstances', ringKey: rk, packed: copy, count: safeCount, origin }, [
+        copy.buffer,
+      ]);
     },
     sendCraftAttitude(
       rk: RingKey,
@@ -259,6 +265,7 @@ export function attachModelsRenderBridge(
     readonly ringKey: RingKey;
     readonly packed: Float32Array;
     readonly count: number;
+    readonly origin: BatchOrigin | undefined;
   } | null = null;
   let latestCraftAttitude: {
     readonly ringKey: RingKey;
@@ -331,12 +338,16 @@ export function attachModelsRenderBridge(
     }
   };
 
-  const pushInstancesToTakers = (packed: Float32Array, count: number): void => {
+  const pushInstancesToTakers = (
+    packed: Float32Array,
+    count: number,
+    origin?: BatchOrigin,
+  ): void => {
     for (let i = 0; i < takers.length; i++) {
       const taker = takers[i];
       if (!taker) continue;
       try {
-        taker.setInstances(packed, count);
+        taker.setInstances(packed, count, origin);
       } catch (err) {
         safeObsError(err, { kind: 'render.models.setInstances' });
       }
@@ -380,7 +391,7 @@ export function attachModelsRenderBridge(
       pushCraftAttitudeToTakers(-1, 0, 0, 0);
     }
     if (latestBatch !== null && (activeRingKey === null || latestBatch.ringKey === activeRingKey)) {
-      pushInstancesToTakers(latestBatch.packed, latestBatch.count);
+      pushInstancesToTakers(latestBatch.packed, latestBatch.count, latestBatch.origin);
     } else {
       pushInstancesToTakers(EMPTY_PACKED, 0);
     }
@@ -438,9 +449,21 @@ export function attachModelsRenderBridge(
       const count = ownProp(data, 'count');
       if (isValidRingKey(rk) && packed instanceof Float32Array && typeof count === 'number') {
         const safeCount = clampSafeCount(count, packed.length);
-        latestBatch = { ringKey: rk, packed, count: safeCount };
+        const raw = ownProp<BatchOrigin>(data, 'origin');
+        const origin =
+          raw &&
+          Number.isSafeInteger(ownProp(raw, 'ts0')) &&
+          Number.isFinite(ownProp(raw, 's')) &&
+          Number.isFinite(ownProp(raw, 'u')) &&
+          Number.isFinite(ownProp(raw, 'h')) &&
+          Number.isInteger(ownProp(raw, 'worldCount')) &&
+          raw.worldCount > 0 &&
+          raw.worldCount <= safeCount
+            ? raw
+            : undefined;
+        latestBatch = { ringKey: rk, packed, count: safeCount, origin };
         if (activeRingKey === null || rk === activeRingKey) {
-          pushInstancesToTakers(packed, safeCount);
+          pushInstancesToTakers(packed, safeCount, origin);
         }
       }
       return;

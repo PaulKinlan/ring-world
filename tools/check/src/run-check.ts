@@ -1,6 +1,6 @@
 // `pnpm check`: the local merge gate every agent and contributor runs (decision 2026-12-10-agents-run-the-check).
 //   1. Repo checks (`tools/check/src/cli.ts --skip-bundle-budget`) using a shared file snapshot;
-//   2. Turbo DAG (`typecheck`, `lint`, `test:node`, `build`) + post-build `bundle-budget` ratchet (#5477),
+//   2. Native DAG runner (`typecheck`, `lint`, `test:node`, `build`) + post-build `bundle-budget` ratchet (#5477),
 //      followed by serialized `test:browser` (`--concurrency=1`, #4620) with shared Playwright Chromium;
 //   3. Writes a SHA-bound `.git/arcward-check-receipt.json` on pass for pre-push / `pnpm pr:merge`.
 //
@@ -14,7 +14,7 @@
 //   pnpm check --browser=none  Node tests + build only
 //   pnpm check --no-build      skip build tasks during fast local iteration
 //   pnpm check --no-shared-browser  disable shared Chromium server reuse
-//   ARCWARD_TURBO_CACHE_DIR=/abs/dir  opt-in shared cross-worktree Turbo cache
+//   ARCWARD_TURBO_CACHE_DIR=/abs/dir  share the native DAG cache across worktrees
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -39,6 +39,7 @@ import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
 import { withRenderSlot } from './render-slot.ts';
 import { runStreaming } from './run-streaming.ts';
 import { type SharedBrowserHandle, startSharedBrowserServer } from './shared-browser.ts';
+import { isSharedAsset, ROOT_INPUT_PREFIXES } from './shared-inputs.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const WORKSPACE_DIRS = ['packages', 'apps', 'tools'];
@@ -55,7 +56,7 @@ export const ROOT_INPUTS = [
 ] as const;
 
 // Repo-wide asset/hook directories whose edits should trigger broad verification.
-export const ROOT_INPUT_PREFIXES = ['assets/models/', 'assets/surfaces/', '.githooks/'] as const;
+export { ROOT_INPUT_PREFIXES };
 
 export type BrowserMode = 'changed' | 'affected' | 'all' | 'none';
 
@@ -286,7 +287,7 @@ export function resolveChangedBrowserNames(
 ): string[] {
   if (browser !== 'changed') return [];
   const dirs = new Set(changedBrowserPackageDirs(files, repoRoot));
-  if (files.some((f) => f.startsWith('assets/models/') || f.startsWith('assets/surfaces/'))) {
+  if (files.some(isSharedAsset)) {
     dirs.add('packages/render');
     dirs.add('apps/web');
   }
@@ -332,7 +333,7 @@ export interface FileTime {
 }
 
 // Vitest's default reporter prints "✓ [|project|] src/x.test.ts (12 tests) 3456ms" per file;
-// turbo prefixes each line with "<package>:test: " / "<package>:test:node: " / "<package>:test:browser: ".
+// The native DAG runner prefixes task output with "<package>:<task>: ".
 const FILE_LINE =
   /^(\S+):test(?::(?:node|browser))?:\s+[✓❯×↓]\s+(?:\|[^|]+\|\s+|\S+\s+)?(\S+\.test\.ts)\s+\(\d+ tests?[^)]*\)\s+([\d.]+)(ms|s)\s*$/;
 
@@ -437,7 +438,7 @@ async function main() {
   if (sharedCache.warning) {
     console.warn(`⚠ ${sharedCache.warning}`);
   } else if (sharedCache.cacheDir) {
-    console.log(`  [turbo-cache] using shared cache dir: ${sharedCache.cacheDir}`);
+    console.log(`  [dag-cache] using shared cache dir: ${sharedCache.cacheDir}`);
   }
 
   const base = all ? undefined : findBase();
@@ -522,9 +523,9 @@ async function main() {
             });
             slotReady = !cancelled;
             if (slotReady) {
-              // Defer pre-warming the shared Playwright Chromium server until after the Phase 2a slot
-              // is acquired so queued worktrees do not hold idle Chromium servers in memory (#5389).
-              void session.warm();
+              // Never hold idle Chromium while queued (#5389) or alongside Vite on small
+              // hosts (#7355). session.run launches it on first browser admission instead.
+              if (!isLowMemoryHost()) void session.warm();
 
               // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
               // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).

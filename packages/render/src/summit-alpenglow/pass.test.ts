@@ -269,7 +269,7 @@ describe('SummitAlpenglowPass', () => {
       expect(src).toContain('fn clampSummitAlpenglowHdr(');
       expect(src).toContain('smoothstep(0.0, 0.24, min(u, 1.0 - u))');
       expect(src).toContain('smoothstep(0.0, 0.22, min(v, 1.0 - v))');
-      expect(src).toContain('@interpolate(flat) summitMeta: savec4');
+      expect(src).toContain('@interpolate(flat, either) summitMeta: savec4');
       expect(src).not.toContain('discard;');
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\bdFdx|\bdFdy|\bdpdx|\bdpdy|\bfwidth/);

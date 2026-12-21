@@ -168,7 +168,7 @@ export function configureTier(boot: AppOptions, env: TierEnv): TierState | undef
         const rawReason = tierOwnProp(m, 'reason');
         if (type !== 'fatal' || typeof rawReason !== 'string') return;
         const reason = classifyFatal(rawReason);
-        if (reason) unsupported(reason, rawReason);
+        if (reason) unsupported(reason);
       };
       try {
         w.addEventListener('message', onMessage);
@@ -212,10 +212,10 @@ export function configureTier(boot: AppOptions, env: TierEnv): TierState | undef
   const workerCap = mobileGenWorkerCap(env, boot.quality);
   if (workerCap !== undefined) boot.genWorkers ??= workerCap;
 
-  const unsupported = (reason: UnsupportedReason, detail?: string): void => {
+  const unsupported = (reason: UnsupportedReason): void => {
     if (disposed || state.unsupported) return;
     state.unsupported = reason;
-    safeTierObsEvent('quality.unsupported', detail ? { reason, detail } : { reason });
+    safeTierObsEvent('quality.unsupported', { reason });
     void import('./unsupported.ts')
       .then(({ browserInfo, showUnsupported }) => {
         if (disposed) return;

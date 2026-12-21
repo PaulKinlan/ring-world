@@ -1,7 +1,8 @@
 // The troubleshooting panel in a real page, and the app showing it when the render worker
 // reports that it could not get an adapter (#4834).
 import { PROTOCOL_VERSION } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { obs } from '@arcward/obs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { type App, startApp, type WorkerFactory } from '../app.ts';
 import { GPU_HELP_ID, showGpuHelpPanel } from './panel.ts';
@@ -371,6 +372,34 @@ describe('showGpuHelpPanel', () => {
 });
 
 describe('the app, when the renderer cannot get an adapter', () => {
+  it('reports the startup stage rather than driver text through obs', async () => {
+    const event = vi.spyOn(obs, 'event');
+    try {
+      bootWith('requestDevice failed: private adapter name');
+      await until(() => document.getElementById(GPU_HELP_ID));
+      expect(event).toHaveBeenCalledWith('render.fatal', {
+        category: 'device-create',
+        reason: 'device-create',
+      });
+    } finally {
+      event.mockRestore();
+    }
+  });
+
+  it('shows the verified stage even without the phone overlay', async () => {
+    for (const [reason, expected] of [
+      ['no WebGPU adapter', 'returned no graphics adapter'],
+      ['WebGPU is not available in this worker', 'render worker'],
+      ['requestAdapter rejected', 'adapter request failed'],
+    ] as const) {
+      const { message } = bootWith(reason);
+      const panel = await until(() => document.getElementById(GPU_HELP_ID));
+      expect(message.hidden).toBe(true);
+      expect(panel.textContent).toContain(expected);
+      app?.stop();
+    }
+  });
+
   it('shows the troubleshooting panel instead of the red error', async () => {
     const { message } = bootWith('no WebGPU adapter');
     const panel = await until(() => document.getElementById(GPU_HELP_ID));

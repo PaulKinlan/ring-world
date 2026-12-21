@@ -140,7 +140,7 @@ async function onDeviceLost(
   state.gpu = null;
   if (state.stats.recoveries >= MAX_RECOVERIES) {
     const reason = `GPU device lost ${state.stats.recoveries + 1} times; last: ${info.reason} ${info.message}`;
-    obs.error(reason, { kind: 'render.fatal' });
+    obs.error('GPU device loss recovery limit reached', { kind: 'render.fatal' });
     state.opts.onFatal?.(reason);
     return;
   }
@@ -174,7 +174,7 @@ async function onDeviceLost(
   }
   if (state.destroyed || state.recoveryToken !== token) return;
   const reason = formatRecreateFailure(lastError, info);
-  obs.error(reason, { kind: 'render.fatal' });
+  obs.error('GPU device recovery failed', { kind: 'render.fatal' });
   state.opts.onFatal?.(reason);
 }
 
@@ -200,7 +200,14 @@ async function runSetup(state: RendererState): Promise<Gpu> {
     state.twoStageBoot,
   );
   preloadPassSlots(stage1.filter((s) => s.load !== null));
-  const gpu = await createGpu(state.opts.gpu ?? globalThis.navigator?.gpu);
+  let gpu: Gpu;
+  try {
+    gpu = await createGpu(state.opts.gpu ?? globalThis.navigator?.gpu);
+  } catch (e) {
+    // Mark browser setup errors so the worker keeps their driver text local.
+    if (e instanceof NoWebGpuError) throw e;
+    throw new NoWebGpuError(e instanceof Error ? e.message : String(e));
+  }
   if (state.destroyed) {
     trackDestroyGpuDevice(state, gpu.device);
     throw new Error('renderer destroyed during start');
