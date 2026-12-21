@@ -150,29 +150,25 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
           });
         }
 
-        // Run independent ESM probes concurrently and finish all before deleting dist.
+        // Rolldown can retain its native graph until this fork exits. Add only one
+        // fresh Node process at a time, but still report every probe failure (#7364).
         const execFileAsync = promisify(execFile);
-        const results = await Promise.allSettled(
-          probes.map(({ file, setup }) =>
-            execFileAsync(
+        const failures: string[] = [];
+        for (const { label, file, setup } of probes) {
+          try {
+            await execFileAsync(
               process.execPath,
               ['--input-type=module', '-e', `${setup} await import(process.argv[1]);`, `./${file}`],
               { cwd: outDir },
-            ),
-          ),
-        );
-        const failures: string[] = [];
-        for (let i = 0; i < results.length; i++) {
-          const result = results[i];
-          const probe = probes[i];
-          if (result?.status === 'rejected' && probe) {
-            const err = result.reason as { stderr?: string; message?: string };
-            const raw = (err.stderr || err.message || String(result.reason)).trim();
+            );
+          } catch (error) {
+            const err = error as { stderr?: string; message?: string };
+            const raw = (err.stderr || err.message || String(error)).trim();
             const detail = raw
               .split('\n')
               .map((line) => (line.length > 240 ? `${line.slice(0, 240)}…` : line))
               .join('\n');
-            failures.push(`${probe.label} (${probe.file}):\n${detail}`);
+            failures.push(`${label} (${file}):\n${detail}`);
           }
         }
         expect(failures, failures.join('\n\n')).toEqual([]);

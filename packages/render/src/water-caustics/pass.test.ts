@@ -171,8 +171,8 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
     expect(f16Wgsl).toContain('enable f16;');
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f32Wgsl).toContain('cylinderCamRelPos(');
-    expect(f32Wgsl).toContain('@interpolate(flat) colorGain');
-    expect(f32Wgsl).toContain('@interpolate(flat) envBase');
+    expect(f32Wgsl).toContain('@interpolate(flat, either) colorGain');
+    expect(f32Wgsl).toContain('@interpolate(flat, either) envBase');
     expect(f32Wgsl).toContain('evalCausticFilaments3(');
     expect(f32Wgsl).not.toMatch(/\bdiscard\b/);
     expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);

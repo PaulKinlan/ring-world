@@ -33,8 +33,8 @@ struct VOut {
   // z: densityFade, w: mieForward (0..1)
   @location(0) uvDensMie: dsvec4,
   // Wrapped per-instance turn phases computed cleanly in VS + flat warmth.
-  @location(1) @interpolate(flat) waveTurns: vec4<f32>,
-  @location(2) @interpolate(flat) warmth: dsf16,
+  @location(1) @interpolate(flat, either) waveTurns: vec4<f32>,
+  @location(2) @interpolate(flat, either) warmth: dsf16,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;

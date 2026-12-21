@@ -37,14 +37,14 @@ struct ScreenVOut {
   // Picture uv: (0, 0) top-left, (1, 1) bottom-right; outside [0, 1] is the bezel.
   @location(0) uv: vec2<f32>,
   @location(1) camRel: vec3<f32>,
-  @location(2) @interpolate(flat) slot: u32,
+  @location(2) @interpolate(flat, either) slot: u32,
 };
 
 struct ScreenPrepassVOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) camRel: vec3<f32>,
   @location(1) prevUvW: vec3<f32>,
-  @location(2) @interpolate(flat) slot: u32,
+  @location(2) @interpolate(flat, either) slot: u32,
 };
 
 struct ScreenPrepassOut {

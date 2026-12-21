@@ -365,11 +365,11 @@ struct RibbonVOut {
   @location(2) uvInfo: vec4<f32>,
   @location(3) crestMask: f32,
   // x: opacityScale, y: kindId, z: foamGain, w: arcScale
-  @location(4) @interpolate(flat) meta0: vec4<f32>,
+  @location(4) @interpolate(flat, either) meta0: vec4<f32>,
   // xyz: sunDir, w: sunVisible
-  @location(5) @interpolate(flat) lightDirAndVis: vec4<f32>,
+  @location(5) @interpolate(flat, either) lightDirAndVis: vec4<f32>,
   // xyz: skyAmbient, w: flowOffset
-  @location(6) @interpolate(flat) skyAmbAndFlowOff: vec4<f32>,
+  @location(6) @interpolate(flat, either) skyAmbAndFlowOff: vec4<f32>,
   // xyz: atmos.inScatter, w: atmos.transmittance
   @location(7) atmos: vec4<f32>,
 };
@@ -630,22 +630,22 @@ struct VolumeVOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
   // xyz: roLocal, w: densityScale
-  @location(1) @interpolate(flat) roLocalAndDensity: vec4<f32>,
+  @location(1) @interpolate(flat, either) roLocalAndDensity: vec4<f32>,
   // xyz: axisX / halfExt.x, w: stepTauBase
-  @location(2) @interpolate(flat) axisXAndStepTau: vec4<f32>,
+  @location(2) @interpolate(flat, either) axisXAndStepTau: vec4<f32>,
   // xyz: axisY / halfExt.y, w: invSoftDepth
-  @location(3) @interpolate(flat) axisYAndSoftInv: vec4<f32>,
+  @location(3) @interpolate(flat, either) axisYAndSoftInv: vec4<f32>,
   // xyz: axisZ / halfExt.z, w: stepCount
-  @location(4) @interpolate(flat) axisZAndSteps: vec4<f32>,
+  @location(4) @interpolate(flat, either) axisZAndSteps: vec4<f32>,
   // xyz: atmos.inScatter, w: atmos.transmittance (evaluated at box center)
-  @location(5) @interpolate(flat) atmos: vec4<f32>,
+  @location(5) @interpolate(flat, either) atmos: vec4<f32>,
   // xyz: sunDir, w: sunVis
-  @location(6) @interpolate(flat) sunDirAndVis: vec4<f32>,
+  @location(6) @interpolate(flat, either) sunDirAndVis: vec4<f32>,
   // xyz: mistStarBase, w: isRim
-  @location(7) @interpolate(flat) mistStarAndIsRim: vec4<f32>,
+  @location(7) @interpolate(flat, either) mistStarAndIsRim: vec4<f32>,
   // xyz: mistSkyBase, w: timeScroll (-timeS * 0.18)
-  @location(8) @interpolate(flat) mistSkyAndTime: vec4<f32>,
-  @location(9) @interpolate(flat) windShift16: vec2<f32>,
+  @location(8) @interpolate(flat, either) mistSkyAndTime: vec4<f32>,
+  @location(9) @interpolate(flat, either) windShift16: vec2<f32>,
 };
 
 @vertex
@@ -882,10 +882,10 @@ struct BillboardVOut {
   // xyz: atmos.inScatter, w: atmos.transmittance
   @location(2) atmos: vec4<f32>,
   // x: maxAlphaScale, y: invSoftDepth, z: sunVis
-  @location(3) @interpolate(flat) metaMaxDepthSun: vec3<f32>,
-  @location(4) @interpolate(flat) sunDir: vec3<f32>,
-  @location(5) @interpolate(flat) sunPhaseScale: vec3<f32>,
-  @location(6) @interpolate(flat) baseLitColor: vec3<f32>,
+  @location(3) @interpolate(flat, either) metaMaxDepthSun: vec3<f32>,
+  @location(4) @interpolate(flat, either) sunDir: vec3<f32>,
+  @location(5) @interpolate(flat, either) sunPhaseScale: vec3<f32>,
+  @location(6) @interpolate(flat, either) baseLitColor: vec3<f32>,
 };
 
 @vertex

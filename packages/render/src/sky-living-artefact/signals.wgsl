@@ -59,9 +59,9 @@ struct SignalUniforms {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) ray: vec3<f32>,
-  @location(1) @interpolate(flat) quadIdx: u32,
-  @location(2) @interpolate(flat) perp: vec3<f32>,
-  @location(3) @interpolate(flat) pixAng: f32,
+  @location(1) @interpolate(flat, either) quadIdx: u32,
+  @location(2) @interpolate(flat, either) perp: vec3<f32>,
+  @location(3) @interpolate(flat, either) pixAng: f32,
 };
 
 fn basisPerp(center: vec3<f32>, axis: vec3<f32>) -> vec3<f32> {
