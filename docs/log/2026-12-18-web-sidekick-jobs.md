@@ -17,3 +17,7 @@ lost its SwiftShader device before the panel mounted (#7221).
 Blocked: #7187 was handed back pending #7208. After #7210 lands, replace the
 local mirror with `import type { BuildJob } from '@arcward/core'`, merge main,
 and run the frozen install and full check before marking ready.
+
+2026-12-21: #7187 landed in #7347. Replaced the local `BuildJob` mirror with the type from
+`@arcward/core`; the exhaustive phase map and the owner, sidekick and task checks in
+`jobs.browser.test.ts` are unchanged and pass (6 tests).

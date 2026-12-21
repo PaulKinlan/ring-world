@@ -1,23 +1,4 @@
-// Temporary mirror until the additive contract (#7187) lands.
-interface BuildJob {
-  ownerId: string;
-  id: string;
-  phase:
-    | 'waiting'
-    | 'thinking'
-    | 'building'
-    | 'checking'
-    | 'done'
-    | 'partial'
-    | 'failed'
-    | 'stopped';
-  sidekick: string;
-  taskId: string;
-  request: string;
-  partsPlaced: number;
-  stepsSkipped: number;
-  reason?: string;
-}
+import type { BuildJob } from '@arcward/core';
 
 interface JobOptions {
   panel: HTMLDialogElement;
