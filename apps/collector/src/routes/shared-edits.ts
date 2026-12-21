@@ -11,7 +11,7 @@
 
 import { IDENTITY_COOKIE_NAME, resolveServerIdentity } from '../day-atlas/identity.ts';
 import type { Env } from '../env.ts';
-import { attributed, type WorldActor, withWorldActor } from '../identity/world.ts';
+import { attributed, viewer, type WorldActor, withWorldActor } from '../identity/world.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
 import { clientIpRateKey, type RateLimiter } from '../lib/rate-limit.ts';
 import { notifyRegionChanged } from '../lib/region-notify.ts';
@@ -465,6 +465,23 @@ export async function handleSharedEdits(
     return withWorldActor(request, env, (actor) =>
       handleEditsPost(request, ringKey, env, opts, actor),
     );
+  }
+
+  if (segs.length === 3 && segs[1] === 'edits' && segs[2] === 'claims') {
+    if (request.method !== 'GET') return methodNotAllowed('GET');
+    const actor = await viewer(request, env);
+    if (!actor) return noStoreJson({ ok: false, code: 'identity_required' }, 401);
+    const owner = actor.startsWith('agent:') ? actor.split(':')[1] : actor;
+    // Never disclose other players' ids or ACLs. Do not return a partial allow map.
+    const { results: denied } = await worldDb(env)
+      .prepare(`SELECT ts0, s, u, half_m AS halfM FROM land_claims
+        WHERE ring_key = ?1 AND expires_ms > ?2 AND owner_id != ?3
+          AND NOT EXISTS (SELECT 1 FROM json_each(editors) WHERE value = ?3)
+        LIMIT 1025`)
+      .bind(ringKey, (opts.now ?? Date.now)(), owner)
+      .all();
+    if (denied.length > 1024) return noStoreJson({ ok: false, code: 'too_many_claims' }, 503);
+    return noStoreJson({ ringKey, owner, denied });
   }
 
   if (segs.length === 3 && segs[1] === 'edits' && segs[2] === 'rollback') {
