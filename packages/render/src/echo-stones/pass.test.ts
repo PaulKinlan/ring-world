@@ -269,7 +269,7 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
     expect(maxR).toBeLessThanOrEqual(0.36);
     expect([...accents].sort((a, b) => a - b)).toEqual([0, 0.2, 0.55, 1]);
 
-    // Zero degenerate triangles, uniform @interpolate(flat) accent per triangle, and outward-CW winding
+    // Zero degenerate triangles, uniform @interpolate(flat, either) accent per triangle, and outward-CW winding
     // aligned with vertex normals (`dot(cross(B - A, C - A), n) > 0` for frontFace: 'cw').
     for (let i = 0; i < mesh.indexCount; i += 3) {
       const o0 = (mesh.indices[i] ?? 0) * ECHO_STONE_VERTEX_FLOATS;
@@ -626,8 +626,8 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
   it('specializes ECHO_AMBIENT_SAMPLE / ECHO_REDUCED_MOTION pipelines asynchronously with deduplication and #initToken guards (#736)', async () => {
     expect(echoStonesBodyWgsl).toContain('override ECHO_AMBIENT_SAMPLE: bool = true;');
     expect(echoStonesBodyWgsl).toContain('override ECHO_REDUCED_MOTION: bool = false;');
-    expect(echoStonesBodyWgsl).toContain('@interpolate(flat) albedo: vec3<f32>');
-    expect(echoStonesBodyWgsl).toContain('@interpolate(flat) preGlow: vec3<f32>');
+    expect(echoStonesBodyWgsl).toContain('@interpolate(flat, either) albedo: vec3<f32>');
+    expect(echoStonesBodyWgsl).toContain('@interpolate(flat, either) preGlow: vec3<f32>');
     expect(echoStonesBodyWgsl).toContain('if (r2 >= 1.0)');
 
     const fake = makeFakeDevice();

@@ -10,6 +10,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { DEFAULT_PART_TINTS, DEFAULT_TINTS_FLAT } from './tints.ts';
 import {
   BUILDING_DRAW_DISTANCE_M,
   BUILDING_INSTANCE_FLOATS,
@@ -182,20 +183,9 @@ export function isBuildingPosInOneillWindow(
   return isOneillWindowStrip(ring, uNorm);
 }
 
-const DEFAULT_PART_TINTS: readonly Rgb[] = [
-  [0.24, 0.16, 0.09], // timber-beam: weathered cedar
-  [0.34, 0.32, 0.29], // stone-wall: dressed limestone
-  [0.18, 0.21, 0.25], // roof-slate: dark blue-grey slate
-  [0.36, 0.38, 0.42], // alloy-strut: brushed builder titanium
-  [0.26, 0.24, 0.22], // shelter-beacon: dark hearth basalt
-];
-const DEFAULT_TINTS_FLAT = new Float32Array([
-  0.24, 0.16, 0.09, 0.34, 0.32, 0.29, 0.18, 0.21, 0.25, 0.36, 0.38, 0.42, 0.26, 0.24, 0.22,
-]);
-
 /**
  * Packs visible modular building structures around `camPos` with Float64 ring-seam wrapping
- * into sorted `64 B` GPU instances grouped by `kindId` (`0..4`), zero heap allocations.
+ * into sorted `64 B` GPU instances grouped by `kindId` (`0..19`), zero heap allocations.
  */
 export function packBuildingBatchInto(
   batch: BuildingRenderBatch,
@@ -400,7 +390,8 @@ export function packBuildingBatchInto(
     const seedNorm = seedArr ? (((seedArr[srcIdx] ?? 0) & 255) / 255) * 2 - 1 : 0;
     const toneJitter = 1 + seedNorm * 0.08;
 
-    const tintBase = kId * 3;
+    const mat = batch.mat?.[srcIdx];
+    const tintBase = (mat === 1 || mat === 2 ? LOCAL_PART_COUNT + mat - 1 : kId) * 3;
     const defR = hasProv ? provR : (DEFAULT_TINTS_FLAT[tintBase] ?? 0.34);
     const defG = hasProv ? provG : (DEFAULT_TINTS_FLAT[tintBase + 1] ?? 0.32);
     const defB = hasProv ? provB : (DEFAULT_TINTS_FLAT[tintBase + 2] ?? 0.29);

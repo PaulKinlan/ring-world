@@ -40,7 +40,7 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: csvec2,
   @location(1) litColor: csvec3,
-  @location(2) @interpolate(flat) params: csvec4, // x: phase, y: intensity, z: kind, w: alphaScale
+  @location(2) @interpolate(flat, either) params: csvec4, // x: phase, y: intensity, z: kind, w: alphaScale
 };
 
 @vertex

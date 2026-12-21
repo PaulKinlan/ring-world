@@ -43,6 +43,8 @@ export interface Env {
   RING_REPAIR_GRANTS?: string;
   /** Worker secret signing server-issued anonymous player identity cookies (`arcward_id`, Threat Model 40 §6, #4859). */
   IDENTITY_SECRET?: string;
+  /** Optional Worker secret for hosted sidekick builds. Without it signed requests get 503. */
+  BUILD_BRAIN_API_KEY?: string;
   OBS_AE?: AnalyticsEngineDataset;
   /** Workers Rate Limiting bindings shared across isolates (`wrangler.jsonc` `ratelimits`). */
   RL_WORLD_WRITE_ID?: RateLimit;

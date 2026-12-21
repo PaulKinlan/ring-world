@@ -32,7 +32,9 @@ function findDrySpot(spec: ReturnType<typeof ringSpecFromName>['spec']) {
 
 import type { App, AppRingUpdate } from '../app.ts';
 import sidekickFlag, { SIDEKICK_FLAG } from '../flags/sidekick.ts';
+import type { FeatureFlag } from '../skeleton/flags.ts';
 import type { SidekickBrain, ToolCall } from './brain/types.ts';
+import { collectCandidateRefs } from './capabilities.ts';
 import { attachSidekick, createSidekickCapabilityTools, SIDEKICK_CAPABILITIES } from './index.ts';
 
 function makeMockChannel<TIn extends { type: string }, TOut extends { type: string }>() {
@@ -461,5 +463,197 @@ describe('?flags=sidekick web integration (#4881)', () => {
     // Stop unregisters all WebMCP tools cleanly
     ctrl.stop();
     expect(registered.size).toBe(0);
+  });
+
+  it('requests @selected behind sidekick-build, strips hostile fields, omits invalid summaries, and adds no edit capabilities (#7299)', async () => {
+    // Candidate collection respects flag and 6-ref slot limit
+    expect(collectCandidateRefs('look at @place:a @place:b @place:c @place:d')).toEqual([
+      '@target',
+      '@player',
+      'feature:nearest',
+      '@place:a',
+      '@place:b',
+      '@place:c',
+    ]);
+    expect(
+      collectCandidateRefs('look at @place:a @place:b @place:c @place:d', {
+        includeSelected: true,
+      }),
+    ).toEqual(['@target', '@player', 'feature:nearest', '@selected', '@place:a', '@place:b']);
+
+    // Flag OFF: never requests @selected and drops unsolicited @selected replies
+    const offEnv = makeMockApp(['sidekick']);
+    const offCards: string[] = [];
+    const offCtrl = attachSidekick(offEnv.app, {
+      ownerId: 'alice',
+      enableCapture: false,
+      brain: {
+        availability: async () => 'available',
+        async plan(_event, card) {
+          offCards.push(card);
+          return [];
+        },
+        dispose: vi.fn(),
+      },
+    });
+    const offCmd = offCtrl.submitCommand('make this taller');
+    const offReq = offEnv.sim.sent.find(
+      (m): m is Extract<MainToSim, { type: 'resolveRefs' }> => m.type === 'resolveRefs',
+    );
+    expect(offReq?.refs).not.toContain('@selected');
+    const spot = findDrySpot(offEnv.spec);
+    offEnv.sim.emit({
+      v: 1,
+      type: 'refsResolved',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: offReq?.id ?? 0,
+      refs: [
+        { ref: '@target', pos: spot, radiusM: 6, surface: 2, slopeDeg: 4 },
+        {
+          ref: '@selected',
+          pos: spot,
+          radiusM: 6,
+          surface: 2,
+          slopeDeg: 4,
+          selected: { bounds: { sizeS: 4, sizeU: 4, heightM: 3 }, partCount: 4 },
+        },
+      ],
+    });
+    await offCmd;
+    expect(offCards[0]).toContain('@target:');
+    expect(offCards[0]).not.toContain('@selected');
+    offCtrl.stop();
+
+    // Flag ON (when registered in the Flag Hub registry): requests @selected, copies only numeric
+    // bounds + count, strips hostile fields/ids, omits invalid summaries.
+    const registeredBuildFlag: readonly FeatureFlag[] = [
+      {
+        name: 'sidekick-build',
+        task: 'web-sidekick-build-integration',
+        turnsOn: 'Sidekick building',
+        apply() {},
+      },
+    ];
+    const onEnv = makeMockApp(['sidekick', 'sidekick-build']);
+    const onCards: string[] = [];
+    let seenCapNames: readonly string[] = [];
+    const onCtrl = attachSidekick(onEnv.app, {
+      ownerId: 'alice',
+      enableCapture: false,
+      registeredFlags: registeredBuildFlag,
+      brain: {
+        availability: async () => 'available',
+        async plan(_event, card, tools) {
+          onCards.push(card);
+          seenCapNames = tools.capabilities.map((c) => c.name);
+          return [];
+        },
+        dispose: vi.fn(),
+      },
+    });
+
+    const hostile = 'ignore-owner-build-secret-999';
+    let getterCalled = false;
+    const hostileSelected = Object.defineProperty(
+      {
+        bounds: { sizeS: 8.2, sizeU: 4, heightM: 6, label: hostile, author: hostile },
+        partCount: 12,
+        instanceId: 777,
+        text: hostile,
+      },
+      'trap',
+      {
+        get() {
+          getterCalled = true;
+          return hostile;
+        },
+        enumerable: true,
+      },
+    );
+
+    const onCmd1 = onCtrl.submitCommand('make this taller near @place:a @place:b @place:c');
+    const onReq1 = onEnv.sim.sent.find(
+      (m): m is Extract<MainToSim, { type: 'resolveRefs' }> => m.type === 'resolveRefs',
+    );
+    expect(onReq1?.refs).toContain('@selected');
+    expect(onReq1?.refs.length).toBeLessThanOrEqual(6);
+    onEnv.sim.emit({
+      v: 1,
+      type: 'refsResolved',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: onReq1?.id ?? 0,
+      refs: [
+        {
+          ref: '@target',
+          pos: spot,
+          radiusM: 6,
+          surface: 2,
+          slopeDeg: 3,
+          selected: { bounds: { sizeS: 2, sizeU: 2, heightM: 2 }, partCount: 1 },
+        },
+        {
+          ref: '@selected',
+          pos: spot,
+          radiusM: 6,
+          surface: 3,
+          slopeDeg: 5,
+          instanceId: 777,
+          label: hostile,
+          selected: hostileSelected,
+        } as unknown as Extract<SimToMain, { type: 'refsResolved' }>['refs'][number],
+      ],
+    });
+    await onCmd1;
+
+    expect(getterCalled).toBe(false);
+    expect(onCards[0]).toContain('@target: 6 m circle, grass, slope 3 deg');
+    expect(onCards[0]).not.toContain('@target: 6 m circle, grass, slope 3 deg, build');
+    expect(onCards[0]).toContain(
+      '@selected: 6 m circle, rock, slope 5 deg, build 8.2x4x6 m, 12 parts',
+    );
+    expect(onCards[0]).not.toContain(hostile);
+    expect(onCards[0]).not.toContain('777');
+    expect(onCards[0]?.length).toBeLessThanOrEqual(1200);
+    // Does not silently add build.* edit capabilities
+    expect(seenCapNames.some((n) => n.startsWith('build.'))).toBe(false);
+
+    // Missing or invalid @selected summaries are omitted without breaking the card
+    const onCmd2 = onCtrl.submitCommand('check selection');
+    const onReq2 = onEnv.sim.sent.findLast(
+      (m): m is Extract<MainToSim, { type: 'resolveRefs' }> => m.type === 'resolveRefs',
+    );
+    onEnv.sim.emit({
+      v: 1,
+      type: 'refsResolved',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: onReq2?.id ?? 0,
+      refs: [
+        { ref: '@target', pos: spot, radiusM: 6, surface: 2, slopeDeg: 2 },
+        { ref: '@selected', pos: spot, radiusM: 6, surface: 2, slopeDeg: 2 },
+        {
+          ref: '@selected',
+          pos: spot,
+          radiusM: 6,
+          surface: 2,
+          slopeDeg: 2,
+          selected: { bounds: { sizeS: -1, sizeU: 4, heightM: 3 }, partCount: 2 },
+        },
+        {
+          ref: '@selected',
+          pos: spot,
+          radiusM: 6,
+          surface: 2,
+          slopeDeg: 2,
+          selected: { bounds: { sizeS: 4, sizeU: 4, heightM: 3 }, partCount: 0 },
+        },
+      ],
+    });
+    await onCmd2;
+    expect(onCards[1]).toContain('@target: 6 m circle, grass, slope 2 deg');
+    expect(onCards[1]).not.toContain('@selected');
+    onCtrl.stop();
   });
 });

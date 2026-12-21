@@ -30,9 +30,9 @@ struct SubsunGlitterParams {
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) @interpolate(flat) subDir: vec3<f32>,
-  @location(1) @interpolate(flat) sideDir: vec3<f32>,
-  @location(2) @interpolate(flat) vertDir: vec3<f32>,
+  @location(0) @interpolate(flat, either) subDir: vec3<f32>,
+  @location(1) @interpolate(flat, either) sideDir: vec3<f32>,
+  @location(2) @interpolate(flat, either) vertDir: vec3<f32>,
 };
 
 // Metal-3-fast-math-safe ordered-comparison HDR cap preserving golden core & icy pillar hue.

@@ -63,8 +63,8 @@ struct InscriptionPassParams {
 
 struct VsOut {
   @builtin(position) clipPos: vec4<f32>,
-  @location(0) @interpolate(flat) instanceIdx: u32,
-  @location(1) @interpolate(flat) ringLight: vec2<f32>,
+  @location(0) @interpolate(flat, either) instanceIdx: u32,
+  @location(1) @interpolate(flat, either) ringLight: vec2<f32>,
 };
 
 const CUBE_CORNERS = array<vec3<f32>, 36>(

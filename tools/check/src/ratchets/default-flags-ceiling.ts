@@ -2,9 +2,10 @@
 // Prevents silent flag sprawl by statically counting unique default-on flags across
 // `apps/web/src/flags/*.ts` (`defaults:` / `defaultEnabled: true`), `RENDER_ONLY_DEFAULTS`,
 // and `SCENERY_DEFAULT_FLAGS`. Demotion PRs lower `MAX_DEFAULT_ON_FLAGS`.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { getActiveRepoSnapshot, readSnapshotStrippedCode, readSnapshotText } from '../snapshot.ts';
+import { stripFlagComments } from '../flag-source.ts';
+import { readSnapshotText } from '../snapshot.ts';
 import { listTs } from '../workspace.ts';
 
 /**
@@ -18,22 +19,6 @@ export const MAX_DEFAULT_ON_FLAGS = 73;
 export interface DefaultFlagsOptions {
   /** Override ceiling (primarily for unit tests). */
   readonly maxFlags?: number;
-}
-
-const COMMENT_OR_STR_RE = /(['"`])(?:\\.|(?!\1)[^\\])*\1|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
-
-function stripComments(src: string): string {
-  return src.replace(COMMENT_OR_STR_RE, (match, quote?: string) => (quote ? match : ' '));
-}
-
-function readCode(file: string): string {
-  return getActiveRepoSnapshot()
-    ? readSnapshotStrippedCode(file, stripComments)
-    : stripComments(readFileSync(file, 'utf8'));
-}
-
-function readText(file: string): string {
-  return getActiveRepoSnapshot() ? readSnapshotText(file) : readFileSync(file, 'utf8');
 }
 
 function extractPageFlagName(file: string, code: string): string {
@@ -94,7 +79,9 @@ export function checkDefaultFlagsCeiling(
   if (existsSync(flagsDir)) {
     for (const file of listTs(flagsDir)) {
       if (file.endsWith('.test.ts') || file.endsWith('.bench.ts')) continue;
-      const code = readCode(file);
+      const source = readSnapshotText(file);
+      if (!source.includes('defaults') && !source.includes('defaultEnabled')) continue;
+      const code = stripFlagComments(source);
       if (/\bdefaults\s*:\s*\{/.test(code) || /\bdefaultEnabled\s*:\s*true\b/.test(code)) {
         defaults.add(extractPageFlagName(file, code));
         pageCount++;
@@ -103,7 +90,7 @@ export function checkDefaultFlagsCeiling(
   }
 
   if (existsSync(defaultFlagsFile)) {
-    const block = extractArrayBlock(readText(defaultFlagsFile), 'RENDER_ONLY_DEFAULTS');
+    const block = extractArrayBlock(readSnapshotText(defaultFlagsFile), 'RENDER_ONLY_DEFAULTS');
     for (const m of block.matchAll(/\bname\s*:\s*['"]([a-z0-9-]+)['"]/g)) {
       if (m[1]) {
         defaults.add(m[1]);
@@ -113,7 +100,7 @@ export function checkDefaultFlagsCeiling(
   }
 
   if (existsSync(sceneryFile)) {
-    const block = extractArrayBlock(readText(sceneryFile), 'SCENERY_DEFAULT_FLAGS');
+    const block = extractArrayBlock(readSnapshotText(sceneryFile), 'SCENERY_DEFAULT_FLAGS');
     for (const m of block.matchAll(/['"]([a-z0-9-]+)['"]/g)) {
       if (m[1]) {
         defaults.add(m[1]);

@@ -125,6 +125,10 @@
   "vars": {
     // enforce | report-only: report-only sends the -Report-Only isolation headers.
     "ISOLATION_MODE": "enforce",
+    // Hosted builds: after applying world migrations and provisioning IDENTITY_SECRET,
+    // run `pnpm --filter @arcward/collector exec wrangler secret put BUILD_BRAIN_API_KEY`
+    // with a restricted OpenAI project key. Never put it in vars. Leave previews disabled
+    // unless a separate, spend-limited preview secret is provisioned.
     // dev | preview | prod
     "ENV": "prod",
     // Cloudflare Access in front of arcward.app/admin (docs/ops/admin.md). Not secrets:

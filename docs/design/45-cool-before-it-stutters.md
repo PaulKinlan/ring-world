@@ -36,7 +36,7 @@ Each has a default that stands unless Paul says otherwise.
 
 | Id | Choice | Default |
 | --- | --- | --- |
-| CP1 | Act on the signal, or only record it | Record first, act if it leads frame drops |
+| CP1 (decided 2026-12-20: record only, no governor, `2026-12-20-no-pressure-governor`) | Act on the signal, or only record it | Record first, act if it leads frame drops |
 | CP2 | Tell the player when it steps down | A one-line note, same as the existing lighter-graphics offer |
 
 ## Flag and tasks

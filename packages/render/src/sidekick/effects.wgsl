@@ -39,9 +39,9 @@ struct SidekickEffectInstance {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: skvec2,
-  @location(1) @interpolate(flat) color: skvec3,
+  @location(1) @interpolate(flat, either) color: skvec3,
   // x: kind (0..5), y: alpha, z: phase, w: modeFlag (0=emissive additive, 1=soft dust)
-  @location(2) @interpolate(flat) fxMeta: skvec4,
+  @location(2) @interpolate(flat, either) fxMeta: skvec4,
 };
 
 fn skSafeNorm(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
