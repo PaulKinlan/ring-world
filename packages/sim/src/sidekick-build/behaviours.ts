@@ -15,6 +15,7 @@ import {
   getBuildingLog,
   placeWorldBuildingPart,
   removeWorldBuildingPart,
+  rollbackWorldBuildingByAuthor,
 } from '../building/system.ts';
 import type { BuildingPartRecord, BuildingPlaceRequest } from '../building/types.ts';
 import type { World } from '../core/types.ts';
@@ -89,6 +90,8 @@ export class SidekickBuildQueue {
   readonly config: SidekickBuildSessionConfig;
   readonly #pending: QueuedBuildJob[] = [];
   readonly #history = new Map<string, BuildJobStatus>();
+  /** Every accepted modify job and its instance, so undoing a build can take them all down. */
+  readonly #modifyAuthors = new Map<string, { instanceId: number; author: string }>();
   readonly #instances = new Map<number, BuildInstance>();
   readonly #undoRecords = new Map<string, JobUndoRecord>();
   readonly #stateOutbox: SidekickJobStateMessage[] = [];
@@ -266,6 +269,7 @@ export class SidekickBuildQueue {
       retainedPartIds: [],
     };
     this.#pending.push(job);
+    this.#modifyAuthors.set(job.id, { instanceId: instance.instanceId, author: job.author });
     this.#emitState(job, []);
     return { accepted: true };
   }
@@ -526,6 +530,21 @@ export class SidekickBuildQueue {
       () => {
         if (this.#active?.id === jobId || this.#pending.some((j) => j.id === jobId)) {
           this.stopJob(ownerId, sidekick, jobId);
+        }
+        // Undoing a build also stops and rolls back every modify of it: running, queued,
+        // stopped part-way or finished, newest first, so nothing is left floating.
+        const rec = this.#undoRecords.get(jobId);
+        if (rec?.kind !== 'build') return;
+        const modifies = [...this.#modifyAuthors].filter(
+          ([id, m]) => id !== jobId && m.instanceId === rec.instanceId,
+        );
+        for (const [id, { author }] of modifies.reverse()) {
+          if (this.#active?.id === id || this.#pending.some((j) => j.id === id)) {
+            this.stopJob(ownerId, sidekick, id);
+          }
+          rollbackWorldBuildingByAuthor(world, author);
+          this.#undoRecords.delete(id);
+          this.#modifyAuthors.delete(id);
         }
       },
       this.#instances,
