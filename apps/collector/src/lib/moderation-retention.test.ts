@@ -206,9 +206,9 @@ describe('moderation-retention (#5928)', () => {
         ENV: 'prod',
       } as unknown as Env;
 
-      const runCron = async (cron: string) => {
+      const runCron = async (cron: string, scheduledTime = NOW_MS) => {
         const pending: Promise<unknown>[] = [];
-        await worker.scheduled?.({ scheduledTime: NOW_MS, cron }, env, {
+        await worker.scheduled?.({ scheduledTime, cron }, env, {
           waitUntil: (p: Promise<unknown>) => void pending.push(p),
           passThroughOnException() {},
         });
@@ -218,6 +218,9 @@ describe('moderation-retention (#5928)', () => {
       await runCron('*/5 * * * *');
       expect(world.raw.prepare('SELECT id FROM player_reports').all()).toHaveLength(2);
 
+      expect(ledger.all()).toHaveLength(2);
+      // A request reserved just before midnight may still be settling.
+      await runCron('0 * * * *', Date.UTC(2027, 11, 20));
       expect(ledger.all()).toHaveLength(2);
       await runCron('0 * * * *');
       expect(ledger.all()).toEqual([{ day: '2027-12-20' }]);

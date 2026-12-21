@@ -1,5 +1,5 @@
 -- UTC daily reservations and settled spend. Player is a day-scoped hash, not a cookie.
-CREATE TABLE sidekick_build_daily (
+CREATE TABLE IF NOT EXISTS sidekick_build_daily (
   day TEXT NOT NULL,
   player TEXT NOT NULL,
   jobs INTEGER NOT NULL,
