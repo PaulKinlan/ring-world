@@ -45,6 +45,24 @@ const obsPost = (body: unknown, headers: Record<string, string> = {}) =>
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
 
+it.each(['/_/sidekick/build', '/_/sidekick/build/warm'])(
+  '%s requires the flag, signed owner and optional provider secret',
+  async (path) => {
+    const post = (url: string, headers = {}) =>
+      w.fetch(url, {
+        method: 'POST',
+        headers: { Origin: w.url.origin, 'Content-Type': 'application/json', ...headers },
+        body: '{}',
+      });
+    expect((await post(path)).status).toBe(404);
+    const enabled = `${path}?flags=sidekick,sidekick-build`;
+    expect((await post(enabled)).status).toBe(401);
+    const res = await post(enabled, (await testSession(w)).human);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'unavailable' });
+  },
+);
+
 describe('headers on every response', () => {
   it.each([
     ['/', 200],

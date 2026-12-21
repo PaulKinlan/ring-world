@@ -17,6 +17,7 @@ import { handleMcp, MCP_WRITE_TOOL_NAMES } from '../mcp/handler.ts';
 import { handlePush } from '../push/route.ts';
 import { repairMembers, testCoordinator } from '../ring-repairs/members.test-helper.ts';
 import { handleRingRepairs } from '../ring-repairs/route.ts';
+import { route } from '../router.ts';
 import { handleEchoStones } from '../routes/echo-stones.ts';
 import { handleObs } from '../routes/obs.ts';
 import { handlePlayerReport } from '../routes/player-reports.ts';
@@ -245,6 +246,37 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
     }
     expect(allNamespaceIds.size).toBe(expectedNames.length * 2);
   });
+
+  it.each(['/_/sidekick/build', '/_/sidekick/build/warm'])(
+    '%s rejects either world-write limit before D1',
+    async (path) => {
+      const { db, close } = makeFullSqliteD1();
+      try {
+        const { human, playerId } = await testSession(makeSpyEnv(db).env);
+        const prepare = vi.spyOn(db, 'prepare');
+        for (const deny of [{ denyWorldId: 'build:' }, { denyWorldIp: 'build:' }]) {
+          const { env, rlWorldId, rlWorldIp } = makeSpyEnv(db, deny);
+          const request = new Request(`https://arcward.app${path}?flags=sidekick-build`, {
+            method: 'POST',
+            headers: {
+              ...human,
+              Origin: 'https://arcward.app',
+              'Content-Type': 'application/json',
+              'CF-Connecting-IP': '192.0.2.80',
+            },
+            body: '{}',
+          });
+          const configured = { ...env, BUILD_BRAIN_API_KEY: 'test' };
+          expect((await route(request, configured)).status).toBe(429);
+          expect(rlWorldId.calls).toEqual([`build:${playerId}`]);
+          expect(rlWorldIp.calls).toEqual(['build:ip:192.0.2.80']);
+          expect(prepare).not.toHaveBeenCalled();
+        }
+      } finally {
+        close();
+      }
+    },
+  );
 
   it('consults BOTH per-identity and per-IP bindings on every public write route and enforces 429 when either rejects', async () => {
     const { db, close } = makeFullSqliteD1();

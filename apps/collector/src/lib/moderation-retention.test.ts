@@ -178,6 +178,10 @@ describe('moderation-retention (#5928)', () => {
   it('runs from the hourly scheduled cron and not the 5-minute push cron', async () => {
     const world = createModerationD1(true);
     try {
+      world.raw.exec(readFileSync(join(migrationsDir, '2026-12-21-sidekick-build.sql'), 'utf8'));
+      world.raw.exec(`INSERT INTO sidekick_build_daily(day, player, jobs, micros) VALUES
+        ('2027-12-19', 'old', 1, 200), ('2027-12-20', 'today', 2, 300)`);
+      const ledger = world.raw.prepare('SELECT day FROM sidekick_build_daily');
       const cutoff = NOW_MS - MODERATION_RETENTION_MS;
       world.raw
         .prepare(
@@ -214,7 +218,9 @@ describe('moderation-retention (#5928)', () => {
       await runCron('*/5 * * * *');
       expect(world.raw.prepare('SELECT id FROM player_reports').all()).toHaveLength(2);
 
+      expect(ledger.all()).toHaveLength(2);
       await runCron('0 * * * *');
+      expect(ledger.all()).toEqual([{ day: '2027-12-20' }]);
       const remaining = world.raw.prepare('SELECT target_id FROM player_reports').all() as {
         target_id: string;
       }[];
