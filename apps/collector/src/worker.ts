@@ -83,6 +83,8 @@ export default {
           .bind(keepFrom)
           .run()
           .catch((e) => {
+            // As with moderation, a preview may not have this migration yet.
+            if (/no such table: sidekick_build_daily/i.test(String(e))) return;
             console.error(JSON.stringify({ arcward: 'build-retention-error', error: String(e) }));
           }),
       );
