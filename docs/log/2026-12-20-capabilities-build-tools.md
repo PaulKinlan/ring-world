@@ -17,3 +17,6 @@ the brain policy. Fixing the effect cleared the TS2322 and the failing check.
 2026-12-21, after independent review: `build.place_blueprint` no longer accepts `tags` (on a
 placement they come from the caller, not the owner; a test refuses them). `cells` is bounded
 1..32 (the 64 m footprint cap) and `mat` 0..2 (three material slots per kind).
+Re-review follow-up: `validateArgs` clamps min/max, which silently remapped `mat: 7` to 2.
+`mat` and `cells` are now enums (0-2, 1-32), so out-of-range values are refused; tests cover
+`mat: 3`, `cells: 33` and a part with `mat: 9`.

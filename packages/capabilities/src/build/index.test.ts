@@ -100,6 +100,12 @@ it('rejects unbound text, malformed modifications and invalid blueprints before 
   await expect(execute('layout_script', { at, source: 'unbound' })).rejects.toThrow();
   await expect(execute('modify', { target, op: 'rotate', cells: 1 })).rejects.toThrow();
   await expect(execute('modify', { ...valid.modify, target: at })).rejects.toThrow();
+  // Out-of-range materials and resizes are refused, never clamped to a different value.
+  await expect(execute('modify', { target, op: 'swap_material', mat: 3 })).rejects.toThrow();
+  await expect(execute('modify', { target, op: 'taller', cells: 33 })).rejects.toThrow();
+  await expect(
+    execute('place_blueprint', { blueprint: { ...blueprint, parts: [{ ...part, mat: 9 }] }, at }),
+  ).rejects.toThrow();
   expect(submit).not.toHaveBeenCalled();
 });
 
@@ -110,7 +116,6 @@ it('rejects out-of-range edits and materials rather than clamping them into othe
     { op: 'shorter', cells: 9e15 },
     { op: 'wider', cells: 33 },
     { op: 'wider', cells: 0 },
-    { op: 'swap_material', mat: 3 },
   ])
     await expect(execute('modify', { target, ...edit })).rejects.toThrow();
   await expect(
