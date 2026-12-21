@@ -75,7 +75,7 @@ export interface ResolutionGovernor {
    * One window of frame intervals: their p95 (ms) and how long the window lasted (ms).
    * Returns the new scale when this window caused a step, otherwise undefined.
    */
-  observe(p95Ms: number, spanMs: number): number | undefined;
+  observe(p95Ms: number, spanMs: number, gpuBudgetFraction?: number): number | undefined;
   /** Updates the minimum scale floor and lifts the active scale cleanly if below it. */
   setMinScale(minScale: number): void;
   /** A new ceiling (quality or DPR changed). Clamps the scale down at once if needed. */
@@ -178,9 +178,15 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
    * probe finishes. A failed upward probe reverts by `step` to restore the last known-good scale
    * before the probe-hold lockout; if that scale is also slow, the next window steps proportionally.
    */
-  function nextDownScale(current: number, p95: number, revertingProbe: boolean): number {
+  function nextDownScale(
+    current: number,
+    p95: number,
+    revertingProbe: boolean,
+    gpuLoad: number,
+  ): number {
     if (revertingProbe) return clamp(current - step);
-    const ratio = downAboveMs / p95;
+    // At the dynres floor, target the same 80% headroom it requires for recovery.
+    const ratio = Math.min(downAboveMs / p95, gpuLoad > 1 ? 0.8 / gpuLoad : Infinity);
     const proportional = Number.isFinite(ratio) && ratio > 0 ? current * Math.sqrt(ratio) : 0;
     const minNext = current * 0.5;
     const maxNext = current - step;
@@ -210,7 +216,8 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
     get maxScale() {
       return maxScale;
     },
-    observe(p95Ms, spanMs) {
+    observe(p95Ms, spanMs, gpuBudgetFraction = 0) {
+      const gpuLoad = finiteNonNeg(gpuBudgetFraction, 0);
       if (!(spanMs > 0 && Number.isFinite(spanMs)) || !(p95Ms >= 0 && Number.isFinite(p95Ms))) {
         return undefined;
       }
@@ -232,7 +239,8 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
         if (covered >= downWindowMs || keep >= MAX_RECENT_WINDOWS) break;
       }
       if (keep < recent.length) recent = recent.slice(recent.length - keep);
-      goodMs = p95Ms < upBelowMs ? goodMs + spanMs : 0;
+      const probeRatio = Math.min(scale + step, maxScale) / scale;
+      goodMs = p95Ms < upBelowMs && gpuLoad * probeRatio ** 2 < 0.8 ? goodMs + spanMs : 0;
 
       if (t - lastStepAt < minStepGapMs) return undefined;
 
@@ -244,8 +252,8 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
           p95 = 0;
           for (const w of recent) p95 += w.p95 * (w.span / covered);
         }
-        if (p95 > downAboveMs && scale > minScale) {
-          const to = nextDownScale(scale, p95, probing);
+        if ((p95 > downAboveMs || gpuLoad > 1) && scale > minScale) {
+          const to = nextDownScale(scale, p95, probing, gpuLoad);
           if (to >= scale) return undefined;
           // A step up that did not hold: do not try again for a while.
           if (probing) {

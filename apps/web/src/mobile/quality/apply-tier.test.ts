@@ -10,6 +10,7 @@ import {
   REFRESH_REPROBE_MS,
 } from './apply-tier.ts';
 import { configureTier, type TierEnv } from './configure.ts';
+import { createResolutionGovernor } from './governor.ts';
 
 function makeDoc(): {
   doc: Document;
@@ -93,7 +94,7 @@ function histRecord(t: number, p95: number, count = 120): ObsRecord {
 }
 
 describe('desktop Low GPU headroom (#7366)', () => {
-  function setup(usesGpuTime = true) {
+  function setup(usesGpuTime = true, preset: 'low' | 'medium' = 'low') {
     const now = { now: 0 };
     const env = { ...makeFakeEnv(makeDoc().doc, now), coarsePointer: false };
     const { app, sinks, sent } = makeFakeApp();
@@ -101,6 +102,7 @@ describe('desktop Low GPU headroom (#7366)', () => {
       canvas: { getBoundingClientRect: () => ({ width: 884, height: 983 }) } as HTMLCanvasElement,
       message: {} as HTMLElement,
     };
+    Object.assign(app, { qualityPreset: preset });
     const stop = applyLowTierDesktopGovernor(app, boot, env);
     const write = (...records: ObsRecord[]) => sinks[0]?.write(records, {} as never);
     write({
@@ -144,6 +146,27 @@ describe('desktop Low GPU headroom (#7366)', () => {
     window(20);
     expect(sent).toHaveLength(2);
     stop?.();
+  });
+
+  it('does not engage on a delayed Low event at Medium (also legacy low)', () => {
+    const { window, sent, stop } = setup(true, 'medium');
+    window(12);
+    expect(sent).toHaveLength(0);
+    stop?.();
+  });
+
+  it('only probes up with enough GPU headroom for the larger grid on a 60 Hz display', () => {
+    let now = 0;
+    const governor = createResolutionGovernor({
+      maxScale: 1.5,
+      refreshMs: 16.67,
+      now: () => now,
+    });
+    expect(governor.observe(16.7, 5000, 11.7 / 8)).toBe(1.1);
+    now += 5000;
+    expect(governor.observe(16.7, 5000, 6 / 8)).toBeUndefined();
+    now += 5000;
+    expect(governor.observe(16.7, 5000, 4 / 8)).toBe(1.2);
   });
 
   it('ignores stale or sparse GPU summaries, recovered dynres and interval-only floor reports', () => {
