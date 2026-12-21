@@ -1,24 +1,5 @@
 // Public barrel for `?flags=sidekick-build` incremental NDJSON step streaming (Design 77 §2; #7195).
-export {
-  type ApplyBuildStepStreamOptions,
-  applyBuildStepStream,
-  LAYOUT_SCRIPT_MAX_BYTES,
-  SIDEKICK_JOB_FIRST_CHANGE_MS,
-  SIDEKICK_JOB_FIRST_REPLY_MS,
-  SIDEKICK_JOB_MS,
-  SIDEKICK_JOB_SKIPPED,
-  SIDEKICK_JOB_STEPS,
-  type SkippedStepInfo,
-  type SkipReasonKind,
-  type StepApplier,
-  type StepApplyOutcome,
-  type StepValidationResult,
-  type StepValidator,
-  type StreamApplyMetrics,
-  type StreamApplyResult,
-  type StreamObsRecorder,
-  validateBuildStep,
-} from './apply.ts';
+
 export {
   BLUEPRINT_GRID_M,
   BLUEPRINT_MAX_FOOTPRINT_M,
@@ -30,12 +11,32 @@ export {
   type BuildingPartKind,
   type BuildJob,
   type BuildJobPhase,
-  type BuildJobUpdate,
   type BuildStep,
   isBlueprint,
   isBuildStep,
+} from '@arcward/core';
+export {
+  type ApplyBuildStepStreamOptions,
+  applyBuildStepStream,
+  type BuildJobUpdate,
+  LAYOUT_SCRIPT_MAX_BYTES,
+  SIDEKICK_JOB_FIRST_CHANGE_MS,
+  SIDEKICK_JOB_FIRST_REPLY_MS,
+  SIDEKICK_JOB_MS,
+  SIDEKICK_JOB_SKIPPED,
+  SIDEKICK_JOB_STEPS,
   type SidekickJobCardSink,
-} from './contract-mirror.ts';
+  type SkippedStepInfo,
+  type SkipReasonKind,
+  type StepApplier,
+  type StepApplyOutcome,
+  type StepValidationResult,
+  type StepValidator,
+  type StreamApplyMetrics,
+  type StreamApplyResult,
+  type StreamObsRecorder,
+  validateBuildStep,
+} from './apply.ts';
 export {
   DEFAULT_MAX_LINE_CHARS,
   type NdjsonLine,

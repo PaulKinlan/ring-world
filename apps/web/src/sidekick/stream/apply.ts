@@ -1,16 +1,18 @@
 // Incremental NDJSON build-step validator, applier, and job metrics recorder (Design 77 §2; #7195).
 // Applies valid steps immediately on arrival, skips and counts malformed/invalid/rejected steps,
 // updates live job cards, and emits `sidekick.job.*` telemetry.
+
+import { type BuildJob, type BuildJobPhase, type BuildStep, isBuildStep } from '@arcward/core';
 import { obs as defaultObs } from '@arcward/obs';
-import {
-  type BuildJob,
-  type BuildJobPhase,
-  type BuildJobUpdate,
-  type BuildStep,
-  isBuildStep,
-  type SidekickJobCardSink,
-} from './contract-mirror.ts';
 import { type NdjsonSource, readNdjsonLines } from './ndjson.ts';
+
+/** Job progress update emitted to job cards (`mountSidekickJobs().update`, #7192). */
+export type BuildJobUpdate = Omit<BuildJob, 'request'>;
+
+/** Structural sink matching `mountSidekickJobs` in `../jobs/index.ts`. */
+export interface SidekickJobCardSink {
+  update(job: BuildJobUpdate): void;
+}
 
 /** Design 77 §2: latency from job start to the first non-empty NDJSON reply line (hist, ms). */
 export const SIDEKICK_JOB_FIRST_REPLY_MS = 'sidekick.job.first_reply_ms';

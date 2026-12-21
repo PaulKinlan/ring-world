@@ -145,9 +145,10 @@ describe('sidekick stream contract mirror and guards', () => {
       false,
     );
 
-    expectTypeOf<BuildingPartKind>().toEqualTypeOf<
-      'timber-beam' | 'stone-wall' | 'roof-slate' | 'alloy-strut' | 'shelter-beacon'
-    >();
+    // Core's full 20-kind catalogue (#7300), not the five kinds the old mirror carried.
+    expectTypeOf<
+      'timber-beam' | 'stone-wall' | 'roof-slate' | 'alloy-strut' | 'shelter-beacon' | 'canopy'
+    >().toExtend<BuildingPartKind>();
     expectTypeOf<BuildJobPhase>().toEqualTypeOf<
       'waiting' | 'thinking' | 'building' | 'checking' | 'done' | 'partial' | 'failed' | 'stopped'
     >();

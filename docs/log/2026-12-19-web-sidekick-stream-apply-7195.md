@@ -39,3 +39,11 @@ Implemented incremental NDJSON build-step streaming and application under
 - Typecheck: `pnpm --filter @arcward/web typecheck` — passed.
 - Lint: `pnpm --filter @arcward/web exec biome check src/sidekick/stream` — passed (5 files).
 - Full `pnpm check` run recorded on the final commit in the PR comments.
+
+## 2026-12-21: mirror removed
+
+Merged `main` (contract #7187 via #7347) and #7212. Deleted `stream/contract-mirror.ts`:
+blueprint limits, `BuildJob`, `BuildStep`, `isBlueprint` and `isBuildStep` now come from
+`@arcward/core`. `BuildJobUpdate` and the structural `SidekickJobCardSink` (the shape of
+`mountSidekickJobs().update`) live in `apply.ts`. The part-kind type test now checks core's
+20-kind catalogue instead of the mirror's five.
