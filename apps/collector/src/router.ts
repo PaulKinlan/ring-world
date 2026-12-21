@@ -382,6 +382,10 @@ export async function route(request: Request, env: Env): Promise<Response> {
     return handleRingRepairs(request, env);
   }
   if (pathname.startsWith('/_/')) {
+    if (pathname === '/_/sidekick/build' || pathname === '/_/sidekick/build/warm') {
+      const { handleBuildBrain } = await import('./build-brain/index.ts');
+      return handleBuildBrain(request, env);
+    }
     if (pathname === SHARED_DIRECTORY_ENDPOINT) {
       const { handleSharedDirectory } = await import('./routes/shared-directory.ts');
       return handleSharedDirectory(request, env);
