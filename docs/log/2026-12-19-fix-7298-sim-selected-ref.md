@@ -24,3 +24,9 @@ Staged `#7298` strictly inside `packages/sim/src/sidekick-refs/resolver.ts`, `pa
 
 - Targeted tests: `packages/sim/src/sidekick-refs/resolver.test.ts`, `packages/sim/src/sidekick-refs/redteam.test.ts`, `packages/sim/src/sidekick/worker-wiring.test.ts`
 - Full workspace check: `CI=true pnpm check`
+
+## 2026-12-21: mirror removed
+
+Merged `main` and #7213. `resolver.ts` now uses `BuildSelection` from `./selected.ts`; the
+local copy of its reticle and binding code is deleted. The resolver still projects only the
+core `selected` fields (centre, bounds, part count) into the reply, never `instanceId`.
