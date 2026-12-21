@@ -73,6 +73,10 @@ export function createRepoSnapshot(root: string): RepoSnapshot {
       return out;
     },
     readText(file: string): string {
+      // listTs already returns canonical absolute paths. Only resolve on a miss;
+      // relative paths and aliases still share the same canonical cache entry.
+      const direct = textCache.get(file);
+      if (direct !== undefined) return direct;
       const absFile = resolve(file);
       const cached = textCache.get(absFile);
       if (cached !== undefined) return cached;

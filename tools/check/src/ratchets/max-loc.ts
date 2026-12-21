@@ -48,7 +48,9 @@ function isExemptFile(rel: string, text: string): boolean {
 export function checkMaxSourceLoc(root: string, options: MaxLocOptions = {}): string[] {
   const maxLoc = options.maxSourceLoc ?? MAX_SOURCE_LOC;
   const allowlist = options.allowlist ?? LEGACY_GOD_FILE_LOC_CAPS;
-  const useSnap = getActiveRepoSnapshot() !== null;
+  const snap = getActiveRepoSnapshot();
+  // Paths listed under this snapshot root are already scoped and normalized.
+  const readText = snap?.root === root ? snap.readText : readSnapshotText;
   const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
   const errors: string[] = [];
 
@@ -61,7 +63,7 @@ export function checkMaxSourceLoc(root: string, options: MaxLocOptions = {}): st
         ? file.slice(rootPrefix.length)
         : relative(root, file);
       const rel = sep === '/' ? rawRel : rawRel.split(sep).join('/');
-      const text = useSnap ? readSnapshotText(file) : readFileSync(file, 'utf8');
+      const text = readText(file);
       if (isExemptFile(rel, text)) continue;
 
       const loc = countLinesFast(text);
