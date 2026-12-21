@@ -5,7 +5,8 @@
 //
 // Usage:
 //   node src/features/wasm/build.ts          Compile .wat -> .wasm and regenerate bytes.ts
-//   node src/features/wasm/build.ts --check  Verify committed .wasm and bytes.ts match .wat
+//   node src/features/wasm/build.ts --check  Verify committed .wasm against bytes.ts and,
+//                                           when wat2wasm is available, against .wat
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,22 +22,23 @@ const MODULES = [
 ] as const;
 const checkOnly = process.argv.includes('--check');
 
-function resolveWat2Wasm(): string {
-  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
+function resolveWat2Wasm(): string | null {
+  const override = process.env.ARCWARD_WAT2WASM;
+  const candidates = override ? [override] : ['wat2wasm', '/opt/homebrew/bin/wat2wasm'];
+  for (const candidate of candidates) {
     try {
       execFileSync(candidate, ['--version'], { stdio: 'ignore' });
       return candidate;
-    } catch {
-      // Try next path.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
-  throw new Error('wat2wasm not found on PATH or at /opt/homebrew/bin/wat2wasm');
+  if (!checkOnly) throw new Error(`wat2wasm not found: ${candidates.join(', ')}`);
+  return null;
 }
 
-function compileWat(wat2wasm: string, moduleName: string, outPath: string): Uint8Array {
-  const watPath = join(wasmDir, `${moduleName}.wat`);
-  execFileSync(wat2wasm, [watPath, '-o', outPath], { stdio: 'inherit' });
-  const bytes = new Uint8Array(readFileSync(outPath));
+function readKernel(moduleName: string, path: string): Uint8Array {
+  const bytes = new Uint8Array(readFileSync(path));
   if (!WebAssembly.validate(bytes)) {
     throw new Error(`${moduleName}.wasm failed WebAssembly.validate`);
   }
@@ -70,24 +72,27 @@ const tmp = mkdtempSync(join(tmpdir(), 'worldgen-features-wasm-'));
 try {
   const builtByName: Record<string, Uint8Array> = {};
   for (const mod of MODULES) {
-    builtByName[mod.name] = compileWat(wat2wasm, mod.name, join(tmp, `${mod.name}.wasm`));
+    const committed = join(wasmDir, `${mod.name}.wasm`);
+    if (wat2wasm === null) {
+      builtByName[mod.name] = readKernel(mod.name, committed);
+      continue;
+    }
+    const out = join(tmp, `${mod.name}.wasm`);
+    const wat = join(wasmDir, `${mod.name}.wat`);
+    execFileSync(wat2wasm, [wat, '-o', out], { stdio: 'inherit' });
+    const built = readKernel(mod.name, out);
+    if (checkOnly && !readFileSync(committed).equals(built)) {
+      throw new Error(`Mismatch: ${committed} differs from ${mod.name}.wat`);
+    }
+    builtByName[mod.name] = built;
   }
 
   const tsContent = renderTs(builtByName);
   if (checkOnly) {
-    for (const mod of MODULES) {
-      const targetWasm = join(wasmDir, `${mod.name}.wasm`);
-      const committed = new Uint8Array(readFileSync(targetWasm));
-      const built = builtByName[mod.name];
-      if (!built || Buffer.compare(committed, built) !== 0) {
-        console.error(`Mismatch: ${targetWasm} differs from ${mod.name}.wat`);
-        process.exit(1);
-      }
-    }
+    if (wat2wasm === null) console.log('wat2wasm absent; checking committed kernels only');
     const committedTs = readFileSync(outTsPath, 'utf8');
     if (committedTs !== tsContent) {
-      console.error(`Mismatch: ${outTsPath} is out of date with *.wat`);
-      process.exit(1);
+      throw new Error(`Mismatch: ${outTsPath} is out of date with *.wasm`);
     }
     const summary = MODULES.map(
       (m) => `${m.name}.wasm=${builtByName[m.name]?.byteLength ?? 0}B`,
