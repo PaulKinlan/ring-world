@@ -1,16 +1,17 @@
 // Authenticated `World` session bindings for `sim-sidekick-build` (#7194, design 77 §3).
-import { normalisePos, type RingSpec } from '@arcward/core';
+import {
+  normalisePos,
+  type RingSpec,
+  type SidekickBuildJobMessage,
+  type SidekickJobStateMessage,
+  type SidekickJobStopMessage,
+} from '@arcward/core';
 import { buildingEnabled } from '../building/system.ts';
 import type { BuildingPartRecord } from '../building/types.ts';
 import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { isFiniteRingPos } from '../sidekick-terraform/guards.ts';
 import { SidekickBuildQueue } from './behaviours.ts';
-import type {
-  SidekickBuildJobMessage,
-  SidekickJobStateMessage,
-  SidekickJobStopMessage,
-} from './contract-mirror.ts';
 import {
   type BuildEnqueueRequest,
   type BuildEnqueueResult,

@@ -1,5 +1,14 @@
 // Deterministic `build(blueprint, at)` and `modify(instance, step)` sidekick queue (#7194, design 77 §3).
 import type { RingPos, SidekickRef } from '@arcward/core';
+import {
+  type Blueprint,
+  type BuildJobPhase,
+  isBuildStep,
+  type SidekickBuildJobMessage,
+  type SidekickJobStateMessage,
+  type SidekickJobStopMessage,
+} from '@arcward/core';
+import { checkSite, type SiteOptions, validateBlueprint } from '../blueprints/index.ts';
 import { isPosFinite, snapBuildingGridPos } from '../building/log-shared.ts';
 import {
   buildingEnabled,
@@ -11,17 +20,6 @@ import type { BuildingPartRecord, BuildingPlaceRequest } from '../building/types
 import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { isValidSidekickIdentifier } from '../sidekick-terraform/undo.ts';
-import {
-  type Blueprint,
-  type BuildJobPhase,
-  checkSite,
-  isBuildStep,
-  type SidekickBuildJobMessage,
-  type SidekickJobStateMessage,
-  type SidekickJobStopMessage,
-  type SiteOptions,
-  validateBlueprint,
-} from './contract-mirror.ts';
 import { planModifyOps } from './modify.ts';
 import {
   type BuildEnqueueRequest,

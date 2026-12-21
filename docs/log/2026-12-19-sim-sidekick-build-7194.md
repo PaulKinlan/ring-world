@@ -53,3 +53,12 @@ This PR remains **draft** until upstream dependencies `#7187` (PR `#7210`) and `
 (PR `#7214`) merge to `main`. Once both land, merge `origin/main`, delete `contract-mirror.ts`,
 switch imports to `@arcward/core` and `../blueprints/index.ts`, re-run `pnpm check`, and mark
 ready for review.
+
+## 2026-12-21: mirror removed
+
+Merged `main`: the contract (#7187, via #7347) and `packages/sim/src/blueprints` (#7189) are
+both there. Deleted `sidekick-build/contract-mirror.ts`. Blueprint types, limits, job and step
+messages and guards come from `@arcward/core`; `checkSite`, `validateBlueprint`,
+`instantiateBlueprint` and `gridPosition` come from `../blueprints`. The real validator also
+accepts each kind's catalogue materials (the mirror allowed only slot 0). All 14 sidekick-build
+tests and the blueprint tests pass.

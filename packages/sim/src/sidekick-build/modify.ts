@@ -1,7 +1,9 @@
 // Deterministic `modify(instance, step)` blueprint transforms and preflight planner (#7194, design 77 §4).
-import { deltaPosS } from '@arcward/core';
+import { BLUEPRINT_GRID_M, type Blueprint, type BlueprintPart, deltaPosS } from '@arcward/core';
 import { featuresNear } from '@arcward/worldgen';
 import type { FeatureSource } from '../atlas/state.ts';
+import type { SiteOptions } from '../blueprints/index.ts';
+import { gridPosition, validateBlueprint } from '../blueprints/validate.ts';
 import { RingBuildingLog, snapBuildingGridPos } from '../building/log.ts';
 import { approxTerrainSlopeRad, isPosFinite } from '../building/log-shared.ts';
 import { buildingEnabled, getBuildingLog } from '../building/system.ts';
@@ -19,14 +21,6 @@ import { RIM_MARGIN_M } from '../craft/tuning.ts';
 import { getPlayerGround, isFullRingSpec } from '../player/system.ts';
 import { isProtectedTerraformArea, ringDistanceM } from '../sidekick-terraform/guards.ts';
 import { sharedRingContext } from '../water/state.ts';
-import {
-  BLUEPRINT_GRID_M,
-  type Blueprint,
-  type BlueprintPart,
-  gridPosition,
-  type SiteOptions,
-  validateBlueprint,
-} from './contract-mirror.ts';
 import {
   type BuildInstance,
   type BuildModifyStep,

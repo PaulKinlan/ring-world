@@ -1,5 +1,5 @@
 // Drone flight stepping and authenticated job-scoped undo for `sim-sidekick-build` (#7194).
-import { deltaPosS, normalisePos, type RingPos } from '@arcward/core';
+import { type Blueprint, deltaPosS, normalisePos, type RingPos } from '@arcward/core';
 import {
   buildingEnabled,
   getBuildingLog,
@@ -8,7 +8,6 @@ import {
 import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { isValidSidekickIdentifier } from '../sidekick-terraform/undo.ts';
-import type { Blueprint } from './contract-mirror.ts';
 import {
   type BuildInstance,
   type BuildUndoOutcome,

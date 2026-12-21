@@ -1,24 +1,5 @@
 // Internal entry point for `sim-sidekick-build` (#7194, design 77 §3).
-export {
-  BLUEPRINT_GRID_M,
-  BLUEPRINT_MAX_FOOTPRINT_M,
-  BLUEPRINT_MAX_HEIGHT_M,
-  BLUEPRINT_MAX_PARTS,
-  BLUEPRINT_STEP_H_M,
-  type Blueprint,
-  type BlueprintPart,
-  type BuildJobPhase,
-  type BuildStep,
-  checkSite,
-  instantiateBlueprint,
-  isBlueprint,
-  isBuildJobPhase,
-  isBuildStep,
-  type SidekickBuildJobMessage,
-  type SidekickJobStateMessage,
-  type SidekickJobStopMessage,
-  validateBlueprint,
-} from './contract-mirror.ts';
+export { checkSite, instantiateBlueprint, validateBlueprint } from '../blueprints/index.ts';
 export {
   bindSidekickBuild,
   drainSidekickBuildStates,

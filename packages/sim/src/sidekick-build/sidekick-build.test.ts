@@ -1,5 +1,22 @@
 // Comprehensive unit and budget tests for `sim-sidekick-build` (#7194, design 77 §3).
-import { TILE_BASE_M } from '@arcward/core';
+import {
+  BLUEPRINT_GRID_M,
+  BLUEPRINT_MAX_FOOTPRINT_M,
+  BLUEPRINT_MAX_HEIGHT_M,
+  BLUEPRINT_MAX_PARTS,
+  BLUEPRINT_STEP_H_M,
+  type Blueprint,
+  type BlueprintPart,
+  type BuildJobPhase,
+  type BuildStep,
+  isBlueprint,
+  isBuildJobPhase,
+  isBuildStep,
+  type SidekickBuildJobMessage,
+  type SidekickJobStateMessage,
+  type SidekickJobStopMessage,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -13,15 +30,6 @@ import { createWorld, setRing } from '../core/world.ts';
 import { createFlatGround } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
 import {
-  BLUEPRINT_GRID_M,
-  BLUEPRINT_MAX_FOOTPRINT_M,
-  BLUEPRINT_MAX_HEIGHT_M,
-  BLUEPRINT_MAX_PARTS,
-  BLUEPRINT_STEP_H_M,
-  type Blueprint,
-  type BlueprintPart,
-  type BuildJobPhase,
-  type BuildStep,
   bindSidekickBuild,
   checkSite,
   drainSidekickBuildStates,
@@ -33,9 +41,6 @@ import {
   getSidekickBuildJobState,
   handleSidekickBuildMessage,
   instantiateBlueprint,
-  isBlueprint,
-  isBuildJobPhase,
-  isBuildStep,
   SIDEKICK_BUILD_ARRIVAL_M,
   SIDEKICK_BUILD_FLAG,
   SIDEKICK_BUILD_MAX_PARTS_PER_TICK,
@@ -43,9 +48,6 @@ import {
   SIDEKICK_SHARED_AGENT_BURST_PARTS,
   SIDEKICK_SHARED_AGENT_PARTS_PER_MINUTE,
   type SidekickBuildDronePose,
-  type SidekickBuildJobMessage,
-  type SidekickJobStateMessage,
-  type SidekickJobStopMessage,
   stepWorldSidekickBuild,
   undoWorldSidekickBuildJob,
   validateBlueprint,

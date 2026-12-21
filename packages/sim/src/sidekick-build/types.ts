@@ -1,15 +1,16 @@
 // Types, constants, and author identity helpers for `sim-sidekick-build` (#7194, design 77 §3).
-import type { RingPos, SidekickRef } from '@arcward/core';
-import type { FeatureSource } from '../atlas/state.ts';
-import { normalizeAuthorString } from '../building/log-shared.ts';
-import { isValidSidekickIdentifier } from '../sidekick-terraform/undo.ts';
 import type {
   Blueprint,
   BuildJob,
   BuildJobPhase,
   BuildStep,
+  RingPos,
   SidekickJobStateMessage,
-} from './contract-mirror.ts';
+  SidekickRef,
+} from '@arcward/core';
+import type { FeatureSource } from '../atlas/state.ts';
+import { normalizeAuthorString } from '../building/log-shared.ts';
+import { isValidSidekickIdentifier } from '../sidekick-terraform/undo.ts';
 
 /** Feature flag gating sidekick building (`?flags=sidekick-build`, requires `sidekick`). */
 export const SIDEKICK_BUILD_FLAG = 'sidekick-build';
