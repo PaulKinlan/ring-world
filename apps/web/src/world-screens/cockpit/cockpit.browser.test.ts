@@ -114,6 +114,7 @@ describe('World-screen craft cockpit panel (Chromium, #4901)', () => {
     expect(flyPanel?.element.querySelector('[data-field="speed"]')?.textContent).toBe('92.5 m/s');
     expect(flyPanel?.element.querySelector('[data-field="height"]')?.textContent).toBe('48 m AGL');
     expect(flyPanel?.element.querySelector('[data-field="heading"]')?.textContent).toBe('000° N');
+    expect(flyPanel?.element.querySelector('[data-field="view-hint"]')?.textContent).toBe('V View');
     expect(flyPanel?.element.querySelector('[data-field="waypoint"]')?.textContent).toBe(
       'North Beacon',
     );
@@ -225,5 +226,85 @@ describe('World-screen craft cockpit panel (Chromium, #4901)', () => {
     boot.stop();
     expect(boot.getCockpitController()).toBeNull();
     expect(document.getElementById(COCKPIT_STYLE_ID)).toBeNull();
+  });
+
+  it('toggles chase <-> first-person cockpit view on V while mounted, ignores typing in inputs, and resets on dismount (#6897)', () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec as RingSpec;
+    const pos: RingPos = { ts0: 10, s: 10, u: 0, h: 160 };
+    const look: readonly [number, number] = [0, 0];
+
+    const fakeApp = {
+      spec,
+      flags: ['craft', 'world-screens'],
+      readLiveView: () => ({ tick: 1, pos, look }),
+      readCurrentView: () => ({ pos, look, timeS: 100, mode: 'walk' as const }),
+    } as unknown as App;
+    cleanups.push(() => clearCraftTelemetry(fakeApp));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 800;
+    canvas.height = 600;
+    document.body.appendChild(canvas);
+    cleanups.push(() => canvas.remove());
+
+    const ctrl = createWorldScreenCockpitController({
+      doc: document,
+      app: fakeApp,
+      canvas,
+      forcedUnsupported: true,
+      getView: () => ({ spec, pos, look }),
+    });
+    cleanups.push(() => ctrl.stop());
+
+    // Press V while dismounted -> ignored, not prevented.
+    const footEv = new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', cancelable: true });
+    window.dispatchEvent(footEv);
+    expect(footEv.defaultPrevented).toBe(false);
+    expect(ctrl.getViewMode()).toBe('chase');
+
+    // Mount Flycycle -> starts in chase HUD strip with V View hint.
+    publishCraftTelemetry(fakeApp, makeCraft({ tier: 'flycycle', mounted: true }));
+    expect(ctrl.getViewMode()).toBe('chase');
+    expect(ctrl.getActivePanel()?.presentation).toBe('hud-strip');
+
+    // Press V while typing inside an <input> -> ignored.
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    cleanups.push(() => input.remove());
+    input.focus();
+    const inputEv = new KeyboardEvent('keydown', {
+      key: 'v',
+      code: 'KeyV',
+      cancelable: true,
+      bubbles: true,
+    });
+    input.dispatchEvent(inputEv);
+    expect(ctrl.getViewMode()).toBe('chase');
+    input.blur();
+
+    // Press V while mounted -> switches to first-person 3D cockpit console.
+    const toFp = new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', cancelable: true });
+    window.dispatchEvent(toFp);
+    expect(toFp.defaultPrevented).toBe(true);
+    expect(ctrl.getViewMode()).toBe('first-person');
+    expect(ctrl.getActivePanel()?.presentation).toBe('world-screen');
+
+    // Dismount -> restores chase view cleanly so next mount starts in chase mode.
+    publishCraftTelemetry(fakeApp, makeCraft({ tier: 'none', mounted: false }));
+    expect(ctrl.isActive()).toBe(false);
+    expect(ctrl.getViewMode()).toBe('chase');
+
+    // Re-mount Ship -> starts in chase HUD strip, V toggles to first-person and back.
+    publishCraftTelemetry(fakeApp, makeCraft({ tier: 'ship', mounted: true }));
+    expect(ctrl.getActivePanel()?.presentation).toBe('hud-strip');
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', cancelable: true }),
+    );
+    expect(ctrl.getViewMode()).toBe('first-person');
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', cancelable: true }),
+    );
+    expect(ctrl.getViewMode()).toBe('chase');
+    expect(ctrl.getActivePanel()?.presentation).toBe('hud-strip');
   });
 });

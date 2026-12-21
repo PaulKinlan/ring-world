@@ -523,9 +523,9 @@ async function main() {
             });
             slotReady = !cancelled;
             if (slotReady) {
-              // Defer pre-warming the shared Playwright Chromium server until after the Phase 2a slot
-              // is acquired so queued worktrees do not hold idle Chromium servers in memory (#5389).
-              void session.warm();
+              // Never hold idle Chromium while queued (#5389) or alongside Vite on small
+              // hosts (#7355). session.run launches it on first browser admission instead.
+              if (!isLowMemoryHost()) void session.warm();
 
               // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
               // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).

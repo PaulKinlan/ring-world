@@ -76,13 +76,13 @@ struct WeatherUniforms {
 struct WeatherVsOut {
   @builtin(position) clipPos: vec4<f32>,
   // x: shear, y: fallScale, z: fwdParallax, w: rightWind
-  @location(0) @interpolate(flat) motion: vec4<f32>,
+  @location(0) @interpolate(flat, either) motion: vec4<f32>,
   // xyz: tint (f16-safe), w: precipLight
-  @location(1) @interpolate(flat) tintAndLight: vec4<f32>,
+  @location(1) @interpolate(flat, either) tintAndLight: vec4<f32>,
   // xyz: pre-lit active precipitation color, w: nightAlphaScale
-  @location(2) @interpolate(flat) precipColAndAlpha: vec4<f32>,
+  @location(2) @interpolate(flat, either) precipColAndAlpha: vec4<f32>,
   // Precomputed fall phase offsets for up to 4 parallax rain/snow sheets.
-  @location(3) @interpolate(flat) fallPhase: vec4<f32>,
+  @location(3) @interpolate(flat, either) fallPhase: vec4<f32>,
 };
 
 @vertex

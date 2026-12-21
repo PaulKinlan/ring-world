@@ -15,6 +15,12 @@ import {
 } from './chase-flight.ts';
 import { createChaseReticle } from './chase-reticle.ts';
 import {
+  attachCraftCameraViewToggle,
+  getCraftCameraViewMode,
+  resetCraftCameraViewMode,
+  subscribeCraftCameraViewMode,
+} from './craft-camera-view.ts';
+import {
   appendCraftModelInstance,
   type MountedCraftModelPose,
   resolveCraftModelIndex,
@@ -56,7 +62,14 @@ export function createMountedCraftChaseDriver(onFrame: () => void): MountedCraft
   let rafId = 0;
   let lastTickMs = 0;
   let attitudeActive = false;
+  let isCurrentlyMounted = false;
+  let activeTier: MountedCraftTier | null = null;
   let stopped = false;
+
+  const offViewToggle = attachCraftCameraViewToggle(() => !stopped && isCurrentlyMounted);
+  const offViewMode = subscribeCraftCameraViewMode(() => {
+    if (!stopped && isCurrentlyMounted) onFrame();
+  });
 
   const stopLoop = (): void => {
     if (rafId && typeof cancelAnimationFrame === 'function') {
@@ -78,6 +91,11 @@ export function createMountedCraftChaseDriver(onFrame: () => void): MountedCraft
       if (stopped || !p.manifest || !p.ringKey) return p.count;
       const active = p.mounted && p.visible && isMountedTier(p.tier);
       if (!active || !isMountedTier(p.tier)) {
+        if (isCurrentlyMounted) {
+          isCurrentlyMounted = false;
+          activeTier = null;
+          resetCraftCameraViewMode();
+        }
         stopLoop();
         reticle.update(false, null, 0, 0, 0, false);
         if (attitudeActive) {
@@ -87,11 +105,18 @@ export function createMountedCraftChaseDriver(onFrame: () => void): MountedCraft
         return p.count;
       }
 
+      if (activeTier !== null && activeTier !== p.tier) {
+        resetChaseFlightState(chaseState, p.camYawRad);
+      }
+      isCurrentlyMounted = true;
+      activeTier = p.tier;
+
       const tNow = nowMs();
       const dtS =
         lastTickMs > 0 ? Math.min(0.05, Math.max(1 / 240, (tNow - lastTickMs) * 0.001)) : 1 / 60;
       lastTickMs = tNow;
 
+      const viewMode = getCraftCameraViewMode();
       const frame = stepChaseFlightPose(
         chaseState,
         p.tier,
@@ -100,7 +125,18 @@ export function createMountedCraftChaseDriver(onFrame: () => void): MountedCraft
         p.telemetry,
         dtS,
         freeLook.active,
+        viewMode,
       );
+
+      if (frame.hideExteriorMesh) {
+        stopLoop();
+        reticle.update(false, null, 0, 0, 0, false);
+        if (attitudeActive) {
+          attitudeActive = false;
+          p.sender?.sendCraftAttitude?.(p.ringKey, -1, 0, 0, 0);
+        }
+        return p.count;
+      }
 
       const pose: MountedCraftModelPose = {
         tier: p.tier,
@@ -121,7 +157,7 @@ export function createMountedCraftChaseDriver(onFrame: () => void): MountedCraft
         );
       }
       reticle.update(
-        true,
+        viewMode === 'chase',
         p.tier,
         frame.aimLeadYawRad,
         frame.aimLeadPitchRad,
@@ -135,6 +171,11 @@ export function createMountedCraftChaseDriver(onFrame: () => void): MountedCraft
       stopLoop();
       lastTickMs = 0;
       attitudeActive = false;
+      if (isCurrentlyMounted) {
+        isCurrentlyMounted = false;
+        activeTier = null;
+        resetCraftCameraViewMode();
+      }
       resetChaseFlightState(chaseState, yawRad);
       reticle.update(false, null, 0, 0, 0, false);
     },
@@ -142,6 +183,13 @@ export function createMountedCraftChaseDriver(onFrame: () => void): MountedCraft
       stopped = true;
       stopLoop();
       attitudeActive = false;
+      offViewToggle();
+      offViewMode();
+      if (isCurrentlyMounted) {
+        isCurrentlyMounted = false;
+        activeTier = null;
+        resetCraftCameraViewMode();
+      }
       reticle.dispose();
       freeLook.stop();
     },

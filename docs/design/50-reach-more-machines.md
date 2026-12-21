@@ -40,7 +40,7 @@ Each has a default that stands unless Paul says otherwise.
 
 | Id | Choice | Default |
 | --- | --- | --- |
-| RM1 | Build a compatibility level | Decide after the audit (done) and a week of data on how many visitors it would rescue (collecting since 2026-12-11; look again on or after 2026-12-18) |
+| RM1 (decided 2026-12-20: build it, `2026-12-20-build-a-compatibility-level`) | Build a compatibility level | Decide after the audit (done) and a week of data on how many visitors it would rescue (collecting since 2026-12-11; look again on or after 2026-12-18) |
 
 ## Flag and tasks
 

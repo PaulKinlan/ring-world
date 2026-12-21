@@ -186,3 +186,29 @@ it('keeps four distinct raised vanes on each pod inside the craft envelope', () 
     );
   }
 });
+
+it('adds chase-readable windscreen brow, fork struts, rider supports, and tail stabilizer symmetrically (#6897)', () => {
+  let hasBrow = false;
+  let hasRearLamp = false;
+  let hasTailFin = false;
+  let leftSupports = 0;
+  let rightSupports = 0;
+  for (let i = 0; i < vertexCount; i++) {
+    const [x, y, z] = v(mesh, i);
+    const mat = mesh.materialIds[i];
+    if (mat === FLYCYCLE_MATERIAL.trim && z > 0.41 && z < 0.49 && y > 1.02) hasBrow = true;
+    if (mat === FLYCYCLE_MATERIAL.glass && z < -1.43 && y > 0.44 && y < 0.52) hasRearLamp = true;
+    if (mat === FLYCYCLE_MATERIAL.accent && z < -1.05 && z > -1.43 && y > 0.72) hasTailFin = true;
+    if (mat === FLYCYCLE_MATERIAL.accent && z > -0.56 && z < -0.1 && y > 0.38 && y < 0.44) {
+      if (x > 0.35) leftSupports++;
+      if (x < -0.35) rightSupports++;
+    }
+  }
+  assert.ok(hasBrow, 'windscreen brow frame present');
+  assert.ok(hasRearLamp, 'recessed rear tail-lamp lens present');
+  assert.ok(hasTailFin, 'centerline dorsal tail stabilizer present');
+  assert.ok(
+    leftSupports > 0 && leftSupports === rightSupports,
+    'symmetric footbed heel-guard rails',
+  );
+});

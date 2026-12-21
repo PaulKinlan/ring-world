@@ -109,6 +109,11 @@ Building W6 showed that the game clock restarts on every load (#5052). Paul chos
 
 Building G9 showed that nothing on the ground changes with the season (#5103). Paul chose "Plan it now" (`docs/decisions/2026-12-12-plan-the-land-through-the-year.md`, design 62). Nine tasks (issues #5204 to #5212), flag `season-look`, in group 2 (wave 28) except `render-water-ice` (wave 30). Order: `contract-season-look` and `content-leaf-habit` first; then `worldgen-season-look` and `render-season-look`; then `render-trees-seasons`, `render-groundcover-seasons` and `render-terrain-seasons` side by side; then `web-season-look`. They count toward the six-at-a-time limit like any idea task.
 
+## Added 2026-12-20: W10 compatibility level and W5 governor
+
+- Paul chose to build the compatibility level (`docs/decisions/2026-12-20-build-a-compatibility-level.md`). Five tasks in wave 28: `render-compat-flat-either` (#7356) and `render-compat-device-limits` (#7357) first, then `render-compat-depth-copy` (#7358), `render-compat-level` (#7359), `web-compat-level-offer` (#7360). Flag `compat-level`.
+- Paul chose not to build the pressure governor (`docs/decisions/2026-12-20-no-pressure-governor.md`); #4903 is closed as not planned and pressure stays recorded.
+
 ## What Paul is asked
 
 - Answered 2026-12-11: a few at a time, M3 first (`docs/decisions/2026-12-11-ideas-a-few-at-a-time.md`).

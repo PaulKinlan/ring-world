@@ -883,8 +883,8 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
     for (const src of [SIGNAL_CAIRNS_SHADER_WGSL, SIGNAL_CAIRNS_SHADER_F16_WGSL]) {
       const noComments = src.replace(/\/\/[^\n]*/g, '');
       expect(noComments).toContain('@location(0) uv: sc_v2,');
-      expect(noComments).toContain('@location(1) @interpolate(flat) metaGlowFade: sc_v4,');
-      expect(noComments).toContain('@location(2) @interpolate(flat) stoneLitFade: sc_v3,');
+      expect(noComments).toContain('@location(1) @interpolate(flat, either) metaGlowFade: sc_v4,');
+      expect(noComments).toContain('@location(2) @interpolate(flat, either) stoneLitFade: sc_v3,');
       expect(noComments).toContain(
         'fn stoneBoxEdge(p: sc_v2, center: sc_v2, halfSize: sc_v2) -> sc_f',
       );

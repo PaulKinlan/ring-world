@@ -5,8 +5,13 @@
 //   - `POST /day/:date/postcard` & `GET /day/:date/postcard/:id` (D1 BLOB round-trip, MIME/magic/size checks)
 //   - Writes to frozen past days refused (409); future dates refused (404) without revealing tomorrow's ring
 import { dateOfDay, dayNumber, dayOf, ringOfTheDay } from '@arcward/address';
-import { ringSpecFromName } from '@arcward/ringspec';
-import { registerAllWorldGenerators, ringContext, sectorFeatures } from '@arcward/worldgen';
+import { ringSpecFromName, sectorCounts } from '@arcward/ringspec';
+import {
+  type RingContext,
+  registerAllWorldGenerators,
+  ringContext,
+  sectorFeatures,
+} from '@arcward/worldgen';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startTestWorker, type TestWorker } from '../test/worker.ts';
 import type { DayAtlasDocument } from './store.ts';
@@ -34,6 +39,27 @@ function makePng(width = 320, height = 180, tag = 1): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+// A daily ring can have an empty origin sector (e.g. 2026-12-20).
+function firstSurveyTarget(ctx: RingContext): {
+  sectorId: string;
+  feat1: number;
+  unknownFeat: number;
+} {
+  const { along, maxAbsJ } = sectorCounts(ctx.spec);
+  for (let i = 0; i < along; i++) {
+    for (let j = 0; j <= maxAbsJ; j++) {
+      for (const row of j === 0 ? [0] : [j, -j]) {
+        const { features } = sectorFeatures(ctx, i, row);
+        const first = features[0];
+        if (first) {
+          return { sectorId: `${i}/${row}`, feat1: first.id, unknownFeat: features.length + 100 };
+        }
+      }
+    }
+  }
+  throw new Error('No surveyable feature on today’s ring');
+}
+
 function cookiePairFrom(res: Response): string {
   const setCookie = res.headers.get('set-cookie') ?? '';
   const pair = setCookie.split(';')[0]?.trim() ?? '';
@@ -51,16 +77,13 @@ describe('Ring of the Day shared atlas in live workerd + D1 (#4922)', () => {
     registerAllWorldGenerators();
     const todayDaily = ringOfTheDay(today);
     const { spec } = ringSpecFromName(todayDaily.address.ring, todayDaily.address.overrides);
-    const feats = sectorFeatures(ringContext(spec), 0, 0).features;
-    expect(feats.length).toBeGreaterThanOrEqual(1);
-    const feat1 = feats[0]?.id as number;
-    const unknownFeat = feats.length + 100;
+    const { sectorId, feat1, unknownFeat } = firstSurveyTarget(ringContext(spec));
 
     // 1. Unknown sector & unknown feature & free-text field refused (400)
     const badSector = await w.fetch(`/day/${today}/survey`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sectorId: '999999/0', featureId: feat1 }),
+      body: JSON.stringify({ sectorId: `${sectorCounts(spec).along}/0`, featureId: feat1 }),
     });
     expect(badSector.status).toBe(400);
     expect(await badSector.json()).toMatchObject({ ok: false, code: 'unknown_sector' });
@@ -68,7 +91,7 @@ describe('Ring of the Day shared atlas in live workerd + D1 (#4922)', () => {
     const badFeature = await w.fetch(`/day/${today}/survey`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sectorId: '0/0', featureId: unknownFeat }),
+      body: JSON.stringify({ sectorId, featureId: unknownFeat }),
     });
     expect(badFeature.status).toBe(400);
     expect(await badFeature.json()).toMatchObject({ ok: false, code: 'unknown_feature' });
@@ -76,7 +99,7 @@ describe('Ring of the Day shared atlas in live workerd + D1 (#4922)', () => {
     const freeText = await w.fetch(`/day/${today}/survey`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sectorId: '0/0', featureId: feat1, note: 'hi' }),
+      body: JSON.stringify({ sectorId, featureId: feat1, note: 'hi' }),
     });
     expect(freeText.status).toBe(400);
     expect(await freeText.json()).toMatchObject({ ok: false, code: 'unexpected_field' });
@@ -85,7 +108,7 @@ describe('Ring of the Day shared atlas in live workerd + D1 (#4922)', () => {
     const p1 = await w.fetch(`/day/${today}/survey`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sectorId: '0/0', featureId: feat1 }),
+      body: JSON.stringify({ sectorId, featureId: feat1 }),
     });
     expect(p1.status).toBe(201);
     expect(p1.headers.get('cache-control')).toBe('no-store');
@@ -95,7 +118,7 @@ describe('Ring of the Day shared atlas in live workerd + D1 (#4922)', () => {
     const p1Dup = await w.fetch(`/day/${today}/survey`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
-      body: JSON.stringify({ sectorId: '0/0', featureId: feat1 }),
+      body: JSON.stringify({ sectorId, featureId: feat1 }),
     });
     expect(p1Dup.status).toBe(200);
     expect(await p1Dup.json()).toMatchObject({ ok: true, duplicate: true });
@@ -104,7 +127,7 @@ describe('Ring of the Day shared atlas in live workerd + D1 (#4922)', () => {
     const p2 = await w.fetch(`/day/${today}/survey`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sectorId: '0/0', featureId: feat1 }),
+      body: JSON.stringify({ sectorId, featureId: feat1 }),
     });
     expect(p2.status).toBe(201);
 
@@ -124,7 +147,7 @@ describe('Ring of the Day shared atlas in live workerd + D1 (#4922)', () => {
     expect(fakePng.status).toBe(415);
 
     const pngBytes = makePng(320, 180, 77);
-    const postCard = await w.fetch(`/day/${today}/postcard?sector=0/0`, {
+    const postCard = await w.fetch(`/day/${today}/postcard?sector=${sectorId}`, {
       method: 'POST',
       headers: { 'Content-Type': 'image/png', Cookie: cookie1 },
       body: pngBytes,
@@ -157,12 +180,12 @@ describe('Ring of the Day shared atlas in live workerd + D1 (#4922)', () => {
     expect(liveDoc.frozen).toBe(false);
     expect(liveDoc.surveyors).toBe(2);
     expect(liveDoc.sectors).toHaveLength(1);
-    expect(liveDoc.sectors[0]).toMatchObject({ sectorId: '0/0', surveyors: 2, featuresFound: 1 });
+    expect(liveDoc.sectors[0]).toMatchObject({ sectorId, surveyors: 2, featuresFound: 1 });
     expect(liveDoc.features).toEqual([
-      { featureKey: `0/0/${feat1}`, sectorId: '0/0', featureId: feat1, surveyors: 2 },
+      { featureKey: `${sectorId}/${feat1}`, sectorId, featureId: feat1, surveyors: 2 },
     ]);
     expect(liveDoc.postcards).toHaveLength(1);
-    expect(liveDoc.postcards[0]?.id).toBe(cardBody.postcard.id);
+    expect(liveDoc.postcards[0]).toMatchObject({ id: cardBody.postcard.id, sectorId });
 
     // 5. Writes to frozen yesterday refused (409); GET yesterday freezes with immutable cache
     const pastWrite = await w.fetch(`/day/${yesterday}/survey`, {

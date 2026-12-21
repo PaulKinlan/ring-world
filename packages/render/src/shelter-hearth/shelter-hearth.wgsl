@@ -63,7 +63,7 @@ struct VsOut {
   // (combustionWarmth, beaconIntensity, smokeDensity, phase01)
   @location(1) thermal: shvec4,
   // (seed01, windDriftNorm, aspectRatio, 0)
-  @location(2) @interpolate(flat) aux: shvec4,
+  @location(2) @interpolate(flat, either) aux: shvec4,
 }
 
 @vertex

@@ -55,9 +55,9 @@ struct VsOut {
   // (lx in [-1, 1], vy in [0, 1], viewDotSun, shoulderMul = shoulderBias * baseOpacity * distFade)
   @location(0) uvLight: vec4<f32>,
   // (w1Off, w2Off, w3Off, alpenElevFactor) wrapped mod 2*pi in VS
-  @location(1) @interpolate(flat) wavesAlpen: vec4<f32>,
+  @location(1) @interpolate(flat, either) wavesAlpen: vec4<f32>,
   // (baseAfterHazeRgb, sheenWeight) in rwpf16 / f32 fallback
-  @location(2) @interpolate(flat) colCap: rwpvec4,
+  @location(2) @interpolate(flat, either) colCap: rwpvec4,
 }
 
 @vertex

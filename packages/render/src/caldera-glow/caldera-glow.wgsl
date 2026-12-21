@@ -35,7 +35,7 @@ struct CalderaVentInstance {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: cgvec2,
-  @location(1) @interpolate(flat) ventData: cgvec4,
+  @location(1) @interpolate(flat, either) ventData: cgvec4,
 };
 
 const CG_TWO_PI: f32 = 6.28318530718;

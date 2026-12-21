@@ -46,6 +46,15 @@ describe('shared browser admission', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('launches Chromium on first browser admission without a pre-warm', async () => {
+    const start = vi.fn(async () => ({ handle: null }));
+    const session = createBrowserSession(true, start);
+    expect(start).not.toHaveBeenCalled();
+    await session.run(false, { dir }, async () => {});
+    expect(start).toHaveBeenCalledOnce();
+    await session.close();
+  });
+
   it('leaves external endpoints inherited and disabled sharing untouched', async () => {
     const start = vi.fn(async () => ({ handle: null }));
     for (const enabled of [false, true]) {
@@ -269,11 +278,12 @@ describe('run-check smart browser filtering', () => {
     ).toEqual(['@arcward/render']);
   });
 
-  it('pre-warms shared Chromium server before Phase 2a with cleanup in finally', () => {
+  it('pre-warms before Phase 2a only on larger hosts, with cleanup in finally', () => {
     const src = readFileSync(join(REPO_ROOT, 'tools/check/src/run-check.ts'), 'utf8');
     const prewarmIdx = src.indexOf('void session.warm()');
     const mainIdx = src.indexOf('const mainRes = await runStreaming(');
     const cleanupIdx = src.indexOf('await session.close()');
+    expect(src).toContain('if (!isLowMemoryHost()) void session.warm()');
     expect(prewarmIdx).toBeGreaterThan(-1);
     expect(mainIdx).toBeGreaterThan(prewarmIdx);
     expect(cleanupIdx).toBeGreaterThan(mainIdx);
