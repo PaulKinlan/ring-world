@@ -18,6 +18,52 @@ import {
 } from './messages.ts';
 
 describe('messages', () => {
+  it('recognises the sidekick build job, stop and state messages (#7187)', () => {
+    const address = { ownerId: 'owner-a', sidekick: 'sk-1' } as const;
+    const job: Extract<MainToSim, { type: 'sidekickBuildJob' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'sidekickBuildJob',
+      job: { id: 'job-a', taskId: 'task-a', ...address },
+      step: {
+        kind: 'place',
+        blueprint: {
+          v: 1,
+          parts: [{ kind: 'floor', s: 0, u: 0, h: 0, rot: 0 }],
+          footprintM: [2, 2],
+        },
+        at: '@target',
+      },
+    };
+    const stop: Extract<MainToSim, { type: 'sidekickJobStop' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'sidekickJobStop',
+      jobId: 'job-a',
+      ...address,
+    };
+    const state: Extract<SimToMain, { type: 'sidekickJobState' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'sidekickJobState',
+      id: 'job-a',
+      taskId: 'task-a',
+      ...address,
+      phase: 'building',
+      partsPlaced: 1,
+      stepsSkipped: 0,
+    };
+    for (const message of [job, stop, state]) {
+      expect(isMessage(message)).toBe(true);
+      expect(isMessage({ ...message, v: 2 })).toBe(false);
+    }
+    // Layout scripts stay in the sandbox and never reach the sim.
+    const script: Extract<MainToSim, { type: 'sidekickBuildJob' }>['step'] = {
+      // @ts-expect-error Only place and modify steps are sim messages.
+      kind: 'layout_script',
+      source: 'return []',
+      at: '@target',
+    };
+    void script;
+  });
+
   it('carries one ring-scoped solo repair or an explicit clear without a sky mask', () => {
     type Update = Extract<MainToRender, { type: 'setWaterHouseSite' }>;
     const pos = { ts0: 272725, s: 21.3333, u: -214435.11, h: 681.13 };

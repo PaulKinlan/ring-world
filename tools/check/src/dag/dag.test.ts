@@ -440,13 +440,17 @@ describe('DAG runner execution, concurrency, cache hits, and run-check compatibi
     expect(order.length).toBe(6);
 
     // --continue aggregates failures and emits `<pkg>#<task>` marker that didWebBuildSucceed rejects.
+    // runStreaming captures only stdout; the failure marker goes to stderr (#7355).
+    let stdout = '';
     const failedRun = await runDag({
       root,
       tasks: ['build'],
       continueOnError: true,
       force: true,
       cacheDir,
-      writeStdout: () => {},
+      writeStdout: (text) => {
+        stdout += text;
+      },
       writeStderr: () => {},
       executeTask: async (node) => ({
         ok: node.id !== '@arcward/web#build',
@@ -456,6 +460,7 @@ describe('DAG runner execution, concurrency, cache hits, and run-check compatibi
     });
     expect(failedRun.ok).toBe(false);
     expect(failedRun.failed).toEqual(['@arcward/web#build']);
+    expect(didWebBuildSucceed(stdout)).toBe(false);
     expect(didWebBuildSucceed(failedRun.output)).toBe(false);
   });
 

@@ -69,8 +69,8 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: asvec2,       // x: downstream t in [0, 1], y: cross-ribbon [-1, 1]
   @location(1) litColor: asvec3,
-  @location(2) @interpolate(flat) params: asvec4, // x: phase, y: alphaScale, z: prominence, w: spare
-  @location(3) @interpolate(flat) wavePhi: vec2<f32>,
+  @location(2) @interpolate(flat, either) params: asvec4, // x: phase, y: alphaScale, z: prominence, w: spare
+  @location(3) @interpolate(flat, either) wavePhi: vec2<f32>,
 };
 
 @vertex

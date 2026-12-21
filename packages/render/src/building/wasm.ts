@@ -1,3 +1,5 @@
+import { finishMesh, PART_PRISMS } from './models.ts';
+import { DEFAULT_TINTS_FLAT } from './tints.ts';
 // Synchronous WAT/WASM accelerator for `?flags=building` (`packBuildingBatchInto` &
 // `buildAllBuildingMeshes`), backed by `building-kernel.wasm` (<= 4,096 B, 0 imports, 8 pages).
 // Falls back transparently to scalar TS in `workerd` or environments disallowing sync WebAssembly.
@@ -38,18 +40,18 @@ const FLAG_HAS_PROVINCE = 4096;
 const FLAG_HAS_PREVIEW = 8192;
 const FLAG_GATHERED_SRC = 16384;
 
-const COUNTS_I32 = 64 >> 2;
-const OFFSETS_I32 = 96 >> 2;
-const MESH_STATE_I32 = 160 >> 2;
-const GHOST_COUNTS_I32 = 176 >> 2;
-const GHOST_OFFSETS_I32 = 208 >> 2;
+const COUNTS_I32 = 288 >> 2;
+const OFFSETS_I32 = 368 >> 2;
+const MESH_STATE_I32 = 768 >> 2;
+const GHOST_COUNTS_I32 = 528 >> 2;
+const GHOST_OFFSETS_I32 = 608 >> 2;
 
 // Aliased 256 KiB region (1024..263167): Pass-1 TS0/S/U, Mesh verts/indices, Pass-2 OUT_INST.
 const IN_TS0_F64 = 1024 >> 3;
 const IN_S_F64 = 33792 >> 3;
 const IN_U_F64 = 66560 >> 3;
 const MESH_VERTS_F32 = 1024 >> 2;
-const MESH_INDICES_U16 = 33792 >> 1;
+const MESH_INDICES_U16 = 197632 >> 1;
 const OUT_INST_F32 = 1024 >> 2;
 
 // Persistent columns + visible buckets (263168..521215) for CAP_P2 = 4096.
@@ -153,7 +155,7 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-/** Returns raw compiled `building-kernel.wasm` bytes (2,768 B <= 4,096 B). */
+/** Returns raw compiled `building-kernel.wasm` bytes (<= 4,096 B). */
 export function getBuildingWasmBytes(): Uint8Array<ArrayBuffer> {
   if (!cachedBytes) cachedBytes = decodeBase64(BUILDING_KERNEL_WASM_B64);
   return cachedBytes;
@@ -176,6 +178,7 @@ function acquireRuntime(): BuildingWasmRuntime | null {
     const inst = new WebAssembly.Instance(cachedModule);
     const exp = inst.exports as unknown as BuildingKernelExports;
     const buf = exp.mem.buffer;
+    new Float32Array(buf).set(DEFAULT_TINTS_FLAT);
     runtime = {
       exports: exp,
       i32: new Int32Array(buf),
@@ -219,21 +222,21 @@ function copyF64Range(
   }
 }
 
+// Keep the fixed 8-page kernel: upper bits of the input kind byte carry
+// the finish. It changes the tint lookup, never the solid/ghost draw bucket.
+function kindByte(kind: number, mat: number | undefined): number {
+  return Math.min(LOCAL_PART_COUNT - 1, kind) | (mat === 1 || mat === 2 ? mat << 5 : 0);
+}
 function copyKindSlice(
   dst: Uint8Array,
   dstOff: number,
   src: NonNullable<BuildingRenderBatch['kindId']>,
+  mat: Uint8Array | undefined,
   srcOff: number,
   count: number,
 ): void {
-  if (src instanceof Uint8Array) {
-    dst.set(src.subarray(srcOff, srcOff + count), dstOff);
-    return;
-  }
-  for (let i = 0; i < count; i++) {
-    const k = src[srcOff + i] ?? 0;
-    dst[dstOff + i] = k > 4 ? 4 : Math.max(k, 0);
-  }
+  for (let i = 0; i < count; i++)
+    dst[dstOff + i] = kindByte(src[srcOff + i] ?? 0, mat?.[srcOff + i]);
 }
 
 function copyPreviewSlice(
@@ -366,7 +369,7 @@ export function packBuildingBatchWithWasm(
     rt.f64.set(batch.u.subarray(0, limit), IN_U_F64);
     rt.f32.set(batch.h.subarray(0, limit), IN_H_F32);
     rt.f32.set(batch.yawRad.subarray(0, limit), IN_YAW_F32);
-    copyKindSlice(rt.u8, IN_KIND_U8, kindsArr, 0, limit);
+    copyKindSlice(rt.u8, IN_KIND_U8, kindsArr, batch.mat, 0, limit);
 
     if (ts0Arr) copyF64Range(rt.f64, IN_TS0_F64, ts0Arr, 0, limit);
     if (scaleArr) rt.f32.set(scaleArr.subarray(0, limit), IN_SCALE_F32);
@@ -404,7 +407,7 @@ export function packBuildingBatchWithWasm(
       copyF64Range(rt.f64, IN_S_F64, batch.s, off, len);
       rt.f64.set(batch.u.subarray(off, off + len), IN_U_F64);
       rt.f32.set(batch.h.subarray(off, off + len), IN_H_F32);
-      copyKindSlice(rt.u8, IN_KIND_U8, kindsArr, off, len);
+      copyKindSlice(rt.u8, IN_KIND_U8, kindsArr, batch.mat, off, len);
       if (previewArr) copyPreviewSlice(rt.u8, IN_PREVIEW_U8, previewArr, off, len);
       visible = rt.exports.cull_chunk(
         off,
@@ -427,7 +430,7 @@ export function packBuildingBatchWithWasm(
       for (let k = 0; k < visible; k++) {
         const sIdx = idx[k] as number;
         const kind = kindsArr[sIdx] ?? 0;
-        rt.u8[IN_KIND_U8 + k] = kind > 4 ? 4 : Math.max(kind, 0);
+        rt.u8[IN_KIND_U8 + k] = kindByte(kind, batch.mat?.[sIdx]);
       }
       if (scaleArr) gatherF32(rt.f32, IN_SCALE_F32, scaleArr, idx, visible);
       if (sxArr) gatherF32(rt.f32, IN_SX_F32, sxArr, idx, visible);
@@ -476,46 +479,7 @@ export function packBuildingBatchWithWasm(
   return visible;
 }
 
-const PART_PRISMS: ReadonlyArray<ReadonlyArray<readonly number[]>> = [
-  // 0: timber-beam
-  [
-    [0, 0, 0.14, 1.05, 0.14, 0.14, 0.94, 0.88, 0.08, 0.78],
-    [-0.82, 0, 0.14, 0.1, 0.16, 0.16, 1.0, 1.0, 0.82, 0.42],
-    [0.82, 0, 0.14, 0.1, 0.16, 0.16, 1.0, 1.0, 0.82, 0.42],
-  ],
-  // 1: stone-wall
-  [
-    [0, 0, 0.14, 1.02, 0.28, 0.14, 0.96, 0.9, 0.15, 0.88],
-    [0, 0, 1.24, 0.98, 0.21, 0.96, 0.98, 0.94, 0.05, 0.84],
-    [0, 0, 1.56, 1.0, 0.23, 0.07, 1.0, 1.0, 0.72, 0.65],
-    [0, 0, 2.3, 1.04, 0.26, 0.1, 0.94, 0.88, 0.45, 0.72],
-  ],
-  // 2: roof-slate
-  [
-    [0, 0, 0.08, 1.1, 1.1, 0.08, 0.96, 0.96, 0.1, 0.74],
-    [0, -0.32, 0.22, 1.08, 0.48, 0.07, 0.95, 0.86, 0.35, 0.68],
-    [0, 0.32, 0.22, 1.08, 0.48, 0.07, 0.95, 0.86, 0.35, 0.68],
-    [0, 0, 0.35, 1.12, 0.16, 0.07, 0.92, 0.72, 0.78, 0.52],
-  ],
-  // 3: alloy-strut
-  [
-    [-0.88, 0, 0.06, 0.22, 0.24, 0.06, 0.85, 0.85, 0.75, 0.34],
-    [0.88, 0, 0.06, 0.22, 0.24, 0.06, 0.85, 0.85, 0.75, 0.34],
-    [0, 0, 0.55, 0.96, 0.09, 0.45, 0.84, 0.78, 0.9, 0.28],
-  ],
-  // 4: shelter-beacon
-  [
-    [0, 0, 0.14, 0.36, 0.36, 0.14, 0.86, 0.86, 0.2, 0.82],
-    [0, 0, 0.78, 0.15, 0.15, 0.34, 0.82, 0.82, 1.0, 0.22],
-    [-0.22, -0.22, 0.74, 0.05, 0.05, 0.48, 0.9, 0.9, 0.65, 0.42],
-    [0.22, -0.22, 0.74, 0.05, 0.05, 0.48, 0.9, 0.9, 0.65, 0.42],
-    [0.22, 0.22, 0.74, 0.05, 0.05, 0.48, 0.9, 0.9, 0.65, 0.42],
-    [-0.22, 0.22, 0.74, 0.05, 0.05, 0.48, 0.9, 0.9, 0.65, 0.42],
-    [0, 0, 1.32, 0.3, 0.3, 0.1, 0.72, 0.72, 0.5, 0.52],
-  ],
-];
-
-/** Builds all 5 outward-CW procedural part meshes via WAT/WASM, or returns `null` if unavailable. */
+/** Builds all outward-CW procedural part meshes via WAT/WASM, or returns `null` if unavailable. */
 export function buildAllBuildingMeshesWithWasm(): BuildingMeshBuffers | null {
   const rt = acquireRuntime();
   if (!rt) return null;
@@ -530,19 +494,8 @@ export function buildAllBuildingMeshesWithWasm(): BuildingMeshBuffers | null {
     rt.exports.mesh_set_base();
     const prisms = PART_PRISMS[p] ?? [];
     for (let j = 0; j < prisms.length; j++) {
-      const a = prisms[j] as readonly number[];
-      rt.exports.mesh_push_prism(
-        a[0] ?? 0,
-        a[1] ?? 0,
-        a[2] ?? 0,
-        a[3] ?? 0,
-        a[4] ?? 0,
-        a[5] ?? 0,
-        a[6] ?? 1,
-        a[7] ?? 1,
-        a[8] ?? 0,
-        a[9] ?? 0.5,
-      );
+      const prism = prisms[j];
+      if (prism) rt.exports.mesh_push_prism(...prism);
     }
     const endIndex = rt.i32[MESH_STATE_I32 + 1] ?? 0;
     ranges.push({
@@ -556,9 +509,9 @@ export function buildAllBuildingMeshesWithWasm(): BuildingMeshBuffers | null {
 
   const totalVertFloats = rt.i32[MESH_STATE_I32] ?? 0;
   const totalIndices = rt.i32[MESH_STATE_I32 + 1] ?? 0;
-  return {
+  return finishMesh({
     vertices: new Float32Array(rt.f32.subarray(MESH_VERTS_F32, MESH_VERTS_F32 + totalVertFloats)),
     indices: new Uint16Array(rt.u16.subarray(MESH_INDICES_U16, MESH_INDICES_U16 + totalIndices)),
     ranges,
-  };
+  });
 }

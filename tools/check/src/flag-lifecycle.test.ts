@@ -42,6 +42,33 @@ describe('tools/check flag-lifecycle (#5455)', () => {
     expect(cpuMs).toBeLessThan(100);
   });
 
+  it('checks legacy metadata even after another snapshot check blanks literals', () => {
+    const root = makeTempFlagsRoot({
+      'legacy.ts': `export default { stage: 'experimental', defaultEnabled: true };`,
+      'owner.ts': `export default { ownerIssue: 0 };`,
+      'date.ts': `export default { reviewBy: 'bad' };`,
+    });
+    try {
+      withRepoSnapshot(root, (snap) => {
+        const legacyFiles = new Set(['legacy.ts', 'owner.ts', 'date.ts']);
+        for (const file of legacyFiles) {
+          snap.readStrippedCode(join(root, 'apps/web/src/flags', file), (src) =>
+            src.replace(/'[^']*'/g, '_'),
+          );
+        }
+        const errors = checkFlagLifecycle(root, { legacyFiles, checkStaleLegacy: true });
+        expect(errors).toEqual([
+          expect.stringContaining("invalid reviewBy 'bad'"),
+          expect.stringContaining('requires a positive integer ownerIssue'),
+          expect.stringContaining('must not be default-on'),
+          expect.stringContaining('invalid ownerIssue 0'),
+        ]);
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('accepts valid experimental, opt-in, core, and deprecated flags and ignores string/nested traps', () => {
     const root = makeTempFlagsRoot({
       'exp-flag.ts': `

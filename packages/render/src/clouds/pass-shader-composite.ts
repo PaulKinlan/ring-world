@@ -47,7 +47,7 @@ fn sanitizeCloudAlpha(a: f32) -> f32 {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) clip1: vec4<f32>,
-  @location(1) @interpolate(flat) isMixed: u32,
+  @location(1) @interpolate(flat, either) isMixed: u32,
 };
 
 @vertex

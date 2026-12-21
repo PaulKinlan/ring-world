@@ -15,8 +15,8 @@ const TILE_SAMPLES: i32 = 67;
 
 struct BlitOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) @interpolate(flat) rect: vec4<f32>,
-  @location(1) @interpolate(flat) src: vec4<f32>,
+  @location(0) @interpolate(flat, either) rect: vec4<f32>,
+  @location(1) @interpolate(flat, either) src: vec4<f32>,
 };
 
 @vertex

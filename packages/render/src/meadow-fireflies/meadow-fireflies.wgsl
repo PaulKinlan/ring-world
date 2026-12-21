@@ -47,7 +47,7 @@ struct VsOut {
   // Kept f32 for exact butterfly silhouette smoothsteps and reciprocal wing-spread scaling.
   @location(0) uv: vec2<f32>,
   // x: kind, y: hueSeed, z: firefly/pollen envelope or invWingSpread for butterfly, w: distFade * roleWeight
-  @location(1) @interpolate(flat) traits: mfvec4,
+  @location(1) @interpolate(flat, either) traits: mfvec4,
 }
 
 @vertex

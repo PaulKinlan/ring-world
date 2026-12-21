@@ -518,8 +518,8 @@ describe('LandingBeaconsPass (?flags=landing-beacons)', () => {
     for (const src of [LANDING_BEACONS_SHADER_WGSL, LANDING_BEACONS_SHADER_F16_WGSL]) {
       const noComments = src.replace(/\/\/[^\n]*/g, '');
       expect(noComments).toContain('@location(0) uv: lb_vec2,');
-      expect(noComments).toContain('@location(2) @interpolate(flat) isPillar: lb_f,');
-      expect(noComments).toContain('@location(4) @interpolate(flat) phase: lb_f,');
+      expect(noComments).toContain('@location(2) @interpolate(flat, either) isPillar: lb_f,');
+      expect(noComments).toContain('@location(4) @interpolate(flat, either) phase: lb_f,');
       expect(noComments).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20))');
       expect(noComments).not.toMatch(/\b([A-Za-z_]\w*(?:\.\w+)?)\s*==\s*\1\b/);
       expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);

@@ -70,6 +70,25 @@ export default {
       }),
     );
     const nowMs = controller.scheduledTime;
+    // Leave an hour for jobs reserved just before UTC midnight to settle. Previews
+    // have no cron; the day-leading primary key also bounds each cleanup scan.
+    const keepFrom = new Date(nowMs - 3_600_000).toISOString().slice(0, 10);
+    for (const db of new Set([world, env.OBS_DB_PREVIEW])) {
+      if (!db) continue;
+      ctx.waitUntil(
+        db
+          .prepare(
+            'DELETE FROM sidekick_build_daily WHERE rowid IN (SELECT rowid FROM sidekick_build_daily WHERE day < ? LIMIT 10000)',
+          )
+          .bind(keepFrom)
+          .run()
+          .catch((e) => {
+            // As with moderation, a preview may not have this migration yet.
+            if (/no such table: sidekick_build_daily/i.test(String(e))) return;
+            console.error(JSON.stringify({ arcward: 'build-retention-error', error: String(e) }));
+          }),
+      );
+    }
     const logRetentionError = (e: unknown) => {
       console.error(JSON.stringify({ arcward: 'telemetry-retention-error', error: String(e) }));
     };
