@@ -48,6 +48,9 @@ export default {
           pool: 'forks',
           isolate: true,
           maxWorkers: 1,
+          // maxWorkers only limits Vitest forks. Bound native pools and glibc arenas
+          // at fork startup, before Vite loads Rolldown on shared check hosts (#7364).
+          env: { RAYON_NUM_THREADS: '1', TOKIO_WORKER_THREADS: '1', MALLOC_ARENA_MAX: '1' },
           sequence: { groupOrder: 2 }, // After Node (0) and, if enabled, Chromium (1).
         },
       },
