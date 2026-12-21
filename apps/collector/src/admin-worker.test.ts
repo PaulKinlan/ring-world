@@ -268,7 +268,13 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
     // Headless without webdriver: only the GPU marker reveals the agent.
     await post(
       [
-        { k: 'event', n: 'obs.start', th: 'main', t: 1000, d: { automated: false, webdriver: false } },
+        {
+          k: 'event',
+          n: 'obs.start',
+          th: 'main',
+          t: 1000,
+          d: { automated: false, webdriver: false },
+        },
         { k: 'event', n: 'gpu', th: 'render', t: 1100, d: { isSoftware: true } },
         { k: 'error', t: 2500, msg: 'swiftshader boom', th: 'render' },
       ],
@@ -322,12 +328,21 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
     for (const path of ['errors', 'events']) {
       const result = await get(w, `/admin/api/${path}?automation=agent&limit=1`);
       expect(result.body.rows).toMatchObject([
-        { session: path === 'errors' ? 'sess-swiftshader' : 'sess-coarse-software', automation: 'agent' },
+        {
+          session: path === 'errors' ? 'sess-swiftshader' : 'sess-coarse-software',
+          automation: 'agent',
+        },
       ]);
     }
     const events = await get(w, '/admin/api/events?automation=agent');
     expect(new Set(events.body.rows.map((r: { session: string }) => r.session))).toEqual(
-      new Set(['sess-agent', 'sess-swiftshader', 'sess-legacy', 'sess-fallback', 'sess-coarse-software']),
+      new Set([
+        'sess-agent',
+        'sess-swiftshader',
+        'sess-legacy',
+        'sess-fallback',
+        'sess-coarse-software',
+      ]),
     );
     const errors = await get(w, '/admin/api/errors?automation=agent');
     expect(errors.body.rows).toMatchObject([
