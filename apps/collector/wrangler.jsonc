@@ -69,6 +69,8 @@
       "database_id": "f9347cd7-3ad6-4ebb-adb7-461386e479a4"
     }
   ],
+  // Private R2 only: leave r2.dev and custom domains disabled on both buckets.
+  "r2_buckets": [{ "binding": "BLUEPRINTS_BUCKET", "bucket_name": "arcward-blueprints" }],
   "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs" }],
   // Phase-2 live-presence Hibernating WebSocket Durable Objects (#5490, decision 2026-12-12-enable-live-presence-durable-objects).
   "durable_objects": {
@@ -162,6 +164,9 @@
         "database_id": "f9347cd7-3ad6-4ebb-adb7-461386e479a4",
         "migrations_dir": "migrations"
       }
+    ],
+    "r2_buckets": [
+      { "binding": "BLUEPRINTS_BUCKET", "bucket_name": "arcward-blueprints-preview" }
     ],
     "analytics_engine_datasets": [{ "binding": "OBS_AE", "dataset": "arcward_obs_preview" }],
     "durable_objects": {

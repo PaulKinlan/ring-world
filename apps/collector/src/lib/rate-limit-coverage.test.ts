@@ -260,6 +260,22 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
     expect(bucket(config.previews)).toBe('arcward-blueprints-preview');
   });
 
+  it('fails closed before D1 when private blueprint storage is not bound', async () => {
+    const { db, close } = makeFullSqliteD1();
+    try {
+      const { env } = makeSpyEnv(db);
+      const { human } = await testSession(env);
+      const prepare = vi.spyOn(db, 'prepare');
+      const request = new Request('https://arcward.app/_/blueprints?flags=sidekick,sidekick-build', {
+        headers: human,
+      });
+      expect((await route(request, env)).status).toBe(503);
+      expect(prepare).not.toHaveBeenCalled();
+    } finally {
+      close();
+    }
+  });
+
   it.each(['PUT', 'DELETE'])('blueprint %s enforces both limits before D1 or R2', async (method) => {
     const { db, close } = makeFullSqliteD1();
     try {
