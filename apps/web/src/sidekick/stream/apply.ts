@@ -103,6 +103,22 @@ export interface StreamApplyMetrics {
   readonly skipped: number;
 }
 
+/** Skips kept in `StreamApplyResult.skipped`; `skippedSteps` counts all of them. */
+export const MAX_SKIPPED_KEPT = 64;
+
+function cancelSource(source: NdjsonSource): void {
+  try {
+    if (source instanceof ReadableStream) {
+      if (!source.locked) void source.cancel().catch(() => {});
+    } else {
+      const iterator = source[Symbol.asyncIterator]();
+      void iterator.return?.()?.catch?.(() => {});
+    }
+  } catch {
+    // Cancelling is best effort; nothing was read or applied.
+  }
+}
+
 export interface StreamApplyResult {
   readonly job: BuildJobUpdate;
   readonly appliedSteps: number;
@@ -115,7 +131,10 @@ export interface StreamApplyResult {
 export interface ApplyBuildStepStreamOptions {
   /** Job identity bound to the owner's local session task. */
   readonly job: Pick<BuildJob, 'ownerId' | 'sidekick' | 'id' | 'taskId'>;
-  /** Optional activation guard (wired to `?flags=sidekick-build` by #7205; defaults to `true`). */
+  /**
+   * Activation guard, wired to `?flags=sidekick-build` by #7205. Fails closed: anything but
+   * `true` applies nothing and cancels the incoming stream.
+   */
   readonly enabled?: boolean;
   /** Incremental applier invoked immediately for each validated step. */
   readonly applyStep: StepApplier;
@@ -240,12 +259,14 @@ export async function applyBuildStepStream(
   function recordSkip(lineNumber: number, kind: SkipReasonKind, skipReason: string): void {
     stepsSkipped += 1;
     const info: SkippedStepInfo = { lineNumber, kind, reason: skipReason };
-    skipped.push(info);
+    // Keep the first few for the caller; the count still covers every skip.
+    if (skipped.length < MAX_SKIPPED_KEPT) skipped.push(info);
     options.onSkip?.(info);
     emitJobState();
   }
 
-  if (options.enabled === false) {
+  if (options.enabled !== true) {
+    cancelSource(source);
     phase = 'failed';
     reason = 'disabled';
     return {
@@ -341,9 +362,8 @@ export async function applyBuildStepStream(
         continue;
       }
 
-      if (signal?.aborted) break;
-
       if (!outcome.ok) {
+        if (signal?.aborted) break;
         if (outcome.fatal) {
           fatalError = outcome.reason ?? 'apply_failed';
           break;
@@ -352,11 +372,14 @@ export async function applyBuildStepStream(
         continue;
       }
 
+      // Count what the step placed even if Stop landed meanwhile, so the stopped card shows
+      // the parts and offers Undo.
       appliedSteps += 1;
       const addedParts = outcome.partsPlaced;
       if (typeof addedParts === 'number' && Number.isSafeInteger(addedParts) && addedParts > 0) {
         partsPlaced += addedParts;
       }
+      if (signal?.aborted) break;
 
       const changed = outcome.changed ?? checked.step.kind !== 'save';
       if (changed && firstChangeMs === null) {

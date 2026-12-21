@@ -47,3 +47,11 @@ blueprint limits, `BuildJob`, `BuildStep`, `isBlueprint` and `isBuildStep` now c
 `@arcward/core`. `BuildJobUpdate` and the structural `SidekickJobCardSink` (the shape of
 `mountSidekickJobs().update`) live in `apply.ts`. The part-kind type test now checks core's
 20-kind catalogue instead of the mirror's five.
+
+2026-12-21, after independent review:
+- Stop landing while a step is applied no longer loses that step's parts: they are counted
+  before the loop exits, so the stopped card shows them and offers Undo (new test).
+- `enabled` now fails closed: anything but `true` applies nothing and cancels the incoming
+  stream (ReadableStream `cancel()` if unlocked, iterator `return()` otherwise). Tests pass
+  `enabled: true` explicitly.
+- `StreamApplyResult.skipped` keeps at most 64 entries; `skippedSteps` still counts all.

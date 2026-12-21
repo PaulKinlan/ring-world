@@ -452,6 +452,7 @@ describe('applyBuildStepStream', () => {
     const applied: BuildStep[] = [];
     const result = await applyBuildStepStream(timedStream(), {
       job: BASE_JOB,
+      enabled: true,
       maxLineChars: 240,
       obs: recorder,
       nowMs: () => now,
@@ -506,6 +507,7 @@ describe('applyBuildStepStream', () => {
 
     const result = await applyBuildStepStream(stringIterable(['{bad\n', '{"kind":"nope"}\n']), {
       job: BASE_JOB,
+      enabled: true,
       obs: recorder,
       nowMs: () => {
         now += 15;
@@ -549,6 +551,7 @@ describe('applyBuildStepStream', () => {
     let firstPlaced = false;
     const runPromise = applyBuildStepStream(stalledStream, {
       job: BASE_JOB,
+      enabled: true,
       signal: abortController.signal,
       obs: recorder,
       nowMs: () => now,
@@ -601,6 +604,7 @@ describe('applyBuildStepStream', () => {
     const iterApply = vi.fn<StepApplier>(() => ({ ok: true, partsPlaced: 2 }));
     const iterPromise = applyBuildStepStream(stalledIterable, {
       job: BASE_JOB,
+      enabled: true,
       signal: iterAbort.signal,
       obs: recorder,
       applyStep: iterApply,
@@ -627,6 +631,7 @@ describe('applyBuildStepStream', () => {
     };
     const preAborted = await applyBuildStepStream(neverStream, {
       job: BASE_JOB,
+      enabled: true,
       signal: AbortSignal.abort(),
       obs: recorder,
       applyStep,
@@ -646,6 +651,7 @@ describe('applyBuildStepStream', () => {
     }
     const partialRes = await applyBuildStepStream(failAfterOne(), {
       job: BASE_JOB,
+      enabled: true,
       obs: recorder,
       applyStep: () => ({ ok: true, partsPlaced: 2 }),
     });
@@ -669,6 +675,7 @@ describe('applyBuildStepStream', () => {
     };
     const failedRes = await applyBuildStepStream(failImmediately, {
       job: BASE_JOB,
+      enabled: true,
       obs: recorder,
       applyStep: () => ({ ok: true }),
     });
@@ -686,6 +693,7 @@ describe('applyBuildStepStream', () => {
       stringIterable([`${JSON.stringify(PLACE_STEP)}\n`, `${JSON.stringify(MODIFY_STEP)}\n`]),
       {
         job: BASE_JOB,
+        enabled: true,
         signal: inFlightAbort.signal,
         obs: recorder,
         applyStep: async () => {
@@ -697,6 +705,38 @@ describe('applyBuildStepStream', () => {
     expect(inFlightRes.aborted).toBe(true);
     expect(inFlightRes.job.phase).toBe('stopped');
     expect(inFlightRes.skippedSteps).toBe(0);
+
+    // Stop landing while a step finishes still counts what that step placed (Undo needs it).
+    const stopMidStep = new AbortController();
+    const stoppedRes = await applyBuildStepStream(
+      stringIterable([`${JSON.stringify(PLACE_STEP)}\n`, `${JSON.stringify(MODIFY_STEP)}\n`]),
+      {
+        job: BASE_JOB,
+        enabled: true,
+        signal: stopMidStep.signal,
+        obs: recorder,
+        applyStep: async () => {
+          stopMidStep.abort('stop_pressed');
+          return { ok: true, partsPlaced: 5 };
+        },
+      },
+    );
+    expect(stoppedRes.job.phase).toBe('stopped');
+    expect(stoppedRes.job.partsPlaced).toBe(5);
+    expect(stoppedRes.appliedSteps).toBe(1);
+
+    // Without an explicit `enabled: true` nothing applies (fails closed).
+    const closedApply = vi.fn<StepApplier>(() => ({ ok: true, partsPlaced: 1 }));
+    const closedRes = await applyBuildStepStream(
+      stringIterable([`${JSON.stringify(PLACE_STEP)}\n`]),
+      {
+        job: BASE_JOB,
+        obs: recorder,
+        applyStep: closedApply,
+      },
+    );
+    expect(closedRes.job.reason).toBe('disabled');
+    expect(closedApply).not.toHaveBeenCalled();
   });
 
   it('supports custom validators, fatal apply stops, save-only steps, and throwing obs sinks', async () => {
@@ -724,6 +764,7 @@ describe('applyBuildStepStream', () => {
 
     const result = await applyBuildStepStream(stream, {
       job: BASE_JOB,
+      enabled: true,
       validateStep: customValidator,
       obs: throwingObs,
       applyStep: (step) => {
