@@ -12,7 +12,7 @@ Status: **approved roadmap** (Paul selected Bundles B, C, D + Crash Reporting & 
 ## Approved tracks & linked issues
 
 ### 1. Crash Reporting & LoAF Telemetry (`#4796`)
-- **`window.crashReport` Key-Value API:** `apps/collector/src/headers.ts` already sends `Document-Policy: include-js-call-stacks-in-crash-reports` and `Reporting-Endpoints`. Attach bounded diagnostic keys (`ringClass`, `habitat`, `qualityTier`, `gpuVendor`, `gpuArch`, `mode`, `activeFlags`) via `window.crashReport` when available and telemetry is opted in.
+- **`window.crashReport` Key-Value API:** `apps/collector/src/headers.ts` already sends `Document-Policy: include-js-call-stacks-in-crash-reports` and `Reporting-Endpoints`. Attach bounded diagnostic keys (`ringClass`, `habitat`, `qualityTier`, `gpuVendor` (allowlisted group only), `mode`, `activeFlags`) via `window.crashReport` when available and telemetry is opted in.
 - **LoAF (`long-animation-frame`) Attribution:** Capture `styleDuration`, `forcedStyleDuration`, and sanitized same-origin top script invoker/source metadata in `packages/obs/src/browser-sources.ts` so `/admin` separates HUD style/layout thrash from JS/worker overhead.
 
 ### 2. Scheduling, Hardware Tier, Network & Storage (`#4797`)
@@ -28,7 +28,7 @@ Status: **approved roadmap** (Paul selected Bundles B, C, D + Crash Reporting & 
 - **WebGPU `texture-compression-astc`, `uniform-buffer-standard-layout`, `texture-formats-tier1/2`, and `Immediates` (`setImmediateData()`, Chrome 150):** Negotiate ASTC alongside BC in `packages/render/src/device/device.ts` and evaluate immediate data for hot per-draw CDLOD tile constants.
 
 ### 4. Modern HUD & Accessibility (`#4799`)
-- **CSS Anchor Positioning (`anchor-name`, `position-anchor`, `position-try-fallbacks`):** Declarative edge-aware HUD popover positioning in `apps/web/src/hud/launcher-dock.ts` and flyouts without JS geometry polling.
+- **CSS Anchor Positioning (`anchor-name`, `position-anchor`, `position-try-fallbacks`):** The goal is to keep HUD popovers and flyouts within the viewport without JS geometry polling. The HUD does not currently use anchor positioning; #6324 removed the unused launcher dock that implemented it.
 - **`<dialog closedby="any">` & Invoker Commands (`command` / `commandfor`):** Declarative modal/popover wiring and native light-dismiss across Options Drawer, World Lab, and Controls Guide.
 - **`@starting-style`, `content-visibility: auto`, `@container scroll-state()`, `text-box-trim`, `appearance: base-select`, `interestfor`, and `startViewTransition`:** Smooth GPU-composited transitions, skipped offscreen list layout, and styled native Ring Picker dropdowns (all honoring `prefers-reduced-motion`).
 - **Accessibility:** CSS `contrast-color()` (`@supports`), `reading-flow` / `reading-order` matching visual HUD order across breakpoints, `focusgroup` declarative roving focus for HUD dock & toolbars, and `scroll-marker-group` tabs.

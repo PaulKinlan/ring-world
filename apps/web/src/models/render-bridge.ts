@@ -11,6 +11,7 @@ import type {
   ModelManifest,
   RenderPass,
   RingKey,
+  RingPos,
   RingSpec,
   WorkerScope,
 } from '@arcward/core';
@@ -25,6 +26,8 @@ export interface ModelsPortMessage {
   readonly port: MessagePort;
 }
 
+type BatchOrigin = RingPos & { worldCount: number };
+
 export type ModelsPortPayload =
   | {
       readonly type: 'setManifest';
@@ -36,6 +39,15 @@ export type ModelsPortPayload =
       readonly ringKey: RingKey;
       readonly packed: Float32Array;
       readonly count: number;
+      readonly origin?: BatchOrigin | undefined;
+    }
+  | {
+      readonly type: 'setCraftAttitude';
+      readonly ringKey: RingKey;
+      readonly modelIndex: number;
+      readonly pitchRad: number;
+      readonly rollRad: number;
+      readonly yawOffsetRad: number;
     }
   | {
       readonly type: 'clear';
@@ -44,7 +56,13 @@ export type ModelsPortPayload =
 
 /** Pass interface matching `packages/render/src/models/pass.ts` (`ModelPass`). */
 export interface ModelsPassTaker {
-  setInstances(packed: Float32Array, count: number): void;
+  setInstances(packed: Float32Array, count: number, origin?: BatchOrigin): void;
+  setCraftAttitude?(
+    modelIndex: number,
+    pitchRad: number,
+    rollRad: number,
+    yawOffsetRad?: number,
+  ): void;
   setManifest?(
     manifest: ModelManifest,
     opts?: {
@@ -64,7 +82,14 @@ export interface CraftExternalModelPassTaker {
 
 export interface ModelsSender {
   setManifest(manifest: ModelManifest, baseUrl: string): void;
-  sendInstances(ringKey: RingKey, packed: Float32Array, count: number): void;
+  sendInstances(ringKey: RingKey, packed: Float32Array, count: number, origin?: BatchOrigin): void;
+  sendCraftAttitude?(
+    ringKey: RingKey,
+    modelIndex: number,
+    pitchRad: number,
+    rollRad: number,
+    yawOffsetRad?: number,
+  ): void;
   clear(ringKey?: RingKey): void;
   close(): void;
 }
@@ -174,7 +199,7 @@ export function createModelsSender(port: MessagePort): ModelsSender {
       if (!manifest || typeof manifest !== 'object' || typeof baseUrl !== 'string') return;
       post({ type: 'setManifest', manifest, baseUrl });
     },
-    sendInstances(rk: RingKey, packed: Float32Array, count: number): void {
+    sendInstances(rk: RingKey, packed: Float32Array, count: number, origin?: BatchOrigin): void {
       if (!isValidRingKey(rk)) return;
       if (!(packed instanceof Float32Array)) {
         post({ type: 'setInstances', ringKey: rk, packed: new Float32Array(0), count: 0 });
@@ -188,7 +213,26 @@ export function createModelsSender(port: MessagePort): ModelsSender {
       // Copy strictly the active slice into an owned ArrayBuffer so the caller's scratch
       // buffer stays intact and transferable zero-copy across the MessagePort.
       const copy = packed.slice(0, safeCount * MODEL_INSTANCE_STRIDE);
-      post({ type: 'setInstances', ringKey: rk, packed: copy, count: safeCount }, [copy.buffer]);
+      post({ type: 'setInstances', ringKey: rk, packed: copy, count: safeCount, origin }, [
+        copy.buffer,
+      ]);
+    },
+    sendCraftAttitude(
+      rk: RingKey,
+      modelIndex: number,
+      pitchRad: number,
+      rollRad: number,
+      yawOffsetRad = 0,
+    ): void {
+      if (!isValidRingKey(rk)) return;
+      post({
+        type: 'setCraftAttitude',
+        ringKey: rk,
+        modelIndex: Number.isInteger(modelIndex) ? modelIndex : -1,
+        pitchRad: Number.isFinite(pitchRad) ? pitchRad : 0,
+        rollRad: Number.isFinite(rollRad) ? rollRad : 0,
+        yawOffsetRad: Number.isFinite(yawOffsetRad) ? yawOffsetRad : 0,
+      });
     },
     clear(rk?: RingKey): void {
       post(isValidRingKey(rk) ? { type: 'clear', ringKey: rk } : { type: 'clear' });
@@ -221,6 +265,14 @@ export function attachModelsRenderBridge(
     readonly ringKey: RingKey;
     readonly packed: Float32Array;
     readonly count: number;
+    readonly origin: BatchOrigin | undefined;
+  } | null = null;
+  let latestCraftAttitude: {
+    readonly ringKey: RingKey;
+    readonly modelIndex: number;
+    readonly pitchRad: number;
+    readonly rollRad: number;
+    readonly yawOffsetRad: number;
   } | null = null;
   let takers: ModelsPassTaker[] = [];
   let craftTakers: CraftExternalModelPassTaker[] = [];
@@ -286,14 +338,35 @@ export function attachModelsRenderBridge(
     }
   };
 
-  const pushInstancesToTakers = (packed: Float32Array, count: number): void => {
+  const pushInstancesToTakers = (
+    packed: Float32Array,
+    count: number,
+    origin?: BatchOrigin,
+  ): void => {
     for (let i = 0; i < takers.length; i++) {
       const taker = takers[i];
       if (!taker) continue;
       try {
-        taker.setInstances(packed, count);
+        taker.setInstances(packed, count, origin);
       } catch (err) {
         safeObsError(err, { kind: 'render.models.setInstances' });
+      }
+    }
+  };
+
+  const pushCraftAttitudeToTakers = (
+    modelIndex: number,
+    pitchRad: number,
+    rollRad: number,
+    yawOffsetRad: number,
+  ): void => {
+    for (let i = 0; i < takers.length; i++) {
+      const taker = takers[i];
+      if (!taker || typeof taker.setCraftAttitude !== 'function') continue;
+      try {
+        taker.setCraftAttitude(modelIndex, pitchRad, rollRad, yawOffsetRad);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.models.setCraftAttitude' });
       }
     }
   };
@@ -304,8 +377,21 @@ export function attachModelsRenderBridge(
     if (latestManifest !== null) {
       pushManifestToTakers(latestManifest.manifest, latestManifest.baseUrl);
     }
+    if (
+      latestCraftAttitude !== null &&
+      (activeRingKey === null || latestCraftAttitude.ringKey === activeRingKey)
+    ) {
+      pushCraftAttitudeToTakers(
+        latestCraftAttitude.modelIndex,
+        latestCraftAttitude.pitchRad,
+        latestCraftAttitude.rollRad,
+        latestCraftAttitude.yawOffsetRad,
+      );
+    } else {
+      pushCraftAttitudeToTakers(-1, 0, 0, 0);
+    }
     if (latestBatch !== null && (activeRingKey === null || latestBatch.ringKey === activeRingKey)) {
-      pushInstancesToTakers(latestBatch.packed, latestBatch.count);
+      pushInstancesToTakers(latestBatch.packed, latestBatch.count, latestBatch.origin);
     } else {
       pushInstancesToTakers(EMPTY_PACKED, 0);
     }
@@ -321,7 +407,9 @@ export function attachModelsRenderBridge(
         // Unscoped clear arrives on models teardown: reset both cached instances and manifest so
         // any CraftPass restores its procedural 2D craft silhouette.
         latestBatch = null;
+        latestCraftAttitude = null;
         latestManifest = null;
+        pushCraftAttitudeToTakers(-1, 0, 0, 0);
         pushInstancesToTakers(EMPTY_PACKED, 0);
         syncCraftExternalModelTiers();
         return;
@@ -330,7 +418,11 @@ export function attachModelsRenderBridge(
       if (latestBatch?.ringKey === rk) {
         latestBatch = null;
       }
+      if (latestCraftAttitude?.ringKey === rk) {
+        latestCraftAttitude = null;
+      }
       if (activeRingKey === null || rk === activeRingKey) {
+        pushCraftAttitudeToTakers(-1, 0, 0, 0);
         pushInstancesToTakers(EMPTY_PACKED, 0);
       }
       return;
@@ -357,9 +449,48 @@ export function attachModelsRenderBridge(
       const count = ownProp(data, 'count');
       if (isValidRingKey(rk) && packed instanceof Float32Array && typeof count === 'number') {
         const safeCount = clampSafeCount(count, packed.length);
-        latestBatch = { ringKey: rk, packed, count: safeCount };
+        const raw = ownProp<BatchOrigin>(data, 'origin');
+        const origin =
+          raw &&
+          Number.isSafeInteger(ownProp(raw, 'ts0')) &&
+          Number.isFinite(ownProp(raw, 's')) &&
+          Number.isFinite(ownProp(raw, 'u')) &&
+          Number.isFinite(ownProp(raw, 'h')) &&
+          Number.isInteger(ownProp(raw, 'worldCount')) &&
+          raw.worldCount > 0 &&
+          raw.worldCount <= safeCount
+            ? raw
+            : undefined;
+        latestBatch = { ringKey: rk, packed, count: safeCount, origin };
         if (activeRingKey === null || rk === activeRingKey) {
-          pushInstancesToTakers(packed, safeCount);
+          pushInstancesToTakers(packed, safeCount, origin);
+        }
+      }
+      return;
+    }
+    if (type === 'setCraftAttitude') {
+      const rk = ownProp(data, 'ringKey');
+      const modelIndex = ownProp(data, 'modelIndex');
+      const pitchRad = ownProp(data, 'pitchRad');
+      const rollRad = ownProp(data, 'rollRad');
+      const yawOffsetRad = ownProp(data, 'yawOffsetRad');
+      if (
+        isValidRingKey(rk) &&
+        typeof modelIndex === 'number' &&
+        typeof pitchRad === 'number' &&
+        typeof rollRad === 'number'
+      ) {
+        const safeYo =
+          typeof yawOffsetRad === 'number' && Number.isFinite(yawOffsetRad) ? yawOffsetRad : 0;
+        latestCraftAttitude = {
+          ringKey: rk,
+          modelIndex,
+          pitchRad,
+          rollRad,
+          yawOffsetRad: safeYo,
+        };
+        if (activeRingKey === null || rk === activeRingKey) {
+          pushCraftAttitudeToTakers(modelIndex, pitchRad, rollRad, safeYo);
         }
       }
     }

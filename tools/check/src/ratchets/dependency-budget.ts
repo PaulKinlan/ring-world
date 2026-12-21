@@ -16,6 +16,16 @@ const ROOT_TOOLS = new Set([
   'vitest',
   'wrangler',
 ]);
+
+// Narrow, explicitly ratified member dependency exceptions (exact version pins only).
+// Decision 2026-12-19-quickjs-wasm-dep-exception (#7217, #7193, Design 77 §6):
+// QuickJS Wasm runtime for the lazy-loaded `?flags=sidekick-build` layout sandbox worker in apps/web.
+const APPROVED_MEMBER_DEPS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'apps/web/package.json': {
+    '@jitl/quickjs-wasmfile-release-sync': '0.32.0',
+    'quickjs-emscripten-core': '0.32.0',
+  },
+};
 const SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
 
 export function checkDependencyBudget(root: string): string[] {
@@ -26,6 +36,9 @@ export function checkDependencyBudget(root: string): string[] {
   const errors: string[] = [];
   for (const path of paths.sort()) {
     const manifest = JSON.parse(readFileSync(join(root, path), 'utf8'));
+    const approvedMemberDeps = Object.hasOwn(APPROVED_MEMBER_DEPS, path)
+      ? APPROVED_MEMBER_DEPS[path]
+      : undefined;
     for (const section of SECTIONS) {
       for (const [name, spec] of Object.entries(manifest[section] ?? {})) {
         if (typeof spec === 'string') {
@@ -38,10 +51,17 @@ export function checkDependencyBudget(root: string): string[] {
             /^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(spec)
           )
             continue;
+          if (
+            section === 'dependencies' &&
+            approvedMemberDeps !== undefined &&
+            Object.hasOwn(approvedMemberDeps, name) &&
+            approvedMemberDeps[name] === spec
+          )
+            continue;
         }
         errors.push(
           `dependency-budget: ${path} ${section}.${name}` +
-            ' — use workspace:* for a member or a platform API. Only approved, exactly pinned root dev tools are allowed (AGENTS.md rule 12).',
+            ' — use workspace:* for a member or a platform API. Only approved, exactly pinned root dev tools or ratified member exceptions are allowed (AGENTS.md rule 12).',
         );
       }
     }

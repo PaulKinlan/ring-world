@@ -46,7 +46,7 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: cs_vec2,
   @location(1) color: cs_vec3,
-  @location(2) @interpolate(flat) mode: cs_f, // 0=wingtip ribbon, 1=mach ring
+  @location(2) @interpolate(flat, either) mode: cs_f, // 0=wingtip ribbon, 1=mach ring
 };
 
 fn csSafeF16Vec3(rgb: vec3<f32>, maxVal: f32) -> cs_vec3 {

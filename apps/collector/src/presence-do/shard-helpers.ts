@@ -57,6 +57,30 @@ export function isValidEntityId(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 && v <= 0xffff;
 }
 
+export function shardSocketPair() {
+  const PairCtor = (globalThis as unknown as { WebSocketPair?: new () => Record<number, unknown> })
+    .WebSocketPair;
+  if (typeof PairCtor !== 'function') return null;
+  const pair = new PairCtor();
+  return { client: pair[0], server: pair[1] as DoWebSocketLike };
+}
+
+/** Query-only identities are presence-only. The Worker overwrites all three headers. */
+export function shardUpgrade(request: Request, url: URL) {
+  const author = socketAuthor(request, url);
+  if (!author) return null;
+  return {
+    ...author,
+    authenticatedShard:
+      request.headers.get('x-arcward-author-id') === author.authorId &&
+      request.headers.get('x-arcward-actor-kind') === 'human'
+        ? request.headers.get('x-arcward-shard')
+        : null,
+    hideAgents: parseBoolParam(url.searchParams.get('hideAgents')),
+    readOnly: parseBoolParam(url.searchParams.get('readOnly') ?? url.searchParams.get('ro')),
+  };
+}
+
 /** Only the Worker-supplied header pair can carry a delegated agent into a DO. */
 export function socketAuthor(request: Request, url: URL) {
   const id = request.headers.get('x-arcward-author-id');

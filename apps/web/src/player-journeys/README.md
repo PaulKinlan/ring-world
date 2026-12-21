@@ -16,15 +16,14 @@ End-to-end integration matrix protecting player progress across tab boundaries, 
   ```bash
   pnpm --filter @arcward/web exec vitest run --project node src/player-journeys/player-journeys.test.ts
   ```
-- **Real Chromium DOM + storage suite (requires `[chromium-slot]`):**
-  - Isolated (`SharedArrayBuffer`):
-    ```bash
-    pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/player-journeys/player-journeys.browser.test.ts
-    ```
-  - Non-isolated copy mode (`vitest.copy.config.ts`):
-    ```bash
-    pnpm --filter @arcward/web exec vitest run --config vitest.copy.config.ts src/player-journeys/player-journeys.browser.test.ts
-    ```
+- **Chromium DOM + storage journeys (requires `[chromium-slot]`):** These tests run only in the isolated project because they don't exercise worker transport.
+  ```bash
+  pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/player-journeys/player-journeys.browser.test.ts
+  ```
+- **Separate copy-mode check (requires `[chromium-slot]`):** To verify app boot with the non-isolated worker fallback, run the app tests, not the journeys.
+  ```bash
+  pnpm --filter @arcward/web exec vitest run --config vitest.copy.config.ts src/app.browser.test.ts
+  ```
 
 ## Flags, Fixtures & Collector Dependency
 

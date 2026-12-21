@@ -209,7 +209,7 @@ export function showGpuHelpPanel(doc: Document, opts: GpuHelpPanelOptions): GpuH
   } else if (existingStyle.textContent !== GPU_HELP_CSS) {
     existingStyle.textContent = GPU_HELP_CSS;
   }
-  const text = gpuHelpText(opts.category, opts.platform);
+  const text = gpuHelpText(opts.category, opts.platform, opts.reason);
   const copy = opts.copy ?? defaultCopy;
 
   const root = doc.createElement('section');

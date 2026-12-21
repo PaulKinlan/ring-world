@@ -61,8 +61,8 @@ describe('model.wgsl optimization invariants (#736, #1116)', () => {
     expect(MODEL_SHADER_WGSL).toContain('if (dist2 >= MODEL_PREPASS_MAT_DIST2)');
     expect(MODEL_SHADER_WGSL).toContain('fn modelSurfaceCore(');
     expect(MODEL_SHADER_WGSL).toContain('@location(3) masks: mvec4,');
-    expect(MODEL_SHADER_WGSL).toContain('@location(6) @interpolate(flat) up: mvec3,');
-    expect(MODEL_SHADER_WGSL).toContain('@location(8) @interpolate(flat) jitMul: mvec3,');
+    expect(MODEL_SHADER_WGSL).toContain('@location(6) @interpolate(flat, either) up: mvec3,');
+    expect(MODEL_SHADER_WGSL).toContain('@location(8) @interpolate(flat, either) jitMul: mvec3,');
     expect(MODEL_SHADER_WGSL).not.toContain('enable f16;');
     const f16Wgsl = buildModelShaderWgsl(undefined, true);
     expect(f16Wgsl).toContain('enable f16;');

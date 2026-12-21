@@ -10,6 +10,7 @@ import {
 import { flushObs, initObs, obs, stopObs } from '@arcward/obs';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from './debug/ring.ts';
+import { NoWebGpuError } from './device/device.ts';
 import { FramePacingController, PACING_METRIC_EVENT } from './frame/pacing.ts';
 import { Renderer } from './frame/renderer.ts';
 import { RENDER_DYNRES_EVENT, RENDER_TIER_HEAVY_EVENT, ResolvePass } from './resolve/pass.ts';
@@ -111,10 +112,11 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
   it('destroys renderer, closes snapshotPort, detaches listeners, and ignores post-fatal messages when start() fails (#926)', async () => {
     const scope = makeFakeScope();
     let onRingCalls = 0;
+    const errors = vi.spyOn(obs, 'error');
     const destroySpy = vi.spyOn(Renderer.prototype, 'destroy');
     const startSpy = vi
       .spyOn(Renderer.prototype, 'start')
-      .mockRejectedValueOnce(new Error('GPU start exploded'));
+      .mockRejectedValueOnce(new NoWebGpuError('GPU start exploded'));
 
     let portListeners = 0;
     let portClosed = false;
@@ -167,6 +169,9 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
       expect(scope.posted).toEqual([
         { v: PROTOCOL_VERSION, type: 'fatal', reason: 'GPU start exploded' },
       ]);
+
+      expect(errors).toHaveBeenCalledWith('GPU setup failed', { kind: 'render.fatal' });
+      errors.mockRestore();
 
       // Post-fatal messages must be ignored without invoking onRing or buffering into early.
       scope.dispatch('message', { data: { v: PROTOCOL_VERSION, type: 'setRing', spec: {} } });
@@ -1555,6 +1560,207 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
       obsCh.port2.close();
       snapCh.port1.close();
       snapCh.port2.close();
+    }
+  });
+
+  it('tears down rAF loop, listeners, snapshotPort, and renderer when onFatal fires after start() (#7221)', async () => {
+    const scope = makeFakeScope() as ReturnType<typeof makeFakeScope> & {
+      requestAnimationFrame: (cb: (t: number) => void) => number;
+      cancelAnimationFrame: (id: number) => void;
+    };
+    let nextRafId = 1;
+    const rafQueue = new Map<number, (t: number) => void>();
+    const cancelledRafIds: number[] = [];
+    scope.requestAnimationFrame = (cb) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    };
+    scope.cancelAnimationFrame = (id) => {
+      cancelledRafIds.push(id);
+      rafQueue.delete(id);
+    };
+
+    let portListeners = 0;
+    let portClosed = false;
+    const fakeSnapPort = {
+      addEventListener() {
+        portListeners++;
+      },
+      removeEventListener() {
+        portListeners--;
+      },
+      start() {},
+      close() {
+        portClosed = true;
+      },
+    } as unknown as MessagePort;
+    const obsCh = new MessageChannel();
+
+    let onRingCalls = 0;
+    let stopCount = 0;
+    let deviceNum = 0;
+    const lostTriggers: Array<(info: GPUDeviceLostInfo) => void> = [];
+    const fakeGpu = {
+      requestAdapter: async () => ({
+        isFallbackAdapter: true,
+        features: new Set<string>(),
+        limits: { maxTextureDimension2D: 4096 },
+        info: { vendor: 'google', architecture: '', device: '', description: 'SwiftShader' },
+        requestDevice: async () => {
+          deviceNum++;
+          let resolveLost: ((info: GPUDeviceLostInfo) => void) | undefined;
+          const lost = new Promise<GPUDeviceLostInfo>((res) => {
+            resolveLost = res;
+          });
+          lostTriggers.push((info) => resolveLost?.(info));
+          return {
+            features: new Set<string>(),
+            limits: { maxTextureDimension2D: 4096 },
+            lost,
+            addEventListener() {},
+            removeEventListener() {},
+            pushErrorScope() {},
+            popErrorScope: async () => null,
+            createBuffer: () => ({ destroy() {} }),
+            createBindGroupLayout: () => ({}),
+            createShaderModule: () => ({}),
+            createPipelineLayout: () => ({}),
+            createRenderPipeline: () => ({}),
+            createSampler: () => ({}),
+            createBindGroup: () => ({}),
+            createTexture: () => ({
+              width: 320,
+              height: 180,
+              createView: () => ({}),
+              destroy() {},
+            }),
+            createCommandEncoder: () => ({
+              beginRenderPass: () => ({
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {},
+                end() {},
+              }),
+              finish: () => ({}),
+            }),
+            queue: {
+              writeBuffer() {},
+              submit() {},
+            },
+            destroy() {
+              resolveLost?.({
+                reason: 'destroyed',
+                message: 'Device was destroyed.',
+              } as GPUDeviceLostInfo);
+            },
+          };
+        },
+      }),
+      getPreferredCanvasFormat: () => 'bgra8unorm',
+    } as unknown as GPU;
+
+    const fakeCanvas = {
+      width: 320,
+      height: 180,
+      getContext: (kind: string) =>
+        kind === 'webgpu'
+          ? {
+              configure() {},
+              unconfigure() {},
+              getConfiguration: () => ({ format: 'bgra8unorm' }),
+              getCurrentTexture: () => ({
+                width: 320,
+                height: 180,
+                createView: () => ({}),
+              }),
+            }
+          : null,
+    } as unknown as OffscreenCanvas;
+
+    const origGpuDesc = Object.getOwnPropertyDescriptor(globalThis.navigator, 'gpu');
+    Object.defineProperty(globalThis.navigator, 'gpu', {
+      configurable: true,
+      value: fakeGpu,
+    });
+    const errSpy = vi.spyOn(obs, 'error').mockImplementation(() => {});
+    const handle = startRenderWorker(scope as unknown as WorkerScope, {
+      onRing() {
+        onRingCalls++;
+      },
+      onStop() {
+        stopCount++;
+      },
+    });
+
+    try {
+      scope.dispatch('message', {
+        data: {
+          v: PROTOCOL_VERSION,
+          type: 'init',
+          canvas: fakeCanvas,
+          quality: 'low',
+          flags: [],
+          dpr: 1,
+          snapshots: { input: null, view: null },
+          worldgen: [],
+          snapshotPort: fakeSnapPort,
+          obs: obsCh.port2,
+        },
+      });
+      await vi.waitFor(() => expect(handle.renderer).not.toBeNull());
+      expect(rafQueue.size).toBe(1);
+      expect(scope.listenerCount('message')).toBe(1);
+      expect(portClosed).toBe(false);
+
+      // Trigger 4 consecutive device losses (recoveries 1..3 + fatal 4th loss).
+      for (let i = 0; i < 4; i++) {
+        await vi.waitFor(() => expect(lostTriggers.length).toBe(i + 1));
+        lostTriggers[i]?.({
+          reason: 'destroyed',
+          message: 'Device was destroyed.',
+        } as GPUDeviceLostInfo);
+      }
+
+      await vi.waitFor(() =>
+        expect(scope.posted.some((m) => (m as { type?: string }).type === 'fatal')).toBe(true),
+      );
+      const fatals = scope.posted.filter(
+        (m) => (m as { type?: string }).type === 'fatal',
+      ) as Array<{
+        type: 'fatal';
+        reason: string;
+      }>;
+      expect(fatals).toHaveLength(1);
+      expect(fatals[0]?.reason).toBe(
+        'GPU device lost 4 times; last: destroyed Device was destroyed.',
+      );
+      expect(deviceNum).toBe(4);
+      expect(handle.renderer).toBeNull();
+      expect(rafQueue.size).toBe(0);
+      expect(cancelledRafIds.length).toBeGreaterThanOrEqual(1);
+      expect(scope.listenerCount('message')).toBe(0);
+      expect(portListeners).toBe(0);
+      expect(portClosed).toBe(true);
+
+      // Post-fatal messages are ignored without invoking onRing or rescheduling rAF.
+      scope.dispatch('message', { data: { v: PROTOCOL_VERSION, type: 'setRing', spec: {} } });
+      expect(onRingCalls).toBe(0);
+      expect(rafQueue.size).toBe(0);
+
+      // Host teardown via stop() still invokes onStop cleanly once.
+      handle.stop();
+      expect(stopCount).toBe(1);
+    } finally {
+      handle.stop();
+      errSpy.mockRestore();
+      if (origGpuDesc) {
+        Object.defineProperty(globalThis.navigator, 'gpu', origGpuDesc);
+      } else {
+        Reflect.deleteProperty(globalThis.navigator, 'gpu');
+      }
+      obsCh.port1.close();
+      obsCh.port2.close();
     }
   });
 });

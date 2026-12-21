@@ -7,6 +7,7 @@ import { PROTOCOL_VERSION, type RingFaultId, type RingPos, type RingSpec } from 
 import { obs } from '@arcward/obs';
 import type { RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { prepareMainRingGenerator } from '../shared-ring-context.ts';
 import {
   computeOverheadArchLook,
   createRingRepairsController,
@@ -392,7 +393,21 @@ export function attachRingRepairs(
     simArtificialMask = 0;
 
     if (!nextSpec) return;
+    const pending = prepareMainRingGenerator(nextSpec);
+    if (!pending) {
+      bindRing(nextSpec, myEpoch);
+      return;
+    }
+    ui.update(null);
+    void pending
+      .then((ready) => {
+        if (stopped || myEpoch !== ringEpoch) return;
+        if (ready) bindRing(nextSpec, myEpoch);
+      })
+      .catch((err: unknown) => obs.error(err, { source: 'ring-repairs-bind' }));
+  };
 
+  const bindRing = (nextSpec: RingSpec, myEpoch: number): void => {
     const sharedMode = app.address.shared === true || isSharedWorldPathname(currentPathname());
 
     const wireControllerEvents = (

@@ -11,7 +11,7 @@
 // Small geometry helpers (lofts, revolves, swept tubes) live in this file on purpose: each
 // model generator keeps its own (task assets-model-flycycle).
 import type { SourceMesh } from '@arcward/core';
-import { podSurfaces } from './craft-surfaces.ts';
+import { flycycleDetailSolids, podSurfaces } from './craft-surfaces.ts';
 
 /**
  * The flycycle's own material names, indexed by the material id it writes (decision
@@ -702,9 +702,19 @@ export function buildFlycycleModel(): FlycycleModel {
   pods(b);
   skids(b);
   controls(b);
+  for (const s of flycycleDetailSolids()) {
+    const mat = FLYCYCLE_MATERIAL[s.material];
+    const capMat = s.capMaterial ? FLYCYCLE_MATERIAL[s.capMaterial] : mat;
+    const parts = loft(s.rings, {
+      along: [{ from: 0, to: s.rings.length - 1, material: mat }],
+      capStart: { kind: 'fan', material: capMat },
+      capEnd: { kind: 'fan', material: capMat },
+    });
+    if (s.mirrored) b.mirrored(parts);
+    else b.solid(parts);
+  }
   return { mesh: b.build(), materials: FLYCYCLE_MATERIALS };
 }
-
 /** The flycycle's source mesh alone (task assets-model-flycycle's `buildFlycycle()`). */
 export function buildFlycycle(): SourceMesh {
   return buildFlycycleModel().mesh;

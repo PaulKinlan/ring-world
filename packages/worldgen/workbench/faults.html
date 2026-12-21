@@ -225,9 +225,10 @@
       import { absS, floorMod } from '@arcward/core';
       import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
       import {
-        coarseSample,
         describeRingFaults,
+        ensureGeneratorForSpec,
         ringContext,
+        sampleCoarse,
         verifyFaultSiteReachable,
       } from '../src/index.ts';
 
@@ -247,13 +248,11 @@
         const w = 160;
         const h = 48;
         const img = g.createImageData(w, h);
-        const circ = ctx.spec.circumferenceM;
-        const widthM = ctx.spec.widthM;
+
         for (let y = 0; y < h; y++) {
-          const u = ((y + 0.5) / h - 0.5) * widthM;
+          const uNorm = (2 * (y + 0.5)) / h - 1;
           for (let x = 0; x < w; x++) {
-            const s = ((x + 0.5) / w) * circ;
-            const c = coarseSample(ctx, s, u);
+            const c = sampleCoarse(ctx, (x + 0.5) / w, uNorm);
             const i = (y * w + x) * 4;
             img.data[i] = Math.round(c.albedo[0] * (c.water ? 120 : 175));
             img.data[i + 1] = Math.round(c.albedo[1] * (c.water ? 140 : 175));
@@ -368,7 +367,9 @@
         }
       }
 
-      function rebuild() {
+      let revision = 0;
+      async function rebuild() {
+        const current = ++revision;
         const name = $('ring').value.trim() || 'amber-hollow';
         const key = $('preset').value;
         const baseOv = presets[key] ?? cylinderPresets[key] ?? presets.small;
@@ -379,6 +380,8 @@
         if (condOv !== 'auto') {
           spec = { ...spec, condition: condOv };
         }
+        await ensureGeneratorForSpec(spec);
+        if (revision !== current) return;
         const ctx = ringContext(spec);
         const t0 = performance.now();
         const details = describeRingFaults(ctx);
@@ -406,7 +409,7 @@
       for (const id of ['ring', 'preset', 'light', 'cond']) {
         $(id).addEventListener('change', rebuild);
       }
-      rebuild();
+      await rebuild();
       globalThis.__faultsWorkbenchReady = true;
     </script>
   </body>

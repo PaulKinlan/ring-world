@@ -628,8 +628,8 @@ describe('UndergroundCavesPass lifecycle (Node)', () => {
     for (const src of [UNDERGROUND_CAVES_SHADER_WGSL, UNDERGROUND_CAVES_SHADER_F16_WGSL]) {
       const noComments = src.replace(/\/\/[^\n]*/g, '');
       expect(noComments).toContain('@location(0) uv: uc_v2,');
-      expect(noComments).toContain('@location(1) @interpolate(flat) color: uc_v3,');
-      expect(noComments).toContain('@location(2) @interpolate(flat) shape: uc_f,');
+      expect(noComments).toContain('@location(1) @interpolate(flat, either) color: uc_v3,');
+      expect(noComments).toContain('@location(2) @interpolate(flat, either) shape: uc_f,');
       expect(noComments).toContain('fn ucSafeF16Vec3(v: vec3<f32>, maxVal: f32) -> uc_v3');
       expect(noComments).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20))');
       expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);

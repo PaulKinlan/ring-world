@@ -559,7 +559,7 @@ describe('LagoonShaftsPass (?flags=lagoon-shafts)', () => {
     const f16Wgsl = buildLagoonShaftsShaderWgsl(true);
     const f32Wgsl = LAGOON_SHAFTS_SHADER_WGSL;
     expect(f16Wgsl).toContain('enable f16;');
-    expect(f16Wgsl).toContain('@interpolate(flat) deepAquaLit: lsvec3');
+    expect(f16Wgsl).toContain('@interpolate(flat, either) deepAquaLit: lsvec3');
     expect(f16Wgsl).not.toContain('discard;');
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f32Wgsl).toContain('alias lsvec3 = vec3<f32>;');

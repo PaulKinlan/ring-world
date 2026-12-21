@@ -35,7 +35,7 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
   @location(1) color: msvec3,
-  @location(2) @interpolate(flat) phaseSeed: f32,
+  @location(2) @interpolate(flat, either) phaseSeed: f32,
 };
 
 fn msPalette(paletteId: f32, vCoord: f32) -> msvec3 {

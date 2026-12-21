@@ -19,10 +19,12 @@ it('sends report-only isolation headers', async () => {
   expect(res.headers.get('cross-origin-opener-policy-report-only')).toContain('same-origin');
 });
 
-it('keeps hist and count out of D1 and hides the dev page', async () => {
+it('keeps a frame sample in D1 without AE read credentials, not counts, and hides the dev page', async () => {
   const res = await fetchObs();
   expect(res.status).toBe(204);
-  expect(w.query('SELECT * FROM hists')).toEqual([]);
+  expect(w.query('SELECT name, thread, p95 FROM hists')).toEqual([
+    { name: 'frame', thread: 'render', p95: 1 },
+  ]);
   expect(w.query('SELECT * FROM counts')).toEqual([]);
   expect(w.query('SELECT name FROM events')).toEqual([{ name: 'boot' }]);
   expect((await w.fetch('/_/dev/recent')).status).toBe(404);

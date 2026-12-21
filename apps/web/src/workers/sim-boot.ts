@@ -10,6 +10,24 @@ export function bootSimWorker(scope: WorkerScope): SimWorkerHandle {
   scope?.addEventListener?.('message', (ev: MessageEvent<unknown>) => {
     const data = ev?.data as Record<string, unknown> | null | undefined;
     if (
+      data &&
+      Object.hasOwn(data, '__arcwardWingPort') &&
+      data.__arcwardWingPort === true &&
+      data.port instanceof MessagePort
+    ) {
+      const port = data.port;
+      // Load inspection only on first request, not on default models boot.
+      port.onmessage = ({ data: epoch }: MessageEvent<number>) => {
+        port.onmessage = null;
+        void import('../models/wing-sim.ts')
+          .then(({ serveWing }) => {
+            serveWing(port, () => handle.world, epoch);
+          })
+          .catch(() => port.close());
+      };
+      return;
+    }
+    if (
       !data ||
       typeof data !== 'object' ||
       Array.isArray(data) ||

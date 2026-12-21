@@ -141,6 +141,26 @@ describe('web-transit M4/M5 Relay Bridge, Option B Disembarkation & Live Timetab
     expect(out.ts0).toBe(glassPos.ts0);
   });
 
+  it('matches unrepaired sim relay stages and the wrecked-ring tube headway', () => {
+    expect(defaultRelayStageForSpec(undefined)).toBe('damaged');
+    expect(defaultRelayStageForSpec(null)).toBe('damaged');
+    expect(defaultRelayStageForSpec({ condition: 'pristine' })).toBe('online');
+    expect(defaultRelayStageForSpec({ condition: 'weathered' })).toBe('salvaged');
+    expect(defaultRelayStageForSpec({ condition: 'failing' })).toBe('damaged');
+    const spec: RingSpec = { ...ringSpecFromName('amber-hollow').spec, condition: 'wrecked' };
+    const stage = defaultRelayStageForSpec(spec);
+    expect(stage).toBe('damaged');
+
+    const sample = createWebTransitTimetableSample();
+    const station = {
+      id: 'st:4:0',
+      kind: 'surface-hub' as const,
+      surfacePos: { ts0: 20, s: 0, u: 0, h: 15 },
+    };
+    sampleWebTransitTimetableInto(spec, station, stage, 'tube', 0, sample);
+    expect(sample.headwayS).toBe(90);
+  });
+
   it('restores M5 transit relays via DOM event & handle, boosts ride duration/headway, and resets on ring swap', () => {
     const failingSpec: RingSpec = {
       ...ringSpecFromName('amber-hollow', { ringClass: 'bishop' }).spec,

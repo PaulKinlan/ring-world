@@ -49,9 +49,9 @@ struct AvatarInstanceData {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: avvec2,
-  @location(1) @interpolate(flat) color: avvec3,
+  @location(1) @interpolate(flat, either) color: avvec3,
   // x: mode (0..3), y: isAnimatedAgent (0|1), z: alpha * breathe, w: wrapped phase [0, 2*pi)
-  @location(2) @interpolate(flat) info: avvec4,
+  @location(2) @interpolate(flat, either) info: avvec4,
 };
 
 fn avSafeNorm(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {

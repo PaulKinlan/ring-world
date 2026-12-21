@@ -50,8 +50,6 @@ describe('gvs-install cross-worktree reader-writer lock (#5724)', () => {
     for (const { dir } of readWorkspace(root)) {
       const { scripts } = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
       for (const [name, command] of Object.entries<string>(scripts ?? {})) {
-        // Core changes land separately (#7171).
-        if (dir === 'packages/core' && (name === 'test' || name === 'test:node')) continue;
         if (/(?:^|\s)vitest\s/.test(command)) unguarded.push(`${dir}:${name}`);
       }
     }

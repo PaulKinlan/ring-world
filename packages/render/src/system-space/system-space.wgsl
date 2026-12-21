@@ -1,7 +1,7 @@
 // Star-centered whole-ring & O'Neill exterior orbital reveal pass (?flags=system-space, order 335, #1394, M6).
 // Coordinate unit: 1 ring radius R (camPosR, ring = unit cylinder r=1, z in [-halfW, +halfW]).
 // Camera-invariant polynomials (roConsts), ring parameters (ringMisc, shadeMeta), and star color
-// live in @interpolate(flat) varyings evaluated once per fullscreen triangle.
+// live in @interpolate(flat, either) varyings evaluated once per fullscreen triangle.
 
 struct SystemSpaceUniforms {
   camPosAlpha: vec4<f32>,      // xyz = camPosR, w = blendAlpha
@@ -29,11 +29,11 @@ override SS_IS_ONEILL: bool = false;
 struct VsOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) rayVec: vec3<f32>,
-  @location(1) @interpolate(flat) roConsts: vec4<f32>,    // cStar, cMainCyl, cShadowCyl, roDotRo
-  @location(2) @interpolate(flat) ringMisc: vec4<f32>,    // effectiveHalfW, invHalfW, breachThresh, invCoronaSpan
-  @location(3) @interpolate(flat) starColHash: vec4<f32>, // starCol.xyz, hashSeed
-  @location(4) @interpolate(flat) shadeMeta: vec4<f32>,   // shadeMul, oceanFrac, shadowCount/TAU, rSh
-  @location(5) @interpolate(flat) surfStarCol: vec3<f32>, // starColorRGB * shadeMul
+  @location(1) @interpolate(flat, either) roConsts: vec4<f32>,    // cStar, cMainCyl, cShadowCyl, roDotRo
+  @location(2) @interpolate(flat, either) ringMisc: vec4<f32>,    // effectiveHalfW, invHalfW, breachThresh, invCoronaSpan
+  @location(3) @interpolate(flat, either) starColHash: vec4<f32>, // starCol.xyz, hashSeed
+  @location(4) @interpolate(flat, either) shadeMeta: vec4<f32>,   // shadeMul, oceanFrac, shadowCount/TAU, rSh
+  @location(5) @interpolate(flat, either) surfStarCol: vec3<f32>, // starColorRGB * shadeMul
 };
 
 const TAU: f32 = 6.28318530718;
@@ -710,8 +710,8 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 struct BeaconVsOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) rayVec: vec3<f32>,
-  @location(1) @interpolate(flat) ptSharp: vec4<f32>,
-  @location(2) @interpolate(flat) colAlpha: vec4<f32>,
+  @location(1) @interpolate(flat, either) ptSharp: vec4<f32>,
+  @location(2) @interpolate(flat, either) colAlpha: vec4<f32>,
 };
 
 @vertex

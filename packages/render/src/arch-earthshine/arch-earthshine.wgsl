@@ -33,9 +33,9 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) rawDir: vec3<f32>,
   // xy: (sin(p4), cos(p4)), zw: (sin(p7), cos(p7))
-  @location(1) @interpolate(flat) trig47: vec4<f32>,
+  @location(1) @interpolate(flat, either) trig47: vec4<f32>,
   // xy: (sin(p9), cos(p9)), z: wrapped animT * 0.03
-  @location(2) @interpolate(flat) trig9Y: vec4<f32>,
+  @location(2) @interpolate(flat, either) trig9Y: vec4<f32>,
 };
 
 @vertex

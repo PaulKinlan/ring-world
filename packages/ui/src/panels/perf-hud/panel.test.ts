@@ -1,6 +1,7 @@
 // Pure-Node accessibility, CSS, pointer-lock release on clipboard fallback, Escape restore, and
 // ref-counted style tests for `packages/ui/src/panels/perf-hud/panel.ts` (#1955).
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { UI_CSS } from '../../style.ts';
 import type { PanelContext, UiApi, UiState } from '../../types.ts';
 import panel, { PERF_HUD_CSS, PERF_HUD_STYLE_ID } from './panel.ts';
 
@@ -64,9 +65,7 @@ class FakeNode {
   getAttribute(k: string): string | null {
     return this.attrs.get(k) ?? null;
   }
-  getContext(): null {
-    return null;
-  }
+  getContext = vi.fn((_type: string, _options?: CanvasRenderingContext2DSettings) => null);
   append(...nodes: (FakeNode | string)[]): void {
     for (const n of nodes) {
       if (typeof n === 'string') this.textContent += n;
@@ -184,6 +183,13 @@ const BASE_STATE: UiState = {
 };
 
 describe('perf-hud/panel (#1955)', () => {
+  it('ships HUD layout with the conditional panel, not onboarding (#7234)', () => {
+    for (const selector of ['.aw-hud-head', '.aw-hud-tier', '.aw-bar-row .aw-name']) {
+      expect(UI_CSS).not.toContain(selector);
+      expect(PERF_HUD_CSS).toContain(selector);
+    }
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -253,7 +259,11 @@ describe('perf-hud/panel (#1955)', () => {
     // Toggled panel stays style-free until revealed.
     expect(doc.getElementById(PERF_HUD_STYLE_ID)).toBeNull();
 
+    const graph = elA.findAll((n) => n.tagName === 'CANVAS')[0];
+    expect(graph?.getContext).not.toHaveBeenCalled();
     instA.setVisible?.(true);
+    // The first request determines the canvas backing, including during warm-up (#7156).
+    expect(graph?.getContext).toHaveBeenNthCalledWith(1, '2d', { willReadFrequently: true });
     instB.setVisible?.(true);
     expect(doc.head.findAll((n) => n.id === PERF_HUD_STYLE_ID)).toHaveLength(1);
 

@@ -20,7 +20,7 @@ import {
 import { obs } from '@arcward/obs';
 import { debugRing } from '../src/debug/ring.ts';
 import { Renderer } from '../src/frame/renderer.ts';
-import { FakeView } from '../src/frame/testing.ts';
+import { captureFrame, FakeView } from '../src/frame/testing.ts';
 import { decodeRuntimeGlb } from '../src/models/glb-decoder.ts';
 import { modelProvinceLook, weatherAmount } from '../src/models/material/index.ts';
 import { ModelPass, flag as modelsFlag } from '../src/models/pass.ts';
@@ -714,6 +714,7 @@ function updateHud(): void {
 
 let lastT = performance.now();
 let hudTick = 0;
+let pendingCaptures = 0;
 
 function tick(now: number): void {
   const dt = Math.min(0.1, Math.max(0, (now - lastT) * 0.001));
@@ -721,8 +722,11 @@ function tick(now: number): void {
   if (orbitToggle.checked && !dragging && params.get('bench') !== '1') {
     yaw += dt * 0.45;
   }
-  updateView();
-  renderer.frame(now);
+  // Don't queue more frames behind a slow software readback between inspection shots.
+  if (pendingCaptures === 0) {
+    updateView();
+    renderer.frame(now);
+  }
   hudTick += 1;
   if (hudTick % 12 === 0) updateHud();
   requestAnimationFrame(tick);
@@ -730,7 +734,7 @@ function tick(now: number): void {
 requestAnimationFrame(tick);
 
 // Automation handle for `tools/bench/gpu-checks/render-models.ts`.
-interface WorkbenchControl {
+const control = {
   setState(opts: {
     mode?: WorkbenchMode;
     model?: string;
@@ -746,28 +750,7 @@ interface WorkbenchControl {
     width?: number;
     height?: number;
     quality?: Quality;
-  }): void;
-  clearHists(): void;
-  stepFrames(n: number): void;
-  stats(): {
-    ready: boolean;
-    fatal: string;
-    adapter: string;
-    uncapturedErrors: number;
-    drawnInstances: number;
-    visibleInstances: number;
-    drawsLit: number;
-    drawnTriangles: number;
-    lod: string;
-    budgetMs: number;
-    gpuModels: { count: number; p50: number; p95: number; p99: number; max: number };
-    renderFrame: { count: number; p50: number; p95: number; p99: number; max: number };
-    renderEncode: { count: number; p50: number; p95: number; p99: number; max: number };
-  };
-}
-
-const control: WorkbenchControl = {
-  setState(opts) {
+  }) {
     if (opts.mode !== undefined) {
       mode = opts.mode;
       modeSel.value = mode;
@@ -808,6 +791,22 @@ const control: WorkbenchControl = {
       renderer.frame(base + i * 16.67);
     }
   },
+  /** PNG data URL of the tone-mapped frame, independent of compositor presentation. */
+  async capturePng(): Promise<string> {
+    if (params.get('bench') !== '1') throw new Error('capturePng requires ?bench=1');
+    updateView();
+    pendingCaptures++;
+    const { width, height, rgba } = await captureFrame(renderer).finally(() => {
+      pendingCaptures--;
+    });
+    const image = document.createElement('canvas');
+    image.width = width;
+    image.height = height;
+    const ctx = image.getContext('2d');
+    if (!ctx) throw new Error('Cannot encode models capture');
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+    return image.toDataURL('image/png');
+  },
   stats() {
     const info = gpuHandle?.info;
     const adapter = info
@@ -832,4 +831,4 @@ const control: WorkbenchControl = {
   },
 };
 
-(globalThis as { __modelsWorkbench?: WorkbenchControl }).__modelsWorkbench = control;
+(globalThis as { __modelsWorkbench?: typeof control }).__modelsWorkbench = control;

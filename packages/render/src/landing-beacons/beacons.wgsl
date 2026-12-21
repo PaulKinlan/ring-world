@@ -30,10 +30,10 @@ struct BeaconsUniforms {
 struct BeaconVOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: lb_vec2,
-  @location(1) @interpolate(flat) tintHdr: lb_vec3,
-  @location(2) @interpolate(flat) isPillar: lb_f,
-  @location(3) @interpolate(flat) alphaScale: lb_f,
-  @location(4) @interpolate(flat) phase: lb_f,
+  @location(1) @interpolate(flat, either) tintHdr: lb_vec3,
+  @location(2) @interpolate(flat, either) isPillar: lb_f,
+  @location(3) @interpolate(flat, either) alphaScale: lb_f,
+  @location(4) @interpolate(flat, either) phase: lb_f,
 };
 
 fn safeBeaconNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
