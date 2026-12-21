@@ -1,6 +1,7 @@
 // Leaf-module affected browser test planning and shared DAG cache directory resolution (#5444).
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { browserReporters } from './browser-progress.ts';
 import { stripNonImportCode } from './imports.ts';
 import { isSharedAsset } from './shared-inputs.ts';
 import { readWorkspace } from './workspace.ts';
@@ -561,16 +562,17 @@ export function buildPhase2bBrowserSchedule(opts: {
   addFullRuns(fullNames);
 
   for (const { pkgName, plan } of targetedRuns) {
+    const vitest = ['--filter', pkgName, 'exec', 'vitest', 'run', ...browserReporters];
     commands.push({
       renderOnly: pkgName === render,
       label: `browser tests (targeted: ${pkgName}, ${plan.reason})`,
-      args: ['--filter', pkgName, 'exec', 'vitest', 'run', ...plan.vitestArgs],
+      args: [...vitest, ...plan.vitestArgs],
     });
     if (plan.copyVitestArgs.length > 0) {
       commands.push({
         renderOnly: pkgName === render,
         label: `browser tests (targeted copy fallback: ${pkgName})`,
-        args: ['--filter', pkgName, 'exec', 'vitest', 'run', ...plan.copyVitestArgs],
+        args: [...vitest, ...plan.copyVitestArgs],
       });
     }
   }
