@@ -210,7 +210,9 @@ async function runSetup(state: RendererState): Promise<Gpu> {
   preloadPassSlots(stage1.filter((s) => s.load !== null));
   let gpu: Gpu;
   try {
-    gpu = await createGpu(state.opts.gpu ?? globalThis.navigator?.gpu);
+    gpu = await createGpu(state.opts.gpu ?? globalThis.navigator?.gpu, {
+      featureLevel: state.opts.featureLevel ?? 'core',
+    });
   } catch (e) {
     // Mark browser setup errors so the worker keeps their driver text local.
     if (e instanceof NoWebGpuError) throw e;

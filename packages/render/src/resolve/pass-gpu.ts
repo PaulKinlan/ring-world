@@ -338,12 +338,15 @@ export function acquireResolveSlot(
   const m = motion ?? blank;
   const h = history ?? blank;
   const r = (ctx as { reactiveView?: GPUTextureView }).reactiveView ?? gpu.reactiveView ?? blank;
+  // Keyed on the depth view actually bound: on a compatibility device that is the depth
+  // copy, so a group made before the copy existed is not kept (#7359).
+  const d = sceneDepthView(ctx.device, ctx.depthView);
   let oldest = gpu.bound[0];
   for (const b of gpu.bound) {
     if (
       b.history === h &&
       b.color === ctx.colorView &&
-      b.depth === ctx.depthView &&
+      b.depth === d &&
       b.motion === m &&
       b.reactive === r &&
       b.uniforms === ctx.frameUniforms
@@ -354,7 +357,7 @@ export function acquireResolveSlot(
     if (b.used < oldest.used) oldest = b;
   }
   oldest.color = ctx.colorView;
-  oldest.depth = ctx.depthView;
+  oldest.depth = d;
   oldest.motion = m;
   oldest.history = h;
   oldest.reactive = r;
