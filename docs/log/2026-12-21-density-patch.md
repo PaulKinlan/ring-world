@@ -14,6 +14,12 @@ Software reproduction: headless Chrome with `--enable-unsafe-webgpu --enable-uns
 
 Local synthetic field v1, orbital preset at s=u=0, day fraction 0.34. Both paths sample the same metre-spaced 32³ positive-solid ridge, two-sample apron, rib at u=25, and radius 3.6 m through-cut along s. Mesh uses `meshDensityChunk` + packed indexed vertices. Splats independently average the same sign-crossing edge roots and use the negative trilinear gradient. Projecting a tangent square gives ray-plane depth directly; discard below the two-sigma Gaussian contour for all three passes. No alpha sort or hole repair. Both use `@arcward/light`, sky scatter, the same rock material, 512² projected shadow depth and reversed `depth32float`. The diagnostic views show remapped depth (pink misses) and binary receiver visibility. This isolates a patch, not production streaming, interactions with adjacent tiles or the full HDR frame.
 
+## Paired captures
+
+[Near tunnel](../../evidence/gh-7378/near-patch7378.webp) · [Grazing mouth](../../evidence/gh-7378/grazing-patch7378.webp) · [Far ridge](../../evidence/gh-7378/far-patch7378.webp)
+
+Each sheet shows the intact ridge on the left and the cut on the right. Read down for colour, depth and shadow; within each pair Surface Nets is left, discs right. Captured at 800 × 450 per canvas. The operator authorized these three WebPs under `evidence/gh-7378/` for #7396 only after both upload routes failed (#7398). The full check including render Chromium passed on 7f8ff8988 in 871 s before adding the evidence; the final check is recorded on the PR.
+
 ## Results — reject adoption
 
 Chrome 159.0.8154.58 / Linux, Google SwiftShader fallback. `timestamp-query`, `subgroups`, `float32-filterable` present, `atomic-vec2u-min-max` and `texture-formats-tier1` absent. Max buffer 1,073,741,824 B, texture 8192, 16 vertex attributes, stride 2048. Playwright, one browser, fresh document per tier. All times ms, nearest-rank p50/p95 except single first build. This is a CPU software adapter, not evidence of card performance.
