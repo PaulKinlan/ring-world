@@ -113,6 +113,40 @@ function rowCount(raw: DatabaseSync, table: string): number {
   return (raw.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
 }
 
+for (const [schema, sql] of [
+  ['combined', fullMigrationsSql],
+  ['telemetry', [telemetrySchemaSql]],
+] as const) {
+  it(`excludes high-concurrency Android probes from both player cohorts in ${schema} D1`, () => {
+    const { raw, close } = createSqliteD1(sql);
+    try {
+      const boot =
+        raw.prepare(`INSERT INTO events (id, received_at, session, thread, name, t, data_json)
+        VALUES (?, 1, ?, 'main', 'obs.start', 1, ?)`);
+      for (const [platform, hardwareConcurrency, automation] of [
+        ['Android', 108, 'agent'],
+        ['Android', 64, 'agent'],
+        ['Android', 63, 'human'],
+        ['Android', 10, 'human'],
+        ['Android', 'unknown', 'human'],
+        ['Linux', 128, 'human'],
+      ] as const) {
+        const session = `${platform}-${hardwareConcurrency}`;
+        const data = { platform, hardwareConcurrency, automated: false, webdriver: false };
+        boot.run(session, session, JSON.stringify(data));
+        expect(
+          raw.prepare('SELECT automation FROM session_clients WHERE session = ?').get(session),
+        ).toEqual({ automation });
+        expect(
+          raw.prepare('SELECT session FROM automated_markers WHERE session = ?').all(session),
+        ).toEqual(automation === 'agent' ? [{ session }] : []);
+      }
+    } finally {
+      close();
+    }
+  });
+}
+
 describe('split telemetry vs world D1 routing (#6166)', () => {
   it('falls back cleanly to OBS_DB when neither TELEMETRY_DB nor WORLD_DB is bound', () => {
     const obs = { tag: 'obs' } as unknown as D1Database;
