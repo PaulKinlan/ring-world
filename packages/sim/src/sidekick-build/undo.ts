@@ -134,7 +134,33 @@ export function executeBuildJobUndo(
 
   cancelActive();
 
-  const res = rollbackWorldBuildingByAuthor(world, author);
+  // Undoing a build takes the whole instance down: first roll back every later modify of it,
+  // newest first (restoring what each removed), so parts a modify added do not stay floating.
+  let laterOps = 0;
+  let laterParts = 0;
+  const target = undoRecords.get(safeJob);
+  if (target?.kind === 'build') {
+    const later = [...undoRecords].filter(
+      ([job, rec]) =>
+        job !== safeJob && rec.kind === 'modify' && rec.instanceId === target.instanceId,
+    );
+    for (const [job] of later.reverse()) {
+      const laterAuthor = formatSidekickBuildAuthor(safeOwner, job);
+      if (laterAuthor) {
+        const undone = rollbackWorldBuildingByAuthor(world, laterAuthor);
+        laterOps += undone.removedOps;
+        laterParts += undone.removedParts;
+      }
+      undoRecords.delete(job);
+    }
+  }
+
+  const own = rollbackWorldBuildingByAuthor(world, author);
+  const res = {
+    ...own,
+    removedOps: own.removedOps + laterOps,
+    removedParts: own.removedParts + laterParts,
+  };
   if (res.removedOps === 0 && res.removedParts === 0 && res.restoredParts === 0) {
     return undoFailure('unknown-job', safeJob, safeOwner, author);
   }

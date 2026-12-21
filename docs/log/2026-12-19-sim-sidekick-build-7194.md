@@ -62,3 +62,17 @@ messages and guards come from `@arcward/core`; `checkSite`, `validateBlueprint`,
 `instantiateBlueprint` and `gridPosition` come from `../blueprints`. The real validator also
 accepts each kind's catalogue materials (the mirror allowed only slot 0). All 14 sidekick-build
 tests and the blueprint tests pass.
+
+## 2026-12-21: fixes after independent review
+
+- `swap_material` now changes the world: planned parts carry `mat`, and part matching treats
+  material as identity, so changed parts are replaced (test now swaps to slot 2 and checks the
+  live parts).
+- Undoing a build after modifies rolls back every later modify of that instance first, newest
+  first, then the build, so parts a `taller` added no longer stay floating (new test).
+- In a shared world (`config.sharedWorld` or the shared flags) without a bound `canBuild`,
+  builds are refused as `claimed`, matching modify (new test).
+- Left as follow-ups (not blocking, flag-only): partial builds get no instance and partial
+  modifies don't update the part list; `taskId` is checked for shape, not traced to owner
+  input (design 77 §9.1); `#stateOutbox` is not drained yet; `#history` keeps full job copies
+  including private blueprint tags.

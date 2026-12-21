@@ -178,6 +178,8 @@ function samePlacedPart(
   circumferenceM: number,
 ): boolean {
   if (existing.kind !== desired.kind) return false;
+  // Material is part of identity, so swap_material replaces the parts it changes.
+  if ((existing.mat ?? 0) !== (desired.mat ?? 0)) return false;
   if (!yawEqual(existing.yawRad, desired.yawRad ?? 0)) return false;
   const ds = Math.abs(deltaPosS(existing.pos, desired.pos, circumferenceM));
   const du = Math.abs(existing.pos.u - desired.pos.u);
@@ -249,6 +251,7 @@ export function planModifyOps(
     .sort((a, b) => a.h - b.h)
     .map((part) => ({
       kind: part.kind,
+      ...(part.mat !== undefined ? { mat: part.mat } : {}),
       pos: gridPosition(origin, part.s, part.u, part.h, C),
       yawRad: (part.rot * Math.PI) / 2,
       author,

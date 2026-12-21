@@ -111,12 +111,15 @@ export class SidekickBuildQueue {
     );
   }
 
-  #siteOptions(jobId: string): SiteOptions {
+  #siteOptions(jobId: string, world: World): SiteOptions {
+    // In a shared world every cell needs the trusted permission query; without one, refuse
+    // (checkSite only sees the flags, not `config.sharedWorld`).
+    const canBuild = this.config.canBuild ?? (this.#isSharedWorld(world) ? () => false : undefined);
     return {
       job: jobId,
       featureSource: this.config.featureSource ?? undefined,
       spawnAnchor: this.config.spawnAnchor ?? undefined,
-      canBuild: this.config.canBuild,
+      canBuild,
     };
   }
 
@@ -297,7 +300,7 @@ export class SidekickBuildQueue {
         job.behaviour.blueprint,
         job.anchor,
         job.ownerId,
-        this.#siteOptions(job.id),
+        this.#siteOptions(job.id, world),
       );
       if (!checked.ok) {
         job.phase = 'failed';
@@ -322,7 +325,7 @@ export class SidekickBuildQueue {
       return false;
     }
     const planned = planModifyOps(world, instance, job.behaviour.step, job.ownerId, job.id, {
-      ...this.#siteOptions(job.id),
+      ...this.#siteOptions(job.id, world),
       sharedWorld: this.#isSharedWorld(world),
     });
     if (!planned.ok) {

@@ -180,6 +180,31 @@ describe('sim-sidekick-build (#7194)', () => {
     expect(observed.some((m) => m.phase === 'failed' && m.reason === 'occupied')).toBe(true);
   });
 
+  it('refuses a build in a shared world when no trusted permission query is bound', () => {
+    const world = makeWorld();
+    bindSidekickBuild(world, {
+      ownerId: OWNER,
+      sidekick: SIDEKICK,
+      featureSource: noFeatures,
+      sharedWorld: true,
+    });
+    enqueueSidekickBuild(world, {
+      id: 'shared-no-perm',
+      taskId: 't-shared',
+      ownerId: OWNER,
+      sidekick: SIDEKICK,
+      blueprint: makeTowerBlueprint(1, 1, 1),
+      at: anchor,
+    });
+    stepWorldSidekickBuild(world, DT, droneAt());
+    expect(getSidekickBuildJobState(world, 'shared-no-perm')).toMatchObject({
+      phase: 'failed',
+      reason: 'claimed',
+      partsPlaced: 0,
+    });
+    expect(getBuildingLog(world).parts).toHaveLength(0);
+  });
+
   it('refuses protected zone, steep slope, out-of-reach, and missing flags before placing anything', () => {
     // Missing sidekick-build flag
     const disabledWorld = makeWorld(['building', 'sidekick']);
@@ -529,10 +554,13 @@ describe('sim-sidekick-build (#7194)', () => {
       ownerId: OWNER,
       sidekick: SIDEKICK,
       instanceId,
-      step: { kind: 'modify', target: '@selected', op: 'swap_material', mat: 0 },
+      step: { kind: 'modify', target: '@selected', op: 'swap_material', mat: 2 },
     });
-    stepWorldSidekickBuild(world, DT, drone);
+    for (let i = 0; i < 6; i++) stepWorldSidekickBuild(world, DT, drone);
     expect(getSidekickBuildJobState(world, 'mod-mat-ok')?.phase).toBe('done');
+    // The world parts really change material, not just the tracked blueprint.
+    expect(getBuildingLog(world).parts).toHaveLength(6);
+    expect(getBuildingLog(world).parts.every((p) => p.mat === 2)).toBe(true);
 
     // 5. Modify: remove_group removes all roof-slate parts -> leaves 3 stone-wall parts
     enqueueSidekickModify(world, {
@@ -600,6 +628,28 @@ describe('sim-sidekick-build (#7194)', () => {
     });
     expect(undoShort.ok).toBe(true);
     expect(getSidekickBuildInstance(world, t3Id)?.blueprint.parts).toHaveLength(3);
+
+    // 8. Undoing the build itself after a modify takes down every part, added ones included.
+    enqueueSidekickModify(world, {
+      id: 'mod-t3-taller',
+      taskId: 't-t3-taller',
+      ownerId: OWNER,
+      sidekick: SIDEKICK,
+      instanceId: t3Id,
+      step: { kind: 'modify', target: '@selected', op: 'taller', cells: 1 },
+    });
+    for (let i = 0; i < 4; i++) stepWorldSidekickBuild(world, DT, d2);
+    expect(getSidekickBuildJobState(world, 'mod-t3-taller')?.phase).toBe('done');
+    const before = getBuildingLog(world).parts.length;
+    expect(getSidekickBuildInstance(world, t3Id)?.blueprint.parts).toHaveLength(4);
+    const undoTower = undoWorldSidekickBuildJob(world, {
+      ownerId: OWNER,
+      sidekick: SIDEKICK,
+      jobId: 'tower-3',
+    });
+    expect(undoTower.ok).toBe(true);
+    expect(getBuildingLog(world).parts).toHaveLength(before - 4);
+    expect(getSidekickBuildInstance(world, t3Id)).toBeUndefined();
   });
 
   it('queues jobs FIFO one at a time, supports stopping pending jobs, handles mid-build obstruction as partial, and wraps flight across the ring seam', () => {
