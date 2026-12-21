@@ -79,7 +79,7 @@ function makeFakeApp(flags?: readonly string[]): {
   return { app, sinks, sent };
 }
 
-function histRecord(t: number, p95: number, count = 120): ObsRecord {
+function histRecord(t: number, p95: number, count = 120): Extract<ObsRecord, { k: 'hist' }> {
   return {
     k: 'hist',
     n: FRAME_INTERVAL_METRIC,
