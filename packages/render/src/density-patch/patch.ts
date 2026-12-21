@@ -1,10 +1,5 @@
 import type { DensityChunkView } from '../digging/types.ts';
 
-export function enabled(search: string) {
-  const flags = new URLSearchParams(search).get('flags')?.split(',') ?? [];
-  return flags.includes('density-patch') && !flags.includes('no-density-patch');
-}
-
 export function quantiles(samples: number[]) {
   if (!samples.length) return null;
   samples.sort((a, b) => a - b);

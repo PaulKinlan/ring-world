@@ -1,7 +1,7 @@
-import { benchmark } from '../src/density-patch/bench.ts';
-import { type Frame, makePath, type Renderer } from '../src/density-patch/gpu.ts';
-import { enabled } from '../src/density-patch/patch.ts';
-import type { View } from '../src/density-patch/scene.ts';
+import { benchmark } from '../../src/density-patch/bench.ts';
+import { type Frame, makePath, type Renderer } from '../../src/density-patch/gpu.ts';
+import type { View } from '../../src/density-patch/scene.ts';
+import { enabled } from './options.ts';
 
 const query = new URLSearchParams(location.search);
 const tier = query.get('tier');
@@ -36,7 +36,7 @@ function fallback(reason: unknown) {
   button.disabled = true;
   (document.querySelector('#mode') as HTMLSelectElement).disabled = true;
   output.value = `Mesh only (CPU preview, no shadow or depth diagnostics): ${reason}`;
-  void import('../src/density-patch/fallback.ts').then(({ meshPreview }) => {
+  void import('../../src/density-patch/fallback.ts').then(({ meshPreview }) => {
     const ctx = fresh.getContext('2d');
     if (ctx) {
       form.oninput = () => meshPreview(ctx, frame());

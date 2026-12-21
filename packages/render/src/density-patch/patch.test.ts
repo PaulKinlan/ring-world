@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { enabled } from '../../workbench/density-patch/options.ts';
 import { meshDensityChunk } from '../digging/surface-nets.ts';
-import { enabled, field, quantiles, splats } from './patch.ts';
+import { field, quantiles, splats } from './patch.ts';
 
 describe('density patch', () => {
   it('requires explicit opt-in and respects a veto', () => {
