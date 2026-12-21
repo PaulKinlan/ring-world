@@ -38,6 +38,9 @@ const css = `
 }
 `;
 
+/** A finished card stays on screen at least this long (the done fade: 6 s delay + 0.4 s). */
+const SEEN_MS = 6400;
+
 /** One list per owner session. Only enqueue from local input, never from worker progress. */
 export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onUndo }: JobOptions) {
   const doc = panel.ownerDocument;
@@ -54,6 +57,8 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
   // Live jobs beyond six cards wait here (latest state kept) and get a card once a slot frees.
   // Live cards are never dropped: each holds its job's Stop and later Undo.
   const overflow = new Map<string, BuildJob>();
+  // Each finished card asks for one promote() once it has been on screen for SEEN_MS.
+  const timers = new Set<ReturnType<typeof setTimeout>>();
 
   function remove(id: string) {
     cards.get(id)?.row.remove();
@@ -68,10 +73,17 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
     list.append(card.row);
   }
 
-  /** Make room by dropping the oldest finished card; false when all six are live. */
+  /**
+   * Make room by dropping the oldest finished card that has been seen for SEEN_MS; false when
+   * none has. A card that just finished (or was just shown already finished) is never dropped, so
+   * its result and Undo stay readable even while other jobs wait.
+   */
   function makeRoom(): boolean {
     if (cards.size < 6) return true;
-    const finished = [...cards].find(([, card]) => card.finished);
+    const now = Date.now();
+    const finished = [...cards].find(
+      ([, card]) => card.finishedAt >= 0 && now - card.finishedAt >= SEEN_MS,
+    );
     if (!finished) return false;
     finished[1].row.remove();
     cards.delete(finished[0]);
@@ -106,6 +118,7 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
       row,
       taskId,
       finished: false,
+      finishedAt: -1,
       phase: 'waiting' as BuildJob['phase'],
       render({ phase, partsPlaced: placed, stepsSkipped }: Omit<BuildJob, 'request'>) {
         card.phase = phase;
@@ -119,6 +132,15 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
         row.classList.toggle('aw-job-done', done);
         const finished = done || phase === 'partial' || phase === 'failed' || phase === 'stopped';
         card.finished = finished;
+        if (!finished) card.finishedAt = -1;
+        else if (card.finishedAt < 0) {
+          card.finishedAt = Date.now();
+          const timer = setTimeout(() => {
+            timers.delete(timer);
+            promote();
+          }, SEEN_MS);
+          timers.add(timer);
+        }
         const label = finished ? (placed > 0 ? 'Undo' : '') : 'Stop';
         if (action.textContent === label) return;
         if (!label) {
@@ -164,6 +186,8 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
     },
     dispose() {
       enabled = false;
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
       cards.clear();
       overflow.clear();
       list.remove();

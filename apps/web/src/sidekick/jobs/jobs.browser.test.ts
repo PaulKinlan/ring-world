@@ -19,6 +19,7 @@ function job(id: string, request = `Job ${id}`) {
 }
 const cleanup: (() => void)[] = [];
 afterEach(() => {
+  vi.useRealTimers();
   for (const dispose of cleanup.splice(0)) dispose();
 });
 
@@ -102,12 +103,14 @@ it('only renders local requests as literal text and ignores foreign or unknown p
 });
 
 it('caps the list at six, preferring live jobs over history, and cleans up on dispose', () => {
+  vi.useFakeTimers();
   const { jobs, panel, onStop } = mount();
   for (let i = 0; i < 6; i++) jobs.enqueue(job(String(i)));
   jobs.update({ ...job('1'), phase: 'failed' });
   jobs.update({ ...job('2'), phase: 'partial', partsPlaced: 3, stepsSkipped: 2 });
   expect(panel.textContent).toContain('2 steps skipped');
   expect(panel.textContent).toContain('Failed');
+  vi.advanceTimersByTime(6400);
   jobs.enqueue(job('6'));
   expect(panel.querySelectorAll('li')).toHaveLength(6);
   expect(panel.textContent).not.toContain('Job 1');
@@ -140,14 +143,19 @@ it('never drops the running job when seven live jobs are queued', () => {
 });
 
 it('keeps every live job reachable: a seventh waits off-list and appears when a slot frees', () => {
+  vi.useFakeTimers();
   const { jobs, panel, onStop } = mount();
   for (let i = 0; i < 7; i++) jobs.enqueue(job(String(i)));
   expect(panel.querySelectorAll('li')).toHaveLength(6);
   expect(panel.textContent).not.toContain('Job 6');
-  // Job 0 finishes: its card can make room, so the waiting seventh job gets a card.
+  // Job 0 finishes: its result stays readable first, then its card makes room for the seventh.
   jobs.update({ ...job('0'), phase: 'done', partsPlaced: 1 });
   jobs.update({ ...job('6'), phase: 'waiting' });
+  expect(panel.textContent).toContain("1 part placed. Say 'undo that'");
+  expect(panel.textContent).not.toContain('Job 6');
+  vi.advanceTimersByTime(6400);
   expect(panel.textContent).toContain('Job 6');
+  expect(panel.textContent).not.toContain('Job 0');
   // Job 1 starts building and still has its own Stop.
   jobs.update({ ...job('1'), phase: 'building' });
   const row1 = [...panel.querySelectorAll('li')].find((li) => li.textContent?.includes('Job 1'));
@@ -155,6 +163,25 @@ it('keeps every live job reachable: a seventh waits off-list and appears when a 
   assert(stop);
   stop.click();
   expect(onStop).toHaveBeenCalledWith('1');
+});
+
+it('shows a job that finished while waiting off-list before dropping it', () => {
+  vi.useFakeTimers();
+  const { jobs, panel } = mount();
+  for (let i = 0; i < 8; i++) jobs.enqueue(job(String(i)));
+  // Job 6 is refused while it waits off-list; job 0 then finishes.
+  jobs.update({ ...job('6'), phase: 'failed' });
+  jobs.update({ ...job('0'), phase: 'done', partsPlaced: 3 });
+  const texts = () => [...panel.querySelectorAll('li')].map((li) => li.textContent ?? '');
+  expect(texts().some((t) => t.includes('Job 0') && t.includes('3 parts placed'))).toBe(true);
+  vi.advanceTimersByTime(6400);
+  // Job 0 made room for job 6, whose failure is now on screen; job 7 still waits.
+  expect(texts().some((t) => t.includes('Job 6') && t.includes('Failed'))).toBe(true);
+  expect(panel.textContent).not.toContain('Job 7');
+  expect(panel.querySelectorAll('li')).toHaveLength(6);
+  vi.advanceTimersByTime(6400);
+  expect(panel.textContent).not.toContain('Job 6');
+  expect(panel.textContent).toContain('Job 7');
 });
 
 it('keeps a focused Undo available and removes the card when the fade finishes', async () => {

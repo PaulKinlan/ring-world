@@ -29,3 +29,11 @@ Re-review follow-up: live cards are never dropped. A request beyond six live car
 off-list overflow (its latest progress kept) and gets a card as soon as a finished card can
 make room or a card fades. Test: seven queued jobs, the seventh appears once job 0 finishes,
 and job 1 keeps its Stop.
+
+## 2026-12-21: finished cards stay readable while jobs wait
+
+Independent review found that with jobs waiting off-list, a card could be shown and dropped in the
+same pass (a job refused while waiting never appeared), and a job's Done or Partial card vanished
+the moment it finished. A finished card now stays at least 6.4 s (the length of the done fade)
+before it can make room; a timer per finished card promotes the next waiting job when that time is
+up. New test: a job that fails while waiting is shown before it is dropped.
