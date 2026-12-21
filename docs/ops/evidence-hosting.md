@@ -45,17 +45,17 @@ export ARCWARD_EVIDENCE_PUBLIC_URL=https://pub-035e201dad5f449a9daf97ee66913182.
 Upload one or more captures and print ready-to-paste markdown (requires local `wrangler` login):
 
 ```bash
-node tools/check/src/upload-evidence-cli.ts /tmp/capture.png /tmp/walk-60s.webm --issue 5306
+node tools/check/src/upload-evidence-cli.ts /tmp/capture.png /tmp/walk-60s.webm --target r2 --issue 5306
 ```
 
 Objects are stored under `evidence/<YYYY-MM-DD>/issue-<id>/<sha8>-<filename>` with explicit MIME `Content-Type` headers via `wrangler r2 object put ... --remote`.
 
-### Option B: GitHub PR attachments (zero setup today)
+### Option B: GitHub PR attachments (signed-in browser)
 
-When `ARCWARD_EVIDENCE_R2_BUCKET` is not configured, the helper defaults to `--target pr-guide`:
+`pr-guide` prints instructions and a placeholder, **not an upload**. Select it explicitly even if R2 is configured:
 
 ```bash
-node tools/check/src/upload-evidence-cli.ts /tmp/capture.png
+node tools/check/src/upload-evidence-cli.ts /tmp/capture.png --target pr-guide
 ```
 
 1. Drag and drop the local screenshot or video into your pull request description or a PR comment on GitHub.
@@ -71,6 +71,16 @@ node tools/check/src/upload-evidence-cli.ts /tmp/walk-60s.webm --target github-r
 ```
 
 This invokes `gh release upload <tag> <file> --repo PaulKinlan/ring-world --clobber` and prints the markdown link to the release download URL.
+
+### Fleet fallback: `401 Requires authentication` from `uploads.github.com`
+
+The fleet GitHub integration can create a draft release without being able to upload assets (#7398). If the upload returns 401, stop: creating another draft won't grant access. `--clobber` can delete a same-name asset before the replacement uploads. Use Option A if Wrangler is already authorized, or Option B if you have a signed-in browser.
+
+If neither is available on the lane:
+
+1. Keep the captures outside git. Run `node tools/check/src/upload-evidence-cli.ts /tmp/capture.webp --target pr-guide` to get the filename, size and SHA-256 prefix for each capture.
+2. On the draft PR, request an operator upload. Include the commit, capture command or view URL, filenames, sizes and hash prefixes. Escalate to the fleet coordinator with `[needs-operator]`, the PR number and the VM-local paths for an operator with VM access. If the operator cannot access the files, supply reproducible capture steps instead. Ask for links, not credentials.
+3. The operator can upload with their own authorized Wrangler session (Option A) or attach supported files in the PR browser (Option B). For a fresh capture, record its actual hash and capture conditions. Verify the returned links open the expected evidence, then replace placeholders in the PR and text log. Keep the PR draft while required evidence is missing.
 
 ## Recommended `docs/log/*.md` evidence format
 
