@@ -11,4 +11,18 @@ if (
 ) {
   args.push(...browserReporters);
 }
-process.exitCode = await runSafeGvsRead(['--read', '--', process.execPath, cli, ...args]);
+const workerApps = ['web', 'collector'].map((app) =>
+  fileURLToPath(new URL(`../../../apps/${app}`, import.meta.url)),
+);
+const preload =
+  process.platform === 'linux' && workerApps.includes(process.cwd())
+    ? ['--import', new URL('./workerd-parent.ts', import.meta.url).href]
+    : [];
+process.exitCode = await runSafeGvsRead([
+  '--read',
+  '--',
+  process.execPath,
+  ...preload,
+  cli,
+  ...args,
+]);
