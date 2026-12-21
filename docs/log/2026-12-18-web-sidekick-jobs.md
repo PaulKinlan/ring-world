@@ -25,3 +25,7 @@ and run the frozen install and full check before marking ready.
 2026-12-21, after independent review: when six cards are live, a new request now drops the
 oldest finished card, else the oldest waiting one, and never the running job (its Stop and
 later Undo live there). New browser test queues seven live jobs.
+Re-review follow-up: live cards are never dropped. A request beyond six live cards waits in an
+off-list overflow (its latest progress kept) and gets a card as soon as a finished card can
+make room or a card fades. Test: seven queued jobs, the seventh appears once job 0 finishes,
+and job 1 keeps its Stop.
