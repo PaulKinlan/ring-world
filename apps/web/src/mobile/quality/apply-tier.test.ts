@@ -128,7 +128,7 @@ describe('desktop Low GPU headroom (#7366)', () => {
       });
     };
     window(24.5); // startup / prior tier
-    return { window, write, sent, stop };
+    return { window, write, sent, stop, now };
   }
 
   it('reduces both pixel grids at 60 fps, holds near budget and follows the dynres floor', () => {
@@ -146,6 +146,33 @@ describe('desktop Low GPU headroom (#7366)', () => {
     window(20);
     expect(sent).toHaveLength(2);
     stop?.();
+  });
+
+  it('withholds 60 Hz recovery credit when GPU windows disappear after a downshift', () => {
+    let tick: FrameRequestCallback = () => {};
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      tick = cb;
+      return 1;
+    });
+    const { window, write, sent, stop, now } = setup();
+    try {
+      for (let i = 0; i <= REFRESH_PROBE_FRAMES; i++) tick(i * 16.67);
+      window(11.7);
+      expect(sent[0]).toMatchObject({ dpr: 1.1 });
+      now.now += 5000;
+      write(histRecord(now.now, 16.7)); // no GPU summary
+      window(4, 1); // too sparse
+      window(4, 75, -5000); // stale
+      expect(sent).toHaveLength(1);
+      now.now += 5000;
+      write(histRecord(now.now, 25)); // slow intervals still step down
+      expect(sent[1]).toMatchObject({ dpr: 1 });
+      window(4); // matched headroom restores probing
+      expect(sent[2]).toMatchObject({ dpr: 1.1 });
+    } finally {
+      stop?.();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('does not engage on a delayed Low event at Medium (also legacy low)', () => {
