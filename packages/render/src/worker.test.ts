@@ -8,6 +8,7 @@ import {
   type WorkerScope,
 } from '@arcward/core';
 import { flushObs, initObs, obs, stopObs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from './debug/ring.ts';
 import { NoWebGpuError } from './device/device.ts';
@@ -1160,6 +1161,87 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
       timestamps: false,
     } as unknown as Awaited<ReturnType<Renderer['start']>>);
   }
+
+  it.each([['sidekick'], ['sidekick-build'], ['sidekick', 'sidekick-build']].map((flags) => ({ flags })))('gates build views through delivery with $flags', async ({ flags }) => {
+    stubOffscreenWebp();
+    mockRendererStart();
+    vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
+    const frame = { width: 256, height: 128, rgba: new Uint8Array(256 * 128 * 4) };
+    const capture = vi.spyOn(Renderer.prototype, 'captureOneShot').mockResolvedValue(frame);
+    const scope = makeFakeScope();
+    const handle = startRenderWorker(scope as unknown as WorkerScope);
+    const snap = new MessageChannel();
+    const telemetry = new MessageChannel();
+    const send = (data: object) => scope.dispatch('message', { data: { v: PROTOCOL_VERSION, ...data } });
+    const spec = debugRing();
+    const solo = { solo: true, pathname: '/' };
+    const setRing = (buildCaptureContext?: typeof solo) => send({ type: 'setRing', spec, buildCaptureContext });
+    const request = (id: number, key = ringKey(spec)) => send({
+      type: 'captureSidekickBuild', id, ringKey: key,
+      job: { id: 'build', phase: 'checking', partsPlaced: 1 },
+      parts: [{ ts0: 0, s: 1, u: 2, h: 3, radius: 1 }],
+    });
+    const denied = (id: number) => expect(scope.posted).toContainEqual({
+      v: PROTOCOL_VERSION, type: 'sidekickBuildCapture', id, webps: null,
+    });
+    try {
+      send({
+        type: 'init', flags, quality: 'low', dpr: 1, canvas: { width: 800, height: 400 },
+        snapshots: { input: null, view: null }, worldgen: [], snapshotPort: snap.port2, obs: telemetry.port2,
+      });
+      request(0);
+      await vi.waitFor(() => expect(handle.renderer).not.toBeNull());
+      denied(0);
+      setRing(solo);
+      request(1, 'wrong-key');
+      setRing();
+      request(2);
+      setRing({ solo: false, pathname: '/' });
+      request(3);
+      setRing({ solo: true, pathname: '/w/shared' });
+      request(4);
+      await vi.waitFor(() => [1, 2, 3, 4].forEach(denied));
+      expect(capture).not.toHaveBeenCalled();
+      setRing(solo);
+      request(5);
+      if (flags.length === 1) {
+        await vi.waitFor(() => denied(5));
+        expect(capture).not.toHaveBeenCalled();
+        return;
+      }
+      // A same-key replacement must revoke the old request even after returning to solo.
+      setRing();
+      setRing(solo);
+      await vi.waitFor(() => denied(5));
+      expect(capture).toHaveBeenCalledTimes(1);
+      capture.mockResolvedValueOnce(frame).mockImplementationOnce(async () => {
+        setRing({ solo: false, pathname: '/w/shared' });
+        return frame;
+      });
+      request(6);
+      request(7);
+      await vi.waitFor(() => { denied(6); denied(7); });
+      expect(capture).toHaveBeenCalledTimes(3);
+      expect(scope.transfers).toHaveLength(0);
+      setRing(solo);
+      request(8);
+      await vi.waitFor(() => expect(scope.transfers).toHaveLength(1));
+      expect(capture).toHaveBeenCalledTimes(5);
+      expect(capture).toHaveBeenLastCalledWith({ scale: 1, maxDim: 256 }, expect.any(Function));
+      const { webps } = scope.posted.at(-1) as { webps: ArrayBuffer[] };
+      expect(scope.posted.at(-1)).toMatchObject({ type: 'sidekickBuildCapture', id: 8 });
+      expect(webps).toEqual([expect.any(ArrayBuffer), expect.any(ArrayBuffer)]);
+      expect(webps[0]).not.toBe(webps[1]);
+      expect(scope.transfers[0]?.[0]).toBe(webps[0]);
+      expect(scope.transfers[0]?.[1]).toBe(webps[1]);
+    } finally {
+      handle.stop();
+      stopObs();
+      for (const channel of [snap, telemetry]) { channel.port1.close(); channel.port2.close(); }
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('answers captureForSidekick with WebP sidekickCapture reply + transfer and tracks setQuality tier', async () => {
     stubOffscreenWebp();
