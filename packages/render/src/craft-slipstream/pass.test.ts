@@ -442,7 +442,7 @@ describe('CraftSlipstreamPass (Node unit)', () => {
       const noComments = src.replace(/\/\/[^\n]*/g, '');
       expect(noComments).toContain('@location(0) uv: cs_vec2,');
       expect(noComments).toContain('@location(1) color: cs_vec3,');
-      expect(noComments).toContain('@location(2) @interpolate(flat) mode: cs_f,');
+      expect(noComments).toContain('@location(2) @interpolate(flat, either) mode: cs_f,');
       expect(noComments).toContain('fn csSafeF16Vec3(rgb: vec3<f32>, maxVal: f32) -> cs_vec3');
       expect(noComments).toContain(
         'fn csPalette(tierId: f32, isBoostRing: bool, axialFrac: cs_f) -> cs_vec3',

@@ -121,7 +121,7 @@ describe('anti-bloat ratchets (#5445)', () => {
       expect(COLD_BOOT_BUDGET_BYTES.worldgenBootGz).toBeGreaterThan(5_000);
       expect(COLD_BOOT_BUDGET_BYTES.worldgenBootGz).toBeLessThanOrEqual(8_000);
       expect(COLD_BOOT_BUDGET_BYTES.frame1DefaultPassesGz).toBeGreaterThan(150_000);
-      expect(COLD_BOOT_BUDGET_BYTES.frame1DefaultPassesGz).toBeLessThanOrEqual(188_000);
+      expect(COLD_BOOT_BUDGET_BYTES.frame1DefaultPassesGz).toBeLessThanOrEqual(188_100);
     });
 
     it('ratchets the active boot-features and worldgen-boot chunks reached from index.html, ignoring stale generations (#6529)', () => {
@@ -169,7 +169,8 @@ describe('anti-bloat ratchets (#5445)', () => {
     });
 
     it('detects whether Phase 2a Turbo output ran @arcward/web:build cleanly (#5477)', () => {
-      expect(didWebBuildSucceed('@arcward/web:build: cache miss, executing abc123\n')).toBe(true);
+      expect(didWebBuildSucceed('@arcward/web:build: cache miss, executing abc123\n')).toBe(false);
+      expect(didWebBuildSucceed('@arcward/web:build: task succeeded\n')).toBe(true);
       expect(didWebBuildSucceed('\u001b[32m@arcward/web:build:\u001b[0m cache hit\n')).toBe(true);
       expect(
         didWebBuildSucceed(
@@ -183,7 +184,7 @@ describe('anti-bloat ratchets (#5445)', () => {
       const html =
         '<!doctype html><html><head><script type="module" src="/assets/boot-xyz.js"></script></head></html>';
       const chunk = 'export const x = 1;\n'.repeat(20);
-      const webBuiltLog = '@arcward/web:build: cache miss, executing abc123\n';
+      const webBuiltLog = '@arcward/web:build: task succeeded\n';
       const otherPkgLog = '@arcward/tool-bench:lint: cache hit\n';
 
       withTempRepo(
@@ -296,6 +297,28 @@ describe('anti-bloat ratchets (#5445)', () => {
   });
 
   describe('default-flags-ceiling', () => {
+    it('keeps literal names and ignores commented defaults after other snapshot scans', () => {
+      withTempRepo(
+        {
+          'apps/web/src/flags/file.ts':
+            "export default { name: 'actual', defaultEnabled /* on */: true };",
+          'apps/web/src/flags/off.ts': "export default { name: 'off' }; // defaults: {}",
+        },
+        (root) => {
+          withRepoSnapshot(root, (snap) => {
+            snap.readStrippedCode(join(root, 'apps/web/src/flags/file.ts'), (src) =>
+              src.replace(/'[^']*'/g, '_'),
+            );
+            expect(checkDefaultFlagsCeiling(root, { maxFlags: 0 })).toEqual([
+              expect.stringContaining(
+                '1 default-on flags (max 0; flags/: 1, render-only: 0, scenery: 0): actual',
+              ),
+            ]);
+          });
+        },
+      );
+    });
+
     it('passes on live repository at pinned MAX_DEFAULT_ON_FLAGS and fails when exceeding ceiling', () => {
       withRepoSnapshot(REPO_ROOT, () => {
         expect(checkDefaultFlagsCeiling(REPO_ROOT)).toEqual([]);

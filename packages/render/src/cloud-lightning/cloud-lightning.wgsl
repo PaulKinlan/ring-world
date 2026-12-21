@@ -32,7 +32,7 @@ struct VOut {
   // x: u (0..1), y: v (0 = top anvil crown, 1 = lower storm belly), z: swellGain, w: warmMix
   @location(0) uvSwellWarm: clvec4,
   // x: anvilBias, y: lobeShift, z: phaseRad, w: distFade
-  @location(1) @interpolate(flat) cellMeta: clvec4,
+  @location(1) @interpolate(flat, either) cellMeta: clvec4,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;

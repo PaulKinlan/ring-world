@@ -30,7 +30,7 @@ struct VOut {
   // z: density * distanceFade, w: mieForward (0..1)
   @location(0) uvDensMie: cvvec4,
   // x: phase01, y: streakFreq, z: rainIntensity, w: reserved
-  @location(1) @interpolate(flat) streakInfo: cvvec4,
+  @location(1) @interpolate(flat, either) streakInfo: cvvec4,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;

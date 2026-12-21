@@ -14,12 +14,13 @@ import type {
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
+import { allFlags, type FeatureFlag, flagsOn } from '../skeleton/flags.ts';
 import { createOnDeviceBrain } from './brain/index.ts';
 import type { BrainToolSet, SidekickBrain, SidekickPlanImage, ToolCall } from './brain/types.ts';
 import {
   collectCandidateRefs,
   type ModelContextRegisterLike,
-  mapMaterialToCardSurface,
+  projectCardRefs,
   projectSidekickRenderState,
   registerSidekickWebMcp,
   resolveSidekickModelContext,
@@ -53,6 +54,8 @@ export interface SidekickBootOptions {
   readonly captureTimeoutMs?: number;
   /** Optional reduced-motion override for render state projections. */
   readonly reducedMotion?: boolean;
+  /** Optional registered flag list override (defaults to `allFlags()`). */
+  readonly registeredFlags?: readonly FeatureFlag[];
   /** Optional hook notified when a handoff preference toggle is requested in the HUD. */
   readonly onHandoffChange?: (enabled: boolean) => void;
 }
@@ -114,6 +117,12 @@ export function attachSidekick(app: App, options: SidekickBootOptions = {}): Sid
   // The address can change in place. Never request shared pixels or pass a late
   // solo reply to a shared plan, even with a custom brain (#6854).
   const isSharedWorld = () => sharedWorld || app.address.shared === true;
+  // Resolve sidekick-build through the single flag registry (`allFlags`/`flagsOn`) so an
+  // unregistered bare URL token cannot activate a hidden feature before #7205/#7249 registers it.
+  const hasSidekickBuild = () =>
+    flagsOn(app.flags, options.registeredFlags ?? allFlags()).some(
+      (flag) => flag.name === 'sidekick-build',
+    );
   const enableCapture = options.enableCapture !== false;
   const reducedMotion = isReducedMotionPreferred(options.reducedMotion);
 
@@ -449,13 +458,7 @@ export function attachSidekick(app: App, options: SidekickBootOptions = {}): Sid
         mode: liveState.mode,
         status: liveState.status,
       },
-      refs: resolvedRefs.slice(0, 6).map((r) => ({
-        ref: r.ref,
-        radiusM: r.radiusM,
-        slopeDeg: r.slopeDeg,
-        surface: mapMaterialToCardSurface(r.surface),
-        ...(r.featureKind !== undefined ? { featureKind: r.featureKind } : {}),
-      })),
+      refs: projectCardRefs(resolvedRefs, hasSidekickBuild()),
       perception: [],
       packs: { digHeld: true },
     };
@@ -476,7 +479,7 @@ export function attachSidekick(app: App, options: SidekickBootOptions = {}): Sid
     const commandId = nextId('cmd');
 
     try {
-      const candidateRefs = collectCandidateRefs(text);
+      const candidateRefs = collectCandidateRefs(text, { includeSelected: hasSidekickBuild() });
       const [resolvedRefs, image] = await Promise.all([
         requestRefs(candidateRefs, signal),
         requestCapture(signal),

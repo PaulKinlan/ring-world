@@ -97,7 +97,35 @@ describe('render/building WAT/WASM batch packer & mesh builder', () => {
     }
   });
 
-  it('matches scalar TS buildAllBuildingMeshes across all 5 parts within <= 1e-5', () => {
+  it.each([true, false])(
+    'packs all kind buckets and three distinct finishes (scalar=%s)',
+    (scalar) => {
+      setBuildingWasmDisabled(scalar);
+      const n = 60;
+      const batch = {
+        ringKey: 'finishes',
+        count: n,
+        s: new Float64Array(n),
+        u: new Float64Array(n),
+        h: new Float32Array(n),
+        yawRad: new Float32Array(n),
+        partKindId: Uint8Array.from({ length: n }, (_, i) => i % 20),
+        mat: Uint8Array.from({ length: n }, (_, i) => Math.floor(i / 20)),
+      };
+      const scratch = createBuildingPackScratch(n);
+      expect(packBuildingBatchInto(batch, { ts0: 0, s: 0, u: 0, h: 0 }, 10000, scratch)).toBe(n);
+      expect(Array.from(scratch.partCounts)).toEqual(Array(20).fill(3));
+      const packed = scratch.instanceData;
+      for (let i = 0; i < 20; i++) {
+        const off = i * 3 * BUILDING_INSTANCE_FLOATS;
+        expect(packed[off + 12]).toBe(i);
+        expect(packed[off + 16 + 9]).toBeGreaterThan(packed[off + 16 + 8] ?? 0);
+        expect(packed[off + 32 + 8]).toBeGreaterThan(packed[off + 32 + 9] ?? 0);
+      }
+    },
+  );
+
+  it('matches scalar TS buildAllBuildingMeshes across all parts within <= 1e-5', () => {
     setBuildingWasmDisabled(false);
     const wasmBuilt = buildAllBuildingMeshes();
 
@@ -223,7 +251,7 @@ describe('render/building WAT/WASM batch packer & mesh builder', () => {
     const emptyBatch = { ...simBatch, count: 0 };
     setBuildingWasmDisabled(false);
     expect(packBuildingBatchInto(emptyBatch, simCam, 1000, scratchW)).toBe(0);
-    expect(Array.from(scratchW.partCounts)).toEqual([0, 0, 0, 0, 0]);
+    expect(Array.from(scratchW.partCounts)).toEqual([0, 0, 0, 0, 0, ...Array(15).fill(0)]);
     expect(
       packBuildingBatchInto(simBatch, { ts0: 0, s: Number.NaN, u: 0, h: 0 }, 1000, scratchW),
     ).toBe(0);
@@ -264,8 +292,8 @@ describe('render/building WAT/WASM batch packer & mesh builder', () => {
     const prevT = packBuildingBatchInto(previewBatch, simCam, debugRing().circumferenceM, scratchT);
     expect(prevW).toBe(6);
     expect(prevT).toBe(6);
-    expect(Array.from(scratchW.partCounts)).toEqual([1, 1, 0, 1, 0]);
-    expect(Array.from(scratchW.ghostCounts)).toEqual([0, 1, 1, 0, 1]);
+    expect(Array.from(scratchW.partCounts)).toEqual([1, 1, 0, 1, 0, ...Array(15).fill(0)]);
+    expect(Array.from(scratchW.ghostCounts)).toEqual([0, 1, 1, 0, 1, ...Array(15).fill(0)]);
     expect(Array.from(scratchW.partCounts)).toEqual(Array.from(scratchT.partCounts));
     expect(Array.from(scratchW.ghostCounts)).toEqual(Array.from(scratchT.ghostCounts));
     expect(Array.from(scratchW.ghostOffsets)).toEqual(Array.from(scratchT.ghostOffsets));
@@ -291,7 +319,7 @@ describe('render/building WAT/WASM batch packer & mesh builder', () => {
     expect(
       packBuildingBatchInto(shortPreviewBatch, simCam, debugRing().circumferenceM, scratchW),
     ).toBe(6);
-    expect(Array.from(scratchW.ghostCounts)).toEqual([1, 1, 0, 0, 0]);
+    expect(Array.from(scratchW.ghostCounts)).toEqual([1, 1, 0, 0, 0, ...Array(15).fill(0)]);
   });
 
   it('bounds linear memory statically at 8 pages (-50% vs 16), disposes on idle, and handles chunked >4096 batches (#5830)', () => {

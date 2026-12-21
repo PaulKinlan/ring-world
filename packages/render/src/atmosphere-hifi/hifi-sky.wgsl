@@ -75,11 +75,11 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) ray: vec3<f32>,
   // x: ringR, y: 1/max(ringR, 1.0)
-  @location(1) @interpolate(flat) ringScale: vec2<f32>,
+  @location(1) @interpolate(flat, either) ringScale: vec2<f32>,
   // xyz: rayDx, w: dot(rayDx, rayDx)
-  @location(2) @interpolate(flat) rayDxLen: vec4<f32>,
+  @location(2) @interpolate(flat, either) rayDxLen: vec4<f32>,
   // xyz: rayDy, w: dot(rayDy, rayDy)
-  @location(3) @interpolate(flat) rayDyLen: vec4<f32>,
+  @location(3) @interpolate(flat, either) rayDyLen: vec4<f32>,
 };
 
 struct HskyStarEval {

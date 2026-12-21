@@ -47,7 +47,7 @@ struct VOut {
   // xy: (segT, vHeight), z: intensity, w: sheetPulse
   @location(0) uvIntPulse: rlvec4,
   // x: paletteId, y: phase (turns)
-  @location(1) @interpolate(flat) palPhase: vec2<f32>,
+  @location(1) @interpolate(flat, either) palPhase: vec2<f32>,
 };
 
 fn lightningPaletteColor(paletteId: f32, vHeight: rlf16) -> rlvec3 {

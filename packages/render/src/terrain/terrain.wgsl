@@ -107,7 +107,7 @@ struct VOut {
   // w: unwrapped Option B cylinder strip-pair coordinate `sNorm * bandPairs` (0 on open rings & Option A)
   @location(4) waterState: vec4<f32>,
   // x: resident layer, y: packedParent bitfield
-  @location(5) @interpolate(flat) layerInfo: vec2<u32>,
+  @location(5) @interpolate(flat, either) layerInfo: vec2<u32>,
   // Camera-relative tangent (ds, du) in metres for exact digging cutout discard (DCE'd when !TER_HAS_DIG_CUTOUT)
   @location(6) digSU: vec2<f32>,
   // x: rimFaceSign (+1 North rim skirt bottom, -1 South rim skirt bottom, 0 elsewhere),

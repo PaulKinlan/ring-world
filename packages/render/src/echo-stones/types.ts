@@ -399,7 +399,7 @@ const FLUTE_SIDES = 12;
  * - 12-flute beveled crystalline resonator crown (`z = 1.07..1.72 m`, `accent = 1.0`)
  * - sculpted lathed cap finial (`z = 1.705..1.88 m`, `accent = 0.2`)
  *
- * Each material part is flushed independently so `@interpolate(flat)` albedo/emissive attributes
+ * Each material part is flushed independently so `@interpolate(flat, either)` albedo/emissive attributes
  * stay uniform per triangle and smooth normals never bleed across material boundaries.
  */
 export function buildEchoStoneMesh(): EchoStoneMeshData {

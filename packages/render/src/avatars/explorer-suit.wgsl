@@ -47,7 +47,7 @@ struct SuitVOut {
   // x: matId, y: ao, z: edgeWear, w: distCam
   @location(3) masksDist: vec4<f32>,
   // x: isAgent (0|1), y: hue, z: alpha, w: pulsePhase
-  @location(4) @interpolate(flat) agentHue: avvec4,
+  @location(4) @interpolate(flat, either) agentHue: avvec4,
 };
 
 fn rotAroundX(v: vec3<f32>, pivot: vec3<f32>, angle: f32) -> vec3<f32> {

@@ -32,8 +32,8 @@ struct EcologyUniforms {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: ecovec2,
-  @location(1) @interpolate(flat) color: ecovec3,
-  @location(2) @interpolate(flat) shape: ecof16,
+  @location(1) @interpolate(flat, either) color: ecovec3,
+  @location(2) @interpolate(flat, either) shape: ecof16,
 };
 
 fn ecoSafeF16Vec3(rgb: vec3<f32>, maxVal: f32) -> ecovec3 {

@@ -28,6 +28,11 @@ import type {
   SidekickState,
   SidekickTask,
 } from './sidekick.ts';
+import type {
+  SidekickBuildJobMessage,
+  SidekickJobStateMessage,
+  SidekickJobStopMessage,
+} from './sidekick-build/index.ts';
 import type { WaterKind } from './water.ts';
 import type { MaterialId, OverviewData, TileData } from './worldgen.ts';
 
@@ -248,6 +253,10 @@ export type MainToSim =
   | M<'resolveRefs', SidekickAddress & { id: number; refs: readonly SidekickRef[] }>
   | M<'sidekickSnapshotRequest', SidekickAddress & { id: number }>
   | M<'sidekickRestore', { snapshot: SidekickSnapshot }>
+  /** One streamed build step (place or modify) behind `?flags=sidekick-build` (77 §§1–2, #7187). */
+  | SidekickBuildJobMessage
+  /** Stop a build job; parts already placed stay (77 §1). */
+  | SidekickJobStopMessage
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -344,6 +353,8 @@ export type SimToMain =
   | M<'hullWalkState', HullWalkUpdate>
   | M<'sidekickState', SidekickState>
   | M<'sidekickEvent', SidekickEvent>
+  /** Build job phase and progress for the owner's job card (77 §1, #7187). */
+  | SidekickJobStateMessage
   /** Echo the matching request id for bindings and snapshots. */
   | M<'refsResolved', SidekickAddress & { id: number; refs: readonly ResolvedSidekickRef[] }>
   | M<'sidekickSnapshot', { id: number; snapshot: SidekickSnapshot }>;
@@ -485,6 +496,8 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   resolveRefs: true,
   sidekickSnapshotRequest: true,
   sidekickRestore: true,
+  sidekickBuildJob: true,
+  sidekickJobStop: true,
   view: true,
   survey: true,
   pathDone: true,
@@ -497,6 +510,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   hullWalkState: true,
   sidekickState: true,
   sidekickEvent: true,
+  sidekickJobState: true,
   refsResolved: true,
   sidekickSnapshot: true,
   obs: true,

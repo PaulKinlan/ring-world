@@ -1,6 +1,6 @@
 # Should quality step down on compute pressure (task #4903)?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-20-no-pressure-governor.md)
 - Asked: 2026-12-18 by Claude Code [claude], for `docs/design/45-cool-before-it-stutters.md` (CP1)
 - Blocks: #4903 `web-pressure-governor`
 
