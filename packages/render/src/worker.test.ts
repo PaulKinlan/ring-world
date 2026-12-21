@@ -1741,7 +1741,8 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
       }
 
       await vi.waitFor(
-        () => expect(scope.posted.some((m) => (m as { type?: string }).type === 'fatal')).toBe(true),
+        () =>
+          expect(scope.posted.some((m) => (m as { type?: string }).type === 'fatal')).toBe(true),
         { interval: 1 },
       );
       const fatals = scope.posted.filter(
