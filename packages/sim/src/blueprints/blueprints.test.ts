@@ -11,6 +11,7 @@ import { BUILDING_PART_KINDS } from '../building/types.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import { createFlatGround } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
+import { setLandPermissions } from '../core/land-permissions.ts';
 import { checkSite, instantiateBlueprint, type SiteOptions, validateBlueprint } from './index.ts';
 
 const part = { kind: 'timber-beam', s: 0, u: 0, h: 0, rot: 0 } as const;
@@ -25,6 +26,20 @@ function site(flags = ['building', 'sidekick', 'sidekick-build']) {
   setPlayerGround(world, createFlatGround(C, 0));
   return world;
 }
+
+it('uses a ring- and player-bound shared snapshot, including empty seam cells', () => {
+  const world = site(['building','sidekick','sidekick-build','shared-edits']);
+  const snapshot = {ringKey:'test',owner:'pilot',denied:[{ts0:0,s:0,u:101.5,halfM:0.5}]};
+  const check = (owner = 'pilot') => checkSite(world,plan,anchor,owner,options);
+  expect(setLandPermissions(world,'test',snapshot)).toBe(true);
+  expect(check()).toMatchObject({reason:'claimed'});
+  expect(setLandPermissions(world,'test',{...snapshot,denied:[]})).toBe(true);
+  expect(check().ok).toBe(true);
+  expect(check('stranger')).toMatchObject({reason:'claimed'});
+  expect(setLandPermissions(world,'other',snapshot)).toBe(false);
+  expect(check()).toMatchObject({reason:'claimed'});
+  expect(setLandPermissions(world,'test',{...snapshot,denied:[{}]})).toBe(false);
+});
 
 it('bounds untrusted records and rejects hidden oversized layouts', () => {
   expect(validateBlueprint(plan).ok).toBe(true);
