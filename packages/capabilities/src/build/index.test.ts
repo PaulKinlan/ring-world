@@ -103,6 +103,32 @@ it('rejects unbound text, malformed modifications and invalid blueprints before 
   expect(submit).not.toHaveBeenCalled();
 });
 
+it('rejects out-of-range edits and materials rather than clamping them into other requests', async () => {
+  submit.mockClear();
+  for (const edit of [
+    { op: 'taller', cells: 22 },
+    { op: 'shorter', cells: 9e15 },
+    { op: 'wider', cells: 33 },
+    { op: 'wider', cells: 0 },
+    { op: 'swap_material', mat: 3 },
+  ])
+    await expect(execute('modify', { target, ...edit })).rejects.toThrow();
+  await expect(
+    execute('place_blueprint', { at, blueprint: { ...blueprint, parts: [{ ...part, mat: -1 }] } }),
+  ).rejects.toThrow();
+  expect(submit).not.toHaveBeenCalled();
+  await execute('modify', { target, op: 'taller', cells: 21 });
+  await execute('modify', { target, op: 'wider', cells: 32 });
+  await execute('modify', { target, op: 'swap_material', mat: 2 });
+});
+
+it('matches the private library limit of 32 owner tags of 64 code units', async () => {
+  const tags = Array(32).fill('a'.repeat(64));
+  await execute('save', { tags });
+  await expect(execute('save', { tags: [...tags, 'extra'] })).rejects.toThrow();
+  await expect(execute('save', { tags: ['a'.repeat(65)] })).rejects.toThrow();
+});
+
 it('hands off validated requests without executing effects', async () => {
   for (const [key, args] of Object.entries(valid)) {
     if (key === 'describe') continue;

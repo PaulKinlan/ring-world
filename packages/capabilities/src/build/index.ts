@@ -1,7 +1,9 @@
 import {
   BLUEPRINT_GRID_M,
   BLUEPRINT_MAX_FOOTPRINT_M,
+  BLUEPRINT_MAX_HEIGHT_M,
   BLUEPRINT_MAX_PARTS,
+  BLUEPRINT_STEP_H_M,
   type BuildingPartKind,
   isBuildStep,
 } from '@arcward/core';
@@ -53,16 +55,16 @@ function strings(...values: string[]): Schema {
 const kind = strings(...kinds);
 const at = strings('@target', '@player');
 const integer: Schema = { type: 'integer' };
-// Every catalogue kind has three material slots; resizes stay within the 64 m footprint cap.
-const material: Schema = { type: 'integer', minimum: 0, maximum: 2 };
+// Enums reject invalid requests; minimum/maximum would silently clamp them.
+const material: Schema = { type: 'integer', enum: [0, 1, 2] };
+const maxVerticalCells = Math.floor(BLUEPRINT_MAX_HEIGHT_M / BLUEPRINT_STEP_H_M);
 const cells: Schema = {
   type: 'integer',
-  minimum: 1,
-  maximum: BLUEPRINT_MAX_FOOTPRINT_M / BLUEPRINT_GRID_M,
+  enum: Array.from({ length: BLUEPRINT_MAX_FOOTPRINT_M / BLUEPRINT_GRID_M }, (_, i) => i + 1),
 };
 const tags: Schema = {
   type: 'array',
-  maxItems: 16,
+  maxItems: 32,
   items: { type: 'string', minLength: 1, maxLength: 64 },
   description: 'Private tags supplied by the owner only.',
 };
@@ -124,8 +126,11 @@ function id(value: unknown): boolean {
 }
 function checkRequest(name: Edit | 'build.save', args: Args) {
   if (name === 'build.modify') {
-    if (Object.keys(args).length !== 3 || !isBuildStep({ ...args, kind: 'modify' }))
+    const step = { ...args, kind: 'modify' } as const;
+    if (Object.keys(args).length !== 3 || !isBuildStep(step))
       throw new TypeError('Invalid modification');
+    if ((step.op === 'taller' || step.op === 'shorter') && step.cells > maxVerticalCells)
+      throw new TypeError('Resize exceeds blueprint height');
   }
   if (name === 'build.place_blueprint' && !isBuildStep({ ...args, kind: 'place' }))
     throw new TypeError('Invalid blueprint placement');
