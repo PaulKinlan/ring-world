@@ -1563,7 +1563,25 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
     }
   });
 
-  it('tears down rAF loop, listeners, snapshotPort, and renderer when onFatal fires after start() (#7221)', async () => {
+  it('tears down rAF loop, listeners, snapshotPort, and renderer when onFatal fires after start() (#7221)', () =>
+    checkFatalLosses(
+      'destroyed',
+      'Device was destroyed.',
+      'GPU device lost 4 times; last: destroyed Device was destroyed.',
+    ));
+
+  it('keeps the initial instance loss when replacement devices report destruction (#7407)', () =>
+    checkFatalLosses(
+      'unknown',
+      'A valid external Instance reference no longer exists.',
+      'GPU device lost 4 times; first: unknown A valid external Instance reference no longer exists. (last: destroyed Device was destroyed.)',
+    ));
+
+  async function checkFatalLosses(
+    firstReason: GPUDeviceLostReason,
+    firstMessage: string,
+    expected: string,
+  ) {
     const scope = makeFakeScope() as ReturnType<typeof makeFakeScope> & {
       requestAnimationFrame: (cb: (t: number) => void) => number;
       cancelAnimationFrame: (id: number) => void;
@@ -1717,8 +1735,8 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
       for (let i = 0; i < 4; i++) {
         await vi.waitFor(() => expect(lostTriggers.length).toBe(i + 1));
         lostTriggers[i]?.({
-          reason: 'destroyed',
-          message: 'Device was destroyed.',
+          reason: i === 0 ? firstReason : 'destroyed',
+          message: i === 0 ? firstMessage : 'Device was destroyed.',
         } as GPUDeviceLostInfo);
       }
 
@@ -1732,9 +1750,7 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
         reason: string;
       }>;
       expect(fatals).toHaveLength(1);
-      expect(fatals[0]?.reason).toBe(
-        'GPU device lost 4 times; last: destroyed Device was destroyed.',
-      );
+      expect(fatals[0]?.reason).toBe(expected);
       expect(deviceNum).toBe(4);
       expect(handle.renderer).toBeNull();
       expect(rafQueue.size).toBe(0);
@@ -1762,5 +1778,5 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
       obsCh.port1.close();
       obsCh.port2.close();
     }
-  });
+  }
 });
