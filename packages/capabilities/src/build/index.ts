@@ -54,11 +54,11 @@ const kind = strings(...kinds);
 const at = strings('@target', '@player');
 const integer: Schema = { type: 'integer' };
 // Every catalogue kind has three material slots; resizes stay within the 64 m footprint cap.
-const material: Schema = { type: 'integer', minimum: 0, maximum: 2 };
+// Enums, not min/max: validateArgs clamps numeric bounds, and these must be refused, not remapped.
+const material: Schema = { type: 'integer', enum: [0, 1, 2] };
 const cells: Schema = {
   type: 'integer',
-  minimum: 1,
-  maximum: BLUEPRINT_MAX_FOOTPRINT_M / BLUEPRINT_GRID_M,
+  enum: Array.from({ length: BLUEPRINT_MAX_FOOTPRINT_M / BLUEPRINT_GRID_M }, (_, i) => i + 1),
 };
 const tags: Schema = {
   type: 'array',
