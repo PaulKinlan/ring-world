@@ -13,3 +13,7 @@ of `@arcward/capabilities` (lockfile updated) and exported `buildCapabilities` a
 instead of a new `local` value: design 77's table says "local", but the registry's vocabulary
 from design 39 has no such value and widening it would ripple into the collector catalogue and
 the brain policy. Fixing the effect cleared the TS2322 and the failing check.
+
+2026-12-21, after independent review: `build.place_blueprint` no longer accepts `tags` (on a
+placement they come from the caller, not the owner; a test refuses them). `cells` is bounded
+1..32 (the 64 m footprint cap) and `mat` 0..2 (three material slots per kind).

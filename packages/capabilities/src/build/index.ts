@@ -53,6 +53,13 @@ function strings(...values: string[]): Schema {
 const kind = strings(...kinds);
 const at = strings('@target', '@player');
 const integer: Schema = { type: 'integer' };
+// Every catalogue kind has three material slots; resizes stay within the 64 m footprint cap.
+const material: Schema = { type: 'integer', minimum: 0, maximum: 2 };
+const cells: Schema = {
+  type: 'integer',
+  minimum: 1,
+  maximum: BLUEPRINT_MAX_FOOTPRINT_M / BLUEPRINT_GRID_M,
+};
 const tags: Schema = {
   type: 'array',
   maxItems: 16,
@@ -66,7 +73,7 @@ const part = object(
     u: integer,
     h: integer,
     rot: { type: 'integer', enum: [0, 1, 2, 3] },
-    mat: integer,
+    mat: material,
   },
   ['kind', 's', 'u', 'h', 'rot'],
 );
@@ -86,7 +93,7 @@ const blueprint = object(
         ),
       },
     },
-    tags,
+    // No tags: on a placement they would come from the caller, not the owner (77 §4).
   },
   ['v', 'parts', 'footprintM'],
 );
@@ -103,9 +110,9 @@ const modify = object(
   {
     target: strings('@selected'),
     op: strings(...Object.keys(parameter)),
-    cells: integer,
+    cells,
     turns: { type: 'integer', enum: [1, 2, 3] },
-    mat: integer,
+    mat: material,
     group: kind,
   },
   ['target', 'op'],
