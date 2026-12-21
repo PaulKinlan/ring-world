@@ -2,6 +2,7 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../../keyboard-guards.ts';
 import type { SharedRafHandle } from '../../shared/raf-loop.ts';
+import type { FeatureFlag } from '../../skeleton/flags.ts';
 import type { BuildAim } from '../aim.ts';
 import type { BuildingAudioCreator } from '../audio.ts';
 import type { BuildingBiomeMaterialHint } from '../biome-hints.ts';
@@ -48,7 +49,7 @@ export interface BuildingBridgeController {
   getEnclosure(): BuildingEnclosureDetail;
   getBiomeHint(): BuildingBiomeMaterialHint;
   getStripInfo(): BuildingOptionBStripInfo;
-  placePartAt(kind: BuildingPartKind, rawPos: RingPos, yawDeg?: number): boolean;
+  placePartAt(kind: BuildingPartKind, rawPos: RingPos, yawDeg?: number, mat?: number): boolean;
   /** Places the selected part where the player is aiming (#4832). False when it is blocked. */
   placeAtAim(): boolean;
   /** Where the selected part would go right now, and whether it can. */
@@ -73,6 +74,8 @@ export interface BuildingBridgeController {
 }
 
 export interface AttachBuildingOptions {
+  /** Override the discovered page registry for isolated bridge fixtures. */
+  readonly registeredFlags?: readonly FeatureFlag[];
   readonly doc?: Document;
   readonly win?: Window;
   readonly store?: BuildingStore;
@@ -103,6 +106,8 @@ interface BuildingCompletedMove {
 export interface BuildingBridgeState {
   stopped: boolean;
   panelOpen: boolean;
+  readonly choices: readonly BuildingPartKind[];
+  selectedMat: number | undefined;
   selectedPart: BuildingPartKind;
   snapEnabled: boolean;
   yawDeg: number;
@@ -334,6 +339,8 @@ export function formatPartShortName(kind: BuildingPartKind): string {
       return 'Alloy Strut';
     case 'shelter-beacon':
       return 'Hearth Beacon';
+    default:
+      return kind.replaceAll('-', ' ');
   }
 }
 

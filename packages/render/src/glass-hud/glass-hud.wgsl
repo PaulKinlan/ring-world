@@ -42,7 +42,7 @@ struct GlassVOut {
   @location(1) screenUv: vec2<f32>,
   // Local pixel position relative to panel center (f32)
   @location(2) localPx: vec2<f32>,
-  @location(3) @interpolate(flat) slot: u32,
+  @location(3) @interpolate(flat, either) slot: u32,
 };
 
 fn ghCorner(vid: u32) -> vec2<f32> {

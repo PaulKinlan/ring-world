@@ -48,12 +48,12 @@ struct FrameVOut {
   @builtin(position) pos: vec4<f32>,
   // uv in [0, 1]^2 across full viewport (x: left->right, y: bottom->top)
   @location(0) uv: vec2<f32>,
-  @location(1) @interpolate(flat) sunLAa: vec4<f32>,
-  @location(2) @interpolate(flat) sunKeyVis: vec4<f32>,
-  @location(3) @interpolate(flat) skyFillPulse: vec4<f32>,
-  @location(4) @interpolate(flat) groundBounceCr: vec4<f32>,
-  @location(5) @interpolate(flat) rollSrWash: vec4<f32>,
-  @location(6) @interpolate(flat) sunHWrap: vec4<f32>,
+  @location(1) @interpolate(flat, either) sunLAa: vec4<f32>,
+  @location(2) @interpolate(flat, either) sunKeyVis: vec4<f32>,
+  @location(3) @interpolate(flat, either) skyFillPulse: vec4<f32>,
+  @location(4) @interpolate(flat, either) groundBounceCr: vec4<f32>,
+  @location(5) @interpolate(flat, either) rollSrWash: vec4<f32>,
+  @location(6) @interpolate(flat, either) sunHWrap: vec4<f32>,
 };
 
 // 4 perimeter strip rects in full-screen UV (x0, y0, x1, y1), y=0 bottom, y=1 top:
@@ -772,7 +772,7 @@ fn evalCraftTrailAlphaAndCore(
 struct TrailVOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) localUv: vec2<f32>,
-  @location(1) @interpolate(flat) colorAlpha: vec4<f32>,
+  @location(1) @interpolate(flat, either) colorAlpha: vec4<f32>,
 };
 
 @vertex

@@ -32,7 +32,7 @@ struct VOut {
   // z: density * distFade, w: mieForward (0..1)
   @location(0) uvDensMie: cmvec4,
   // x: phase01, y: curlFreq, zw: reserved
-  @location(1) @interpolate(flat) curlInfo: cmvec4,
+  @location(1) @interpolate(flat, either) curlInfo: cmvec4,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;

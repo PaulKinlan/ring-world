@@ -285,8 +285,8 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
       expect(noComments).toContain('const AVATAR_HDR_CAP: f32 = 2.4;');
       expect(noComments).toContain('fn clampAvatarHdr(rgb: vec3<f32>) -> vec3<f32>');
       expect(noComments).toContain('@location(0) uv: avvec2,');
-      expect(noComments).toContain('@location(1) @interpolate(flat) color: avvec3,');
-      expect(noComments).toContain('@location(2) @interpolate(flat) info: avvec4,');
+      expect(noComments).toContain('@location(1) @interpolate(flat, either) color: avvec3,');
+      expect(noComments).toContain('@location(2) @interpolate(flat, either) info: avvec4,');
       expect(noComments).toContain(
         'let baseH = clamp(in.color, avvec3(avf16(0.0)), avvec3(avf16(64.0)));',
       );

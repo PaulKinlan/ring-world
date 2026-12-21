@@ -201,7 +201,7 @@ describe('LangmuirFoamPass (?flags=langmuir-foam)', () => {
     for (const src of [f32Wgsl, f16Wgsl]) {
       const stripped = stripWgslComments(src);
       expect(src).toContain('cylinderCamRelPos');
-      expect(src).toContain('@interpolate(flat) phases03: vec4<f32>');
+      expect(src).toContain('@interpolate(flat, either) phases03: vec4<f32>');
       expect(src).toContain('foamLit: lfvec4');
       expect(src).toContain('specLit: lfvec4');
       expect(stripped).not.toContain('discard;');

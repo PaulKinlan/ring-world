@@ -30,7 +30,11 @@ modular building parts, the ring foundation as an undiggable floor.
 
 Raw WebGPU is a hard requirement (Paul, 2026-12-09). Arcward keeps its own renderer for
 everything, models included; no rendering engine is added (decision
-`2026-12-09-own-renderer-for-models`, which follows 0012).
+`2026-12-09-own-renderer-for-models`, which follows 0012). On 2026-12-20 Paul accepted a narrow
+fallback amendment (decision `2026-12-19-non-webgpu-mobile-fallback`, design 78): an in-house,
+lazy-loaded raw WebGL2 mobile traversal fallback (`@arcward/render-webgl2`, 0 B on WebGPU boot,
+still zero third-party rendering engines) for devices where WebGPU cannot obtain an adapter or
+device.
 
 ## D6. Language for world generation: decided
 

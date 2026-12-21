@@ -38,7 +38,7 @@ struct OneillMirrorGlintUniforms {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) rawDir: vec3<f32>,
-  @location(1) @interpolate(flat) phases: vec4<f32>,
+  @location(1) @interpolate(flat, either) phases: vec4<f32>,
 };
 
 fn wrapTauMG(x: f32) -> f32 {

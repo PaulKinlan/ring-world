@@ -78,20 +78,95 @@ describe('sidekick context card', () => {
     const card = buildContextCard({
       ...scene,
       packs: { digHeld: true },
-      refs: Array.from({ length: 6 }, (_, i) => ({
-        ...target,
-        ref: `feature:${i}` as const,
-        featureKind: 'waterfall' as const,
-      })),
+      refs: [
+        {
+          ...target,
+          ref: '@selected',
+          selected: { bounds: { sizeS: 6.4, sizeU: 4, heightM: 3.25 }, partCount: 14 },
+        },
+        ...Array.from({ length: 5 }, (_, i) => ({
+          ...target,
+          ref: `feature:${i}` as const,
+          featureKind: 'waterfall' as const,
+        })),
+      ],
       perception: Array.from({ length: 64 }, (_, i) => ({
         ...contact,
         id: String(i),
         distM: 64 - i,
       })),
     });
-    expect(card).toContain('feature:feature-6');
+    expect(card).toContain(
+      '@selected: 6 m circle, grass, slope 4 deg, build 6.4x4x3.3 m, 14 parts',
+    );
+    expect(card).toContain('feature:feature-5');
     expect(card).toContain(': 1 m,');
     expect(card).not.toContain(': 64 m,');
     expect(card.length).toBeLessThanOrEqual(1200);
+  });
+
+  it('projects @selected with numeric bounds and part count only, rejecting hostile or invalid summaries', () => {
+    const validSelected = { bounds: { sizeS: 2, sizeU: 0.35, heightM: 1.5 }, partCount: 1 };
+    const card = buildContextCard({
+      ...scene,
+      refs: [{ ...target, ref: '@selected', selected: validSelected }],
+    });
+    expect(card).toContain('@selected: 6 m circle, grass, slope 4 deg, build 2x0.4x1.5 m, 1 part');
+    expect(card).not.toContain(hostile);
+
+    const getterSelected = Object.defineProperty(
+      { bounds: { sizeS: 4, sizeU: 4, heightM: 3 } },
+      'partCount',
+      { get: () => 2, enumerable: true },
+    );
+
+    for (const badRef of [
+      { ...target, ref: '@selected' },
+      { ...target, ref: '@target', selected: validSelected },
+      { ...target, ref: '@player', selected: validSelected },
+      { ...target, ref: '@place:camp', selected: validSelected },
+      { ...target, ref: 'feature:0/0/1', selected: validSelected },
+      { ...target, ref: '@selected', instanceId: 42, selected: validSelected },
+      { ...target, ref: '@selected', selected: { ...validSelected, instanceId: 42 } },
+      { ...target, ref: '@selected', selected: { ...validSelected, label: hostile } },
+      {
+        ...target,
+        ref: '@selected',
+        selected: { bounds: { ...validSelected.bounds, author: hostile }, partCount: 1 },
+      },
+      {
+        ...target,
+        ref: '@selected',
+        selected: { bounds: { sizeS: 0, sizeU: 2, heightM: 2 }, partCount: 1 },
+      },
+      {
+        ...target,
+        ref: '@selected',
+        selected: { bounds: { sizeS: -2, sizeU: 2, heightM: 2 }, partCount: 1 },
+      },
+      {
+        ...target,
+        ref: '@selected',
+        selected: { bounds: { sizeS: NaN, sizeU: 2, heightM: 2 }, partCount: 1 },
+      },
+      {
+        ...target,
+        ref: '@selected',
+        selected: { bounds: { sizeS: 1e100, sizeU: 2, heightM: 2 }, partCount: 1 },
+      },
+      { ...target, ref: '@selected', selected: { bounds: validSelected.bounds, partCount: 0 } },
+      { ...target, ref: '@selected', selected: { bounds: validSelected.bounds, partCount: 2.5 } },
+      {
+        ...target,
+        ref: '@selected',
+        selected: { bounds: validSelected.bounds, partCount: hostile },
+      },
+      { ...target, ref: '@selected', selected: Object.create(validSelected) },
+      { ...target, ref: '@selected', selected: getterSelected },
+    ]) {
+      expect(() => buildContextCard({ ...scene, refs: [badRef] } as CardInput)).toThrow(
+        /^Invalid context card$/,
+      );
+    }
   });
 });

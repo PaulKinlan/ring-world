@@ -45,9 +45,9 @@ struct FirelightVsOut {
   // Pre-unprojected z=0 clip-space ray so fragments avoid per-pixel mat4 multiplies.
   @location(0) clip0: vec4<f32>,
   // (lightPosRel.xyz, lightRadiusM)
-  @location(1) @interpolate(flat) lightPosRad: vec4<f32>,
+  @location(1) @interpolate(flat, either) lightPosRad: vec4<f32>,
   // (combustionGain, beaconGain, phaseTau, seed01)
-  @location(2) @interpolate(flat) lightMeta: vec4<f32>,
+  @location(2) @interpolate(flat, either) lightMeta: vec4<f32>,
 }
 
 fn safeFlNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {

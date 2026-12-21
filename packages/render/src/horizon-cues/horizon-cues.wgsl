@@ -41,9 +41,9 @@ struct VsOut {
   // Local billboard coordinates in `[-1, 1] x [-1, 1]`; kept f32 for exact silhouette smoothsteps.
   @location(0) uv: vec2<f32>,
   // x: shaderKind (0..5), y: gain, z: pulseOrFlap, w: phaseFrac
-  @location(1) @interpolate(flat) traits: hcvec4,
+  @location(1) @interpolate(flat, either) traits: hcvec4,
   // Linear cue tint RGB, w: atmospheric daylight factor
-  @location(2) @interpolate(flat) tint: hcvec4,
+  @location(2) @interpolate(flat, either) tint: hcvec4,
 }
 
 @vertex
