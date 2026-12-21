@@ -37,3 +37,8 @@ same pass (a job refused while waiting never appeared), and a job's Done or Part
 the moment it finished. A finished card now stays at least 6.4 s (the length of the done fade)
 before it can make room; a timer per finished card promotes the next waiting job when that time is
 up. New test: a job that fails while waiting is shown before it is dropped.
+
+Second review: the hold compared wall-clock time after a monotonic timer, so a slewed clock could
+leave a card ineligible with no timer left to retry. The timer now marks the card `seen` itself.
+A hovered or focused finished card is also kept (as its fade is paused) and frees its slot on
+focusout or pointerleave. Test covers the focused case and that dispose clears every timer.

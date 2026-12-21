@@ -76,13 +76,13 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
   /**
    * Make room by dropping the oldest finished card that has been seen for SEEN_MS; false when
    * none has. A card that just finished (or was just shown already finished) is never dropped, so
-   * its result and Undo stay readable even while other jobs wait.
+   * its result and Undo stay readable even while other jobs wait. A hovered or focused card is
+   * kept too, like the fade it pauses.
    */
   function makeRoom(): boolean {
     if (cards.size < 6) return true;
-    const now = Date.now();
     const finished = [...cards].find(
-      ([, card]) => card.finishedAt >= 0 && now - card.finishedAt >= SEEN_MS,
+      ([, card]) => card.seen && !card.row.matches(':hover, :focus-within'),
     );
     if (!finished) return false;
     finished[1].row.remove();
@@ -111,6 +111,12 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
     const action = doc.createElement('button');
     action.type = 'button';
     row.append(details);
+    // A seen card that was kept for hover or focus can make room once it loses both.
+    const release = () => {
+      if (cards.get(id)?.seen && overflow.size > 0) setTimeout(promote);
+    };
+    row.addEventListener('focusout', release);
+    row.addEventListener('pointerleave', release);
     row.addEventListener('animationend', (event) => {
       if (event.animationName === 'aw-job-fade' && cards.get(id)?.row === row) remove(id);
     });
@@ -118,7 +124,9 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
       row,
       taskId,
       finished: false,
-      finishedAt: -1,
+      /** Finished and on screen for SEEN_MS: its card may make room. Set by its timer only. */
+      seen: false,
+      timer: undefined as ReturnType<typeof setTimeout> | undefined,
       phase: 'waiting' as BuildJob['phase'],
       render({ phase, partsPlaced: placed, stepsSkipped }: Omit<BuildJob, 'request'>) {
         card.phase = phase;
@@ -132,13 +140,19 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
         row.classList.toggle('aw-job-done', done);
         const finished = done || phase === 'partial' || phase === 'failed' || phase === 'stopped';
         card.finished = finished;
-        if (!finished) card.finishedAt = -1;
-        else if (card.finishedAt < 0) {
-          card.finishedAt = Date.now();
+        if (!finished) {
+          card.seen = false;
+          if (card.timer !== undefined) clearTimeout(card.timer);
+          timers.delete(card.timer as ReturnType<typeof setTimeout>);
+          card.timer = undefined;
+        } else if (card.timer === undefined && !card.seen) {
           const timer = setTimeout(() => {
             timers.delete(timer);
+            card.timer = undefined;
+            card.seen = true;
             promote();
           }, SEEN_MS);
+          card.timer = timer;
           timers.add(timer);
         }
         const label = finished ? (placed > 0 ? 'Undo' : '') : 'Stop';

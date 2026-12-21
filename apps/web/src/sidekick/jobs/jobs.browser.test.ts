@@ -184,6 +184,27 @@ it('shows a job that finished while waiting off-list before dropping it', () => 
   expect(panel.textContent).toContain('Job 7');
 });
 
+it('keeps a focused finished card while jobs wait, then frees it on blur; dispose clears timers', () => {
+  vi.useFakeTimers();
+  const { jobs, panel } = mount();
+  for (let i = 0; i < 7; i++) jobs.enqueue(job(String(i)));
+  jobs.update({ ...job('0'), phase: 'partial', partsPlaced: 2 });
+  const undo = panel.querySelector<HTMLButtonElement>('li button');
+  assert(undo && undo.textContent === 'Undo');
+  undo.focus();
+  vi.advanceTimersByTime(6400);
+  expect(panel.textContent).toContain('Job 0');
+  expect(panel.textContent).not.toContain('Job 6');
+  undo.blur();
+  vi.advanceTimersByTime(1);
+  expect(panel.textContent).not.toContain('Job 0');
+  expect(panel.textContent).toContain('Job 6');
+  jobs.update({ ...job('1'), phase: 'stopped' });
+  expect(vi.getTimerCount()).toBe(1);
+  jobs.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('keeps a focused Undo available and removes the card when the fade finishes', async () => {
   const { jobs, panel } = mount();
   jobs.enqueue({ ...job('a'), phase: 'done', partsPlaced: 4 });
