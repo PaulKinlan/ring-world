@@ -1726,22 +1726,23 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
           obs: obsCh.port2,
         },
       });
-      await vi.waitFor(() => expect(handle.renderer).not.toBeNull());
+      await vi.waitFor(() => expect(handle.renderer).not.toBeNull(), { interval: 1 });
       expect(rafQueue.size).toBe(1);
       expect(scope.listenerCount('message')).toBe(1);
       expect(portClosed).toBe(false);
 
       // Trigger 4 consecutive device losses (recoveries 1..3 + fatal 4th loss).
       for (let i = 0; i < 4; i++) {
-        await vi.waitFor(() => expect(lostTriggers.length).toBe(i + 1));
+        await vi.waitFor(() => expect(lostTriggers.length).toBe(i + 1), { interval: 1 });
         lostTriggers[i]?.({
           reason: i === 0 ? firstReason : 'destroyed',
           message: i === 0 ? firstMessage : 'Device was destroyed.',
         } as GPUDeviceLostInfo);
       }
 
-      await vi.waitFor(() =>
-        expect(scope.posted.some((m) => (m as { type?: string }).type === 'fatal')).toBe(true),
+      await vi.waitFor(
+        () => expect(scope.posted.some((m) => (m as { type?: string }).type === 'fatal')).toBe(true),
+        { interval: 1 },
       );
       const fatals = scope.posted.filter(
         (m) => (m as { type?: string }).type === 'fatal',
