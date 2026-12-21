@@ -41,17 +41,23 @@ describe('sidekick layout sandbox Web Worker (Chromium live)', () => {
       expect(tooBig.message).toBe(SANDBOX_TOO_BIG_MESSAGE);
     }
 
-    // Valid source spawns a real dedicated module Worker via Trusted Types; until #7193 lands,
-    // the worker cleanly reports `engine_unavailable` (zero host eval fallback) and terminates.
+    // Valid source spawns a real dedicated module Worker via Trusted Types and gets one result
+    // back. Vitest's browser runner rewrites every dynamic `import()` (QuickJS loads its FFI and
+    // Wasm glue that way) to a helper that exists only on the page, not inside module workers,
+    // so here the engine reports `engine_unavailable`. The real engine is covered by the Node
+    // test (same Wasm build) and a production Vite build smoke run under the game's CSP
+    // (docs/log/2026-12-19-web-layout-sandbox-7196.md).
     const res = await runLayoutScript({
-      source: 'function layout() { return { v: 1, footprintM: [4, 4], parts: [] }; }',
+      source:
+        'function layout() { return { v: 1, footprintM: [4, 4], parts: [{ kind: "stone-wall", s: 0, u: 0, h: 0, rot: 0 }] }; }',
       input,
     });
-    expect(res.ok).toBe(false);
-    if (!res.ok) {
+    if (res.ok) {
+      expect(res.blueprint.parts).toHaveLength(1);
+    } else {
       expect(res.code).toBe('engine_unavailable');
-      expect(res.timing.coldStartMs).toBeGreaterThanOrEqual(0);
-      expect(res.timing.totalMs).toBeGreaterThanOrEqual(0);
     }
+    expect(res.timing.coldStartMs).toBeGreaterThanOrEqual(0);
+    expect(res.timing.totalMs).toBeGreaterThanOrEqual(0);
   });
 });

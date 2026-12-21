@@ -6,9 +6,9 @@ import {
   BLUEPRINT_MAX_PARTS,
   BLUEPRINT_STEP_H_M,
   type Blueprint,
-  BUILDING_PART_KINDS,
   type BuildingPartKind,
-} from './contract-mirror.ts';
+} from '@arcward/core';
+import { BUILDING_PART_KINDS } from './blueprint-output.ts';
 
 /** Design 77 §6 hard limits. Callers may clamp lower, never raise above these. */
 export const SANDBOX_MAX_SOURCE_BYTES = 24 * 1024;

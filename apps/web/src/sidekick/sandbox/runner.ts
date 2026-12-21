@@ -2,7 +2,7 @@
 // Spawns one dedicated Worker per script, enforces 24 KB / 1.5 s / 32 MB / 512 parts limits,
 // validates the returned Blueprint on the host side, and unconditionally terminates the worker.
 import { createTrustedModuleWorker } from '../../skeleton/trusted-types.ts';
-import { validateSandboxBlueprint } from './contract-mirror.ts';
+import { validateSandboxBlueprint } from './blueprint-output.ts';
 import {
   type LayoutWorkerRequest,
   type LayoutWorkerResponse,

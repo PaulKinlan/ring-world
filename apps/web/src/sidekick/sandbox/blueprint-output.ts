@@ -1,40 +1,50 @@
-// Temporary local mirror of `@arcward/core` sidekick-build blueprint contracts (#7187).
-// Delete this file and swap imports to `@arcward/core` once #7187 merges to `main`.
+// Strict validator and deep-cloner for blueprint data a layout script returns (Design 77 §6).
+// Shapes and limits come from the `@arcward/core` sidekick-build contract (#7187); this adds the
+// sandbox-only rules: plain objects only, no extra keys, tag caps, fresh clones, error codes.
+import {
+  BLUEPRINT_GRID_M,
+  BLUEPRINT_MAX_FOOTPRINT_M,
+  BLUEPRINT_MAX_HEIGHT_M,
+  BLUEPRINT_MAX_PARTS,
+  BLUEPRINT_STEP_H_M,
+  type Blueprint,
+  type BlueprintPart,
+  type BuildingPartKind,
+  isBlueprint,
+} from '@arcward/core';
 
-/** Design 77 §3: 2 m horizontal placement grid, 1.5 m vertical step, and hard caps. */
-export const BLUEPRINT_GRID_M = 2;
-export const BLUEPRINT_STEP_H_M = 1.5;
-export const BLUEPRINT_MAX_PARTS = 512;
-export const BLUEPRINT_MAX_FOOTPRINT_M = 64;
-export const BLUEPRINT_MAX_HEIGHT_M = 32;
-
+/**
+ * Core's 20 catalogue kinds, same order. Kept here rather than importing `@arcward/sim` so the
+ * layout worker stays small; the check below fails to compile if core adds or drops a kind.
+ */
 export const BUILDING_PART_KINDS = [
   'timber-beam',
   'stone-wall',
   'roof-slate',
   'alloy-strut',
   'shelter-beacon',
-] as const;
-
-export type BuildingPartKind = (typeof BUILDING_PART_KINDS)[number];
-
-/** Design 77 §3: signed grid-cell offsets relative to an anchor, not world metres. */
-export interface BlueprintPart {
-  kind: BuildingPartKind;
-  s: number;
-  u: number;
-  h: number;
-  rot: 0 | 1 | 2 | 3;
-  mat?: number;
-}
-
-/** Design 77 §3: pure data blueprint. Tags are private to the owner. */
-export interface Blueprint {
-  v: 1;
-  parts: BlueprintPart[];
-  tags?: string[];
-  footprintM: [number, number];
-}
+  'floor',
+  'stair',
+  'door-frame',
+  'window-wall',
+  'arch',
+  'post',
+  'fence',
+  'railing',
+  'bridge-deck',
+  'lamp',
+  'roof-ridge',
+  'ramp',
+  'column',
+  'platform',
+  'canopy',
+] as const satisfies readonly BuildingPartKind[];
+const everyKindListed: [Exclude<BuildingPartKind, (typeof BUILDING_PART_KINDS)[number]>] extends [
+  never,
+]
+  ? true
+  : never = true;
+void everyKindListed;
 
 export type SandboxBlueprintErrorCode = 'part_limit' | 'invalid_output';
 
@@ -250,10 +260,9 @@ export function validateSandboxBlueprint(value: unknown): SandboxBlueprintValida
     footprintM,
     ...(clonedTags !== undefined ? { tags: clonedTags } : {}),
   };
+  // The clone must also pass the shared contract guard the sim applies.
+  if (!isBlueprint(blueprint)) {
+    return { ok: false, code: 'invalid_output', reason: 'blueprint fails the core contract' };
+  }
   return { ok: true, blueprint };
-}
-
-/** Type guard matching `@arcward/core` `isBlueprint`. */
-export function isBlueprint(value: unknown): value is Blueprint {
-  return validateSandboxBlueprint(value).ok;
 }

@@ -16,9 +16,7 @@ import {
   createLayoutWorkerHost,
   createQuickJsRuntimeAdapter,
   deepFreeze,
-  defaultLayoutRuntimeLoader,
   isBlueprint,
-  type LayoutRuntimeLoader,
   type LayoutWorkerHost,
   type LayoutWorkerRequest,
   type LayoutWorkerResponse,
@@ -56,6 +54,7 @@ import {
   userMessageForError,
   validateSandboxBlueprint,
 } from './index.ts';
+import { quickJsRuntimeLoader } from './quickjs-engine.ts';
 
 const SANDBOX_DIR = import.meta.dirname;
 const WEB_SRC_DIR = resolve(SANDBOX_DIR, '../..');
@@ -360,8 +359,10 @@ describe('sidekick layout sandbox (#7196, Design 77 §6)', () => {
           ],
         },
       ];
+      // The sandbox is stricter than core's wire-shape guard (plain objects, grid bounds,
+      // parts inside the footprint), so check its own validator.
       for (const candidate of badCases) {
-        expect(isBlueprint(candidate)).toBe(false);
+        expect(validateSandboxBlueprint(candidate).ok).toBe(false);
       }
     });
   });
@@ -830,16 +831,37 @@ describe('sidekick layout sandbox (#7196, Design 77 §6)', () => {
       expect(runtimeDisposed).toBe(4);
     });
 
-    it('fails cleanly with engine_unavailable when #7193 QuickJS WASM is not yet wired', async () => {
-      const host = createLayoutWorkerHost(defaultLayoutRuntimeLoader as LayoutRuntimeLoader);
+    it('runs layout scripts in the pinned QuickJS WebAssembly engine (#7193)', async () => {
+      const host = createLayoutWorkerHost(quickJsRuntimeLoader);
       const workers = createFakeWorkerHarness(host);
       const res = await runLayoutScript(
         { source: SIMPLE_STONE_SCRIPT, input: makeFlatSiteInput(8, 8) },
         { createWorker: () => workers.createWorker() },
       );
-      expect(res.ok).toBe(false);
-      if (!res.ok) expect(res.code).toBe('engine_unavailable');
+      expect(res.ok).toBe(true);
+      if (res.ok)
+        expect(res.blueprint.parts).toEqual([{ kind: 'stone-wall', s: 0, u: 0, h: 0, rot: 0 }]);
       expect(workers.terminated).toBe(1);
+
+      // The real engine's interrupt handler stops a runaway script at the wall-clock limit.
+      const spin = await runLayoutScript(
+        { source: 'for (;;) {}', input: makeFlatSiteInput(8, 8) },
+        { createWorker: () => workers.createWorker(), timeoutMs: 50 },
+      );
+      expect(spin.ok).toBe(false);
+      if (!spin.ok) expect(spin.code).toBe('timeout');
+
+      // Host capabilities stripped by the lockdown stay out of reach in the real engine too.
+      const lockedDown = await runLayoutScript(
+        {
+          source:
+            'function layout() { if (typeof fetch !== "undefined" || typeof eval !== "undefined") throw new Error("escaped"); return { v: 1, footprintM: [2, 2], parts: [{ kind: "stone-wall", s: 0, u: 0, h: 0, rot: 0 }] }; }',
+          input: makeFlatSiteInput(8, 8),
+        },
+        { createWorker: () => workers.createWorker() },
+      );
+      expect(lockedDown.ok).toBe(true);
+      expect(workers.terminated).toBe(3);
     });
   });
 
@@ -961,10 +983,12 @@ describe('sidekick layout sandbox (#7196, Design 77 §6)', () => {
       expect(sidekickBootSrc).not.toContain('./sandbox');
 
       const prodFiles = [
-        'contract-mirror.ts',
+        'blueprint-output.ts',
         'limits.ts',
         'runtime.ts',
         'layout.worker.ts',
+        'host.ts',
+        'quickjs-engine.ts',
         'runner.ts',
         'index.ts',
       ];

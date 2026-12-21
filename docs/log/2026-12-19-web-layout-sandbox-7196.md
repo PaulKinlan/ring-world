@@ -72,3 +72,27 @@ data to the caller.
 - Biome check (`apps/web/src/sidekick/sandbox`): 8 files checked, 0 errors.
 - `@arcward/web` typecheck: 0 errors.
 - Full `pnpm check` result recorded on PR `#7328` for the latest commit SHA.
+
+## 2026-12-21: real QuickJS wired, mirror removed
+
+Merged `main` (contract #7187 via #7347) and #7211 (QuickJS 0.32.0 pin).
+
+- `contract-mirror.ts` became `blueprint-output.ts`: the sandbox's strict output validator and
+  cloner, now built on `@arcward/core` limits and types, with core's `isBlueprint` as a last
+  gate. The part-kind list is core's 20 kinds with a compile-time check that it matches core
+  (not imported from `@arcward/sim`, to keep the worker small).
+- The worker is split: `host.ts` (pure, engine-agnostic message handler), `quickjs-engine.ts`
+  (static import of `quickjs-emscripten-core` + `@jitl/quickjs-wasmfile-release-sync`), and
+  `layout.worker.ts` (entry that mounts the host with the engine). The engine is imported only
+  by the worker entry, so nothing on the page pulls in the Wasm.
+- Node test now runs real layout scripts through the real Wasm engine: a valid blueprint, a
+  `for (;;) {}` stopped by the interrupt handler as `timeout`, and stripped globals.
+- Vitest's browser runner rewrites dynamic `import()` to a helper that does not exist inside
+  module workers, and QuickJS loads its FFI that way, so the Chromium test accepts
+  `engine_unavailable` there and documents why.
+- Production smoke (throwaway, not committed): Vite production build of a page that runs
+  `runLayoutScript` with the worker bundled via `?worker&url`, served with
+  `script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'`, in Chromium. Valid script: ok,
+  24 ms run (cold). `for (;;) {}` with a 100 ms limit: `timeout`. Page bundle 19 KB; the
+  503 KB Wasm and engine glue were emitted only as worker assets. Bundling the worker in the
+  game itself stays with #7205.
