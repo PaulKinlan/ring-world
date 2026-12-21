@@ -62,3 +62,7 @@ PR #7338 (the Wave 61 contract) is on `main`. Deleted `context/contract-mirror.t
 file now imports `WebGl2Budgets`, `RENDER_BACKEND_EVENT` and `RenderFallbackReason` from
 `@arcward/core`, and the worker uses core's `RenderInit` and `RenderToMain` directly (the
 `backend` and `fallbackReason` fields are now part of them).
+
+The new workspace package raises two live-repo counts in tool tests: the public benchmark
+export now covers 20 packages (was 19) and the dependency inventory sees 30 workspace packages
+(was 29). Both tests updated.
