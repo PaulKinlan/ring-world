@@ -325,16 +325,23 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
       webdriver: 1,
       hardwareConcurrency: 16,
     };
-    for (const path of ['errors', 'events']) {
-      const result = await get(w, `/admin/api/${path}?automation=agent&limit=1`);
-      expect(result.body.rows).toMatchObject([
-        {
-          session: path === 'errors' ? 'sess-swiftshader' : 'sess-coarse-software',
-          automation: 'agent',
-        },
-      ]);
-    }
-    const events = await get(w, '/admin/api/events?automation=agent');
+    const [latestError, latestEvent, events, errors, slow, human, all, invalid] = await Promise.all(
+      [
+        get(w, '/admin/api/errors?automation=agent&limit=1'),
+        get(w, '/admin/api/events?automation=agent&limit=1'),
+        get(w, '/admin/api/events?automation=agent'),
+        get(w, '/admin/api/errors?automation=agent'),
+        get(w, '/admin/api/slow?automation=agent'),
+        get(w, '/admin/api/errors?automation=human'),
+        get(w, '/admin/api/errors?automation=all'),
+        get(w, '/admin/api/errors?automation=maybe'),
+      ],
+    );
+    const software = { session: 'sess-swiftshader', automation: 'agent', webdriver: 0 };
+    expect(latestError.body.rows).toMatchObject([software]);
+    expect(latestEvent.body.rows).toMatchObject([
+      { session: 'sess-coarse-software', automation: 'agent' },
+    ]);
     expect(new Set(events.body.rows.map((r: { session: string }) => r.session))).toEqual(
       new Set([
         'sess-agent',
@@ -344,19 +351,12 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
         'sess-coarse-software',
       ]),
     );
-    const errors = await get(w, '/admin/api/errors?automation=agent');
-    expect(errors.body.rows).toMatchObject([
-      { session: 'sess-swiftshader', automation: 'agent', webdriver: 0 },
-      agent,
-    ]);
-    const slow = (await get(w, '/admin/api/slow?automation=agent')).body;
-    expect(slow.frames).toMatchObject([agent]);
-    expect(slow.hists).toMatchObject([agent]);
-    expect((await get(w, '/admin/api/errors?automation=human')).body.rows).toMatchObject([
-      { session: 'sess-player' },
-    ]);
-    expect((await get(w, '/admin/api/errors?automation=all')).body.rows).toHaveLength(3);
-    expect((await get(w, '/admin/api/errors?automation=maybe')).res.status).toBe(400);
+    expect(errors.body.rows).toMatchObject([software, agent]);
+    expect(slow.body.frames).toMatchObject([agent]);
+    expect(slow.body.hists).toMatchObject([agent]);
+    expect(human.body.rows).toMatchObject([{ session: 'sess-player' }]);
+    expect(all.body.rows).toHaveLength(3);
+    expect(invalid.res.status).toBe(400);
   });
 
   it('drops automated and software-GPU sessions from lists, sessions, frames and summary', async () => {
