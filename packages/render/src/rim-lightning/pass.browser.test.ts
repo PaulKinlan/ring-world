@@ -328,13 +328,12 @@ describe('RimLightningPass (WebGPU, ?flags=rim-lightning)', () => {
     const m = await measureBudget(
       async () => {
         rCoal.frame();
-        if (isSw) await rCoal.device?.queue.onSubmittedWorkDone();
       },
       isSw ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 5, warmups: 1, pauseMs: 10 },
     );
     await rCoal.device?.queue.onSubmittedWorkDone();
-    // Real budget < 0.25 ms; Rule-9 10x cap = 5.0 ms HW / 50.0 ms SwiftShader.
-    expect(m.normalisedMs).toBeLessThan(isSw ? 50.0 : 5.0);
+    // Real budget < 0.25 ms; Rule-9 10x cap = 2.5 ms on every adapter.
+    expect(m.normalisedMs).toBeLessThan(2.5);
   });
 
   it('meets GPU timestamp budget at 1080p high on hardware GPUs (with SwiftShader CI guard)', async () => {
@@ -418,7 +417,7 @@ describe('RimLightningPass (WebGPU, ?flags=rim-lightning)', () => {
       console.info(
         `gpu.rim-lightning ${isSoftware ? '320x180' : '1080p'} high (f16=${benchPass.lastUsedF16}, sw=${isSoftware}, instances=${benchPass.lastInstanceCount}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );
-      // Real Metal 3 budget: <= 0.25 ms standalone 1080p high (~0.201 ms isolated); Rule-9 10x CI cap = 2.5 ms HW / 25.0 ms SwiftShader.
+      // Real Metal 3 budget: <= 0.25 ms standalone 1080p high (~0.201 ms isolated); Rule-9 10x CI cap = 2.5 ms on hardware GPUs.
       assertHardwareGpuTimestampBudget({
         label: 'gpu.rim-lightning',
         p50Ms: p50,

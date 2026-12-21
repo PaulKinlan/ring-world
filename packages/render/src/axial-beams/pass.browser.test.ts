@@ -218,7 +218,7 @@ describe('AxialBeamsPass (WebGPU, ?flags=axial-beams)', () => {
     expect(passOcc.lastDrawCalls).toBe(1);
     expect(sumFrame(occFrame.rgba).total).toBe(0);
 
-    // 1080p high warm encode timing check (Rule 9: real budget <= 1.0 ms/frame, 10x CI cap = 10 ms; SwiftShader 50 ms).
+    // 1080p high warm encode timing check (Rule 9: real budget <= 1.0 ms/frame, 10x CI cap = 10 ms).
     const passPerf: AxialBeamsPass = createAxialBeamsPass();
     const rPerf = new Renderer({
       size: { width: 1920, height: 1080 },
@@ -243,7 +243,7 @@ describe('AxialBeamsPass (WebGPU, ?flags=axial-beams)', () => {
       `[axial-beams] 1080p high frame encode normalisedMs=${cpuBudget.normalisedMs.toFixed(4)} ms (f16=${passPerf.usingF16}, sw=${isSoftware})`,
     );
     expect(passPerf.lastDrawCalls).toBe(1);
-    expect(cpuBudget.normalisedMs).toBeLessThan(isSoftware ? 50.0 : 10.0);
+    expect(cpuBudget.normalisedMs).toBeLessThan(10.0);
   });
 
   it('compiles f32 & f16 WGSL cleanly and meets 1080p Apple Metal 3 GPU timestamp budget', async () => {

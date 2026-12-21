@@ -250,7 +250,7 @@ describe('TransitRidePass (WebGPU, #1334)', () => {
       }
     }
 
-    // 5. Frame encode CPU timing well below 10x budget (software-adapter guarded).
+    // 5. Frame encode CPU timing under one cap on every adapter.
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
     await pass.waitForPendingPipelines();
@@ -259,6 +259,6 @@ describe('TransitRidePass (WebGPU, #1334)', () => {
     console.log(
       `[transit-ride] warm frame encode best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after factor ${m.runnerFactor.toFixed(2)}, f16=${pass.usingF16}, sw=${isSoftware} (GPU budget <= 0.30 ms hero / 0.15 ms laptop)`,
     );
-    expect(m.normalisedMs).toBeLessThan(isSoftware ? 50.0 : 5.0);
+    expect(m.normalisedMs).toBeLessThan(5.0);
   });
 });

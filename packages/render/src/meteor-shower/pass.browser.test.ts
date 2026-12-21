@@ -301,7 +301,7 @@ describe('MeteorShowerPass (WebGPU, ?flags=meteor-shower)', () => {
     console.log(
       `[meteor-shower 1080p] ms=${m.ms.toFixed(4)} normalised=${m.normalisedMs.toFixed(4)} factor=${m.runnerFactor.toFixed(2)} f16=${benchPass.usingF16} sw=${isSoftware}`,
     );
-    expect(m.normalisedMs).toBeLessThan(isSoftware ? 250 : 50);
+    expect(m.normalisedMs).toBeLessThan(50);
 
     pass.destroy();
     pass.destroy();

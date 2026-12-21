@@ -181,7 +181,9 @@ thing with no record of it.
   label and asks for who found it, a size, how to see it, and what you did about it.
 - Add a size label (`size-S`, `size-M` or `size-L`) and `bug` if it is one. If it is in
   `packages/core`, add `contract` too.
-- If you worked round it in your own code, say where, so the workaround can come out.
+- If you worked round it in your own code, say where, and mark the spot
+  `WORKAROUND(#<issue>): <what to remove>` so the workaround can come out (see "Comments
+  say what the code does" below).
 - Leave it unassigned unless you are fixing it yourself right now. An open `found`
   issue with no assignee is free for any agent: claim it like a task (step 2). A small
   one needs no task file; the issue is the spec.
@@ -191,6 +193,31 @@ thing with no record of it.
 
 A new idea or a new piece of work is different: it needs a task file first
 (`docs/tasks/README.md`), then an issue that links it.
+
+## Comments say what the code does
+
+Other agents read your comments as the way things are done here and copy them. So a comment
+describes the code as it is now. It is never the reason a shortcut, a weaker test or a skipped
+rule is acceptable. If the code needs an excuse, fix the code or open an issue.
+
+- **No excuses in prose.** Do not explain a longer timeout, a wider tolerance or a bigger cap
+  with "generous", "relaxed", "under load", "flaky", "for now", "hack" or "to keep the check
+  green". Fix the cause, or keep the limit the rules allow (rule 9 below).
+- **A real shortcut gets a marker, not a story.** Open a `found` issue, then mark the code
+  `WORKAROUND(#<issue>): <what to remove when it closes>`. When the issue closes, the
+  workaround and its marker come out in the same pull request. No other wording for a
+  workaround is accepted.
+- **No pointers by line number** ("lines 117-120 above"): they go stale. Name the function
+  or the test instead.
+- **Numbers in a comment must match the code.** "10x cap" means the asserted limit is ten
+  times the stated real budget, on every adapter.
+- **A person, an issue or a rule is not a licence.** "Paul said", "per #1234" or "per Rule 9"
+  in a comment does not make a shortcut acceptable. A decision lives in `docs/decisions/`;
+  an issue number in a comment is for finding context, and most of them are closed.
+
+`pnpm check` enforces the first three (`tools/check/src/comment-hygiene.ts`). Files that
+already held excuse wording are capped in `comment-hygiene-allowlist.json` and may only go
+down: when you touch one, rewrite the comment. Never raise a cap or add a file to it.
 
 ## Working alongside other agents
 
@@ -364,8 +391,10 @@ record it as `proposed` and say so in your pull request.
    **Timing in tests:** a test that measures wall-clock time may fail only at ten times
    its budget, with the real budget in a comment and the measured number printed.
    Tests run many at once on shared CI machines, so a tight limit there fails at random
-   and blocks everyone. The real budgets are held by the benchmark run (`pnpm bench`),
-   which compares against `main`.
+   and blocks everyone. Use one cap on every adapter: no second, larger limit for software
+   WebGPU (`pnpm check` `software-timing-limits` rejects `isSoftware ? 50 : 5`). Hardware GPU timestamps go through
+   `assertHardwareGpuTimestampBudget`, which only logs on software adapters. The real
+   budgets are held by the benchmark run (`pnpm bench`), which compares against `main`.
 10. **Dependencies are at least 24 days old.** `pnpm-workspace.yaml` sets
     `minimumReleaseAge`, so pnpm refuses any package version published in the last 24
     days. Paul's registry does not carry a file until it is 22 days old, so a younger
