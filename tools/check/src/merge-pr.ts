@@ -5,7 +5,8 @@
 //    `pnpm check --strict` automatically if missing or stale, unless `--no-run-check`).
 // 3. Verifies zero open `main-red` issues (unless `--allow-main-red`).
 // 4. Verifies PR `<pr>` is open, not draft, and its head SHA matches local `HEAD`.
-// 5. Posts `pnpm check passed on <shortSha> (...)`, adds the `ready` label, and squash-merges.
+// 5. Requires existing ready, check and review evidence; pins the squash to that exact SHA.
+// The dedicated merger must still check threads, reviewer independence and GPU evidence.
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +58,55 @@ export function parseMergePrArgs(argv: readonly string[]): MergePrArgs | { error
 export function formatCheckPassedComment(receipt: CheckReceipt, agentPrefix = ''): string {
   const prefix = agentPrefix ? `${agentPrefix} ` : '';
   return `${prefix}pnpm check passed on ${receipt.shortSha} (${receipt.durationSec.toFixed(0)} s, mode=${receipt.mode}, browser=${receipt.browser}, tasks=${receipt.tasks.join(',')})`;
+}
+
+interface Evidence {
+  authorAssociation: string;
+  body: string;
+}
+
+interface Review extends Evidence {
+  state: string;
+  commit: { oid: string } | null;
+}
+
+function trusted(entry: Evidence): boolean {
+  return ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(entry.authorAssociation);
+}
+
+// Agents share a GitHub login. Accept only signed, explicit attestations, not
+// mentions in prose. Nonstandard reviews and render exceptions need manual review.
+const checkLine = /^\[([^\]\r\n]+)\]\s+pnpm check (passed|failed) on `?([a-f0-9]{7,40})\b/i;
+const verdictLine =
+  /^\[([^\]\r\n]+)\]\s+VERDICT: PASS on head `?([a-f0-9]{7,40})`?\s+—\s+correctness: PASS; performance: PASS; security: PASS\s*$/i;
+
+export function evidenceBlocker(
+  head: string,
+  comments: Evidence[],
+  reviews: Review[],
+): string | null {
+  const check = comments
+    .filter(trusted)
+    .map((c) => checkLine.exec(c.body))
+    .findLast((match) => match?.[3] && head.startsWith(match[3].toLowerCase()));
+  if (check?.[2]?.toLowerCase() !== 'passed')
+    return 'Missing passing pnpm check comment on this head.';
+
+  // GitHub can attach a review to a newer commit than the one read by the reviewer.
+  const review = reviews.at(-1);
+  const verdict = verdictLine.exec(review?.body.split('\n', 1)[0] ?? '');
+  if (
+    !review ||
+    !trusted(review) ||
+    !['COMMENTED', 'APPROVED'].includes(review.state) ||
+    review.commit?.oid !== head ||
+    !verdict?.[2] ||
+    !head.startsWith(verdict[2].toLowerCase()) ||
+    verdict[1]?.trim().toLowerCase() === check[1]?.trim().toLowerCase()
+  ) {
+    return 'Need an independent PASS review attached to and explicitly verdicting this head.';
+  }
+  return null;
 }
 
 function execCmd(
@@ -171,7 +221,7 @@ function main() {
     'view',
     String(parsed.prNumber),
     '--json',
-    'state,isDraft,headRefOid,url',
+    'state,isDraft,headRefOid,baseRefName,baseRefOid,url,labels,comments,reviews',
   ]);
   if (!prRes.ok) {
     console.error(`Failed to inspect PR #${parsed.prNumber}: ${prRes.stderr}`);
@@ -182,6 +232,11 @@ function main() {
     isDraft: boolean;
     headRefOid: string;
     url: string;
+    baseRefName: string;
+    baseRefOid: string;
+    labels: { name: string }[];
+    comments: Evidence[];
+    reviews: Review[];
   };
   if (pr.state !== 'OPEN') {
     console.error(`PR #${parsed.prNumber} is ${pr.state}, not OPEN.`);
@@ -198,34 +253,31 @@ function main() {
     process.exit(1);
   }
 
-  const comment = formatCheckPassedComment(receipt, parsed.agentPrefix);
+  if (pr.baseRefName !== 'main' || pr.baseRefOid !== verified.state.originMainSha) {
+    console.error('PR base is not the checked origin/main. Fetch and verify again.');
+    process.exit(1);
+  }
+  if (!pr.labels.some((label) => label.name === 'ready')) {
+    console.error('Missing ready label. Wait for the author.');
+    process.exit(1);
+  }
+  const blocker = evidenceBlocker(receipt.headSha, pr.comments, pr.reviews);
+  if (blocker) {
+    console.error(blocker);
+    process.exit(1);
+  }
   if (parsed.dryRun) {
-    console.log(`[dry-run] Would comment on PR #${parsed.prNumber}: ${comment}`);
-    console.log(`[dry-run] Would add label 'ready' to ${repoSlug}#${parsed.prNumber}`);
-    console.log(`[dry-run] Would squash-merge PR #${parsed.prNumber} (${pr.url})`);
+    console.log(
+      `[dry-run] Would squash-merge PR #${parsed.prNumber} (${pr.url}) at ${receipt.headSha}`,
+    );
     process.exit(0);
   }
 
-  const commentRes = execCmd('gh', ['pr', 'comment', String(parsed.prNumber), '--body', comment]);
-  if (!commentRes.ok) {
-    console.error(`Failed to post check comment: ${commentRes.stderr}`);
-    process.exit(1);
-  }
-
-  const labelRes = execCmd('gh', [
-    'api',
-    '-X',
-    'POST',
-    `repos/${repoSlug}/issues/${parsed.prNumber}/labels`,
-    '-f',
-    'labels[]=ready',
-  ]);
-  if (!labelRes.ok) {
-    console.error(`Failed to add ready label: ${labelRes.stderr}`);
-    process.exit(1);
-  }
-
-  const mergeRes = execCmd('gh', ['pr', 'merge', String(parsed.prNumber), '--squash'], false);
+  const mergeRes = execCmd(
+    'gh',
+    ['pr', 'merge', String(parsed.prNumber), '--squash', '--match-head-commit', receipt.headSha],
+    false,
+  );
   if (!mergeRes.ok) {
     console.error(`gh pr merge --squash failed for PR #${parsed.prNumber}.`);
     process.exit(1);

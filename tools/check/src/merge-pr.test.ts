@@ -31,7 +31,13 @@ describe('merge evidence on the checked head', () => {
       { ...pass, body: `> ${pass.body}` },
       { ...pass, body: pass.body.replace('4b6fd3a0d', '4b6f') },
       { ...pass, body: pass.body.replace('4b6fd3a0d', '4b6fd3a0df') },
-    ]) expect(evidenceBlocker(head, [comment], [review])).toMatch(/check/);
+    ])
+      expect(evidenceBlocker(head, [comment], [review])).toMatch(/check/);
+  });
+
+  it('honours a later failed run on the same head', () => {
+    const failed = { ...pass, body: pass.body.replace('passed', 'FAILED') };
+    expect(evidenceBlocker(head, [pass, failed], [review])).toMatch(/check/);
   });
 
   it('does not fall back to a prior PASS when the latest verdict is invalid', () => {
@@ -43,6 +49,7 @@ describe('merge evidence on the checked head', () => {
       { ...review, body: review.body.replace('rev-7247', 'gh-7197') },
       { ...review, body: review.body.replace('security: PASS', 'security: FAIL') },
       { ...review, body: review.body.replace('VERDICT: PASS', 'VERDICT: FAIL') },
-    ]) expect(evidenceBlocker(head, [pass], [review, invalid])).toMatch(/review/);
+    ])
+      expect(evidenceBlocker(head, [pass], [review, invalid])).toMatch(/review/);
   });
 });
