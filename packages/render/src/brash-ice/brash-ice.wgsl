@@ -32,9 +32,9 @@ struct VsOut {
   // uvPhase: (lx, ly, wrapped slushPhase1, wrapped slushPhase2)
   @location(0) uvPhase: vec4<f32>,
   // jxJyFacetAlpha: (jx, jy, facetMix, alphaScale)
-  @location(1) @interpolate(flat) jxJyFacetAlpha: bivec4,
+  @location(1) @interpolate(flat, either) jxJyFacetAlpha: bivec4,
   // attribRimHdrSeed: (snowBrightness, rimWeight, hdrCap, wrapped seedTau)
-  @location(2) @interpolate(flat) attribRimHdrSeed: vec4<f32>,
+  @location(2) @interpolate(flat, either) attribRimHdrSeed: vec4<f32>,
 }
 
 fn biWrapAngle(angleRad: f32) -> f32 {

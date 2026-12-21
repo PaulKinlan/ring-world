@@ -355,7 +355,7 @@ describe('SandDevilsPass (Node)', () => {
     expect(f16Wgsl).not.toContain('discard;');
     expect(SAND_DEVILS_SHADER_WGSL).not.toContain('discard;');
     expect(f16Wgsl).toContain('sdWrap2Pi');
-    expect(f16Wgsl).toContain('@interpolate(flat) phases');
+    expect(f16Wgsl).toContain('@interpolate(flat, either) phases');
     pass.destroy();
   });
 

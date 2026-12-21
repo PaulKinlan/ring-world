@@ -174,7 +174,7 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let kindId = i32(inst.stateMeta.x + 0.5);
   var beaconGlow = 0.0;
   if (BLDG_HAS_BEACON) {
-    let isBeaconCore = (kindId == 4) && (in.posAccent.w > 0.90);
+    let isBeaconCore = (kindId == 4 || kindId == 14) && (in.posAccent.w > 0.90);
     beaconGlow = select(0.0, select(0.48, 1.0, inst.tintSheltered.w > 0.5), isBeaconCore);
   }
   let accentTint = clamp(inst.tintSheltered.rgb * 0.55 + vec3<f32>(0.08, 0.075, 0.07), vec3<f32>(0.02), vec3<f32>(0.65));

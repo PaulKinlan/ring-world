@@ -29,10 +29,10 @@ struct VOut {
   @location(0) ray: vec3<f32>,
   @location(1) uv: vec2<f32>,
   // x: minExit (> 0 conservative upward air-exit height cap), y: 1/maxDist, z: (slices-1)/slices, w: 0.5/slices
-  @location(2) @interpolate(flat) nearParams: vec4<f32>,
+  @location(2) @interpolate(flat, either) nearParams: vec4<f32>,
   // x: dNearCap (min(maxDist, HIFI_HORIZON_CAP_M) inside air shell, -1 otherwise),
   // y: wallPos (halfW - camU), z: wallNeg (halfW + camU), w: 1/R
-  @location(3) @interpolate(flat) fastCaps: vec4<f32>,
+  @location(3) @interpolate(flat, either) fastCaps: vec4<f32>,
 };
 
 @vertex
