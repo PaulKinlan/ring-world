@@ -101,7 +101,7 @@ it('bounds the stream and rejects scripts, invalid catalogue, geometry, material
     null,
     { ...house, script: 'run' },
     { ...house, parts: Array(513).fill(part) },
-    ...[{ kind: 'ghost' }, { h: 20 }, { s: -1 }, { mat: 1 }, { rot: 4 }, { owner: 'bob' }].map(
+    ...[{ kind: 'ghost' }, { h: 20 }, { s: -1 }, { mat: 3 }, { rot: 4 }, { owner: 'bob' }].map(
       (change) => ({ ...house, parts: [{ ...part, ...change }] }),
     ),
   ]) {

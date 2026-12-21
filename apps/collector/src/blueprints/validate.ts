@@ -5,7 +5,7 @@ import {
   type Blueprint,
   type BuildingPartKind,
   isBlueprint,
-} from './contract-mirror.ts';
+} from '@arcward/core';
 
 // Match sim/building/catalog.ts and sim/blueprints/validate.ts. Collector cannot import sim.
 const heights: Record<BuildingPartKind, number> = {
@@ -14,7 +14,24 @@ const heights: Record<BuildingPartKind, number> = {
   'roof-slate': 0.25,
   'alloy-strut': 3,
   'shelter-beacon': 1.8,
+  floor: 0.18,
+  stair: 1.5,
+  'door-frame': 2.4,
+  'window-wall': 2.4,
+  arch: 2.4,
+  post: 2.4,
+  fence: 1.2,
+  railing: 1,
+  'bridge-deck': 0.32,
+  lamp: 1.8,
+  'roof-ridge': 0.36,
+  ramp: 1.5,
+  column: 3,
+  platform: 1.5,
+  canopy: 2.4,
 };
+// Every catalogue kind has three material slots (Original, Verdigris, Red sandstone).
+const MATERIALS = 3;
 
 export function validBlueprint(value: unknown): value is Blueprint {
   if (!isBlueprint(value)) return false;
@@ -29,7 +46,7 @@ export function validBlueprint(value: unknown): value is Blueprint {
     bottom = 0,
     top = 0;
   for (const { kind, mat, s, u, h } of value.parts) {
-    if (mat !== undefined && mat !== 0) return false;
+    if (mat !== undefined && mat >= MATERIALS) return false;
     left = Math.min(left, s);
     right = Math.max(right, s);
     back = Math.min(back, u);
