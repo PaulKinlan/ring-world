@@ -8,10 +8,10 @@ import {
   rollbackWorldBuildingByAuthor,
 } from '../building/system.ts';
 import { BUILDING_PART_KINDS } from '../building/types.ts';
+import { setLandPermissions } from '../core/land-permissions.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import { createFlatGround } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
-import { setLandPermissions } from '../core/land-permissions.ts';
 import { checkSite, instantiateBlueprint, type SiteOptions, validateBlueprint } from './index.ts';
 
 const part = { kind: 'timber-beam', s: 0, u: 0, h: 0, rot: 0 } as const;
@@ -28,17 +28,26 @@ function site(flags = ['building', 'sidekick', 'sidekick-build']) {
 }
 
 it('uses a ring- and player-bound shared snapshot, including empty seam cells', () => {
-  const world = site(['building','sidekick','sidekick-build','shared-edits']);
-  const snapshot = {ringKey:'test',owner:'pilot',denied:[{ts0:0,s:0,u:101.5,halfM:0.5}]};
-  const check = (owner = 'pilot') => checkSite(world,plan,anchor,owner,options);
-  expect(setLandPermissions(world,'test',snapshot)).toBe(true);
-  expect(check()).toMatchObject({reason:'claimed'});
-  expect(setLandPermissions(world,'test',{...snapshot,denied:[]})).toBe(true);
+  const world = site(['building', 'sidekick', 'sidekick-build', 'shared-edits']);
+  const snapshot = {
+    ringKey: 'test',
+    owner: 'pilot',
+    denied: [{ ts0: 0, s: 0, u: 101.5, halfM: 0.5 }],
+  };
+  const check = (owner = 'pilot') => checkSite(world, plan, anchor, owner, options);
+  expect(setLandPermissions(world, 'test', snapshot)).toBe(true);
+  expect(check()).toMatchObject({ reason: 'claimed' });
+  expect(setLandPermissions(world, 'test', { ...snapshot, denied: [] })).toBe(true);
   expect(check().ok).toBe(true);
-  expect(check('stranger')).toMatchObject({reason:'claimed'});
-  expect(setLandPermissions(world,'other',snapshot)).toBe(false);
-  expect(check()).toMatchObject({reason:'claimed'});
-  expect(setLandPermissions(world,'test',{...snapshot,denied:[{}]})).toBe(false);
+  expect(check('stranger')).toMatchObject({ reason: 'claimed' });
+  const old = world.canBuildOnLand;
+  expect(setLandPermissions(world, 'other', snapshot)).toBe(false);
+  expect(old?.(anchor, 'pilot')).toBe(false);
+  expect(check()).toMatchObject({ reason: 'claimed' });
+  expect(setLandPermissions(world, 'test', { ...snapshot, denied: [{}] })).toBe(false);
+  expect(setLandPermissions(world, 'test', { ...snapshot, denied: [] })).toBe(true);
+  setRing(world, { ...ring }, anchor, [0, 0]);
+  expect(check()).toMatchObject({ reason: 'claimed' });
 });
 
 it('bounds untrusted records and rejects hidden oversized layouts', () => {
