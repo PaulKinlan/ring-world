@@ -5,13 +5,8 @@ import {
   type BuildingPartKind,
   isBuildStep,
 } from '@arcward/core';
-import {
-  type Args,
-  type Capability,
-  defineCapability,
-  type InputSchema,
-  type Schema,
-} from '../index.ts';
+import { type Capability, defineCapability } from '../registry.ts';
+import type { Args, InputSchema, Schema } from '../validate.ts';
 
 // Core exports the union, not a runtime enum. Keep the schema exhaustive.
 const kinds = Object.keys({

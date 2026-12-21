@@ -5,8 +5,7 @@
   "type": "module",
   "description": "Shared capability definitions and offline tool search",
   "exports": {
-    ".": "./src/index.ts",
-    "./build": "./src/build/index.ts"
+    ".": "./src/index.ts"
   },
   "arcward": {
     "layer": 4

@@ -5,7 +5,10 @@ Fleet implementer, #7190 / #7220. Merged main after #7347. Two new catalogue cas
 Frozen install and Biome passed. #7219 still blocks validation: capabilities has no core workspace dependency (TS2307), no local effect for `build.save` (TS2322), and no public build export. Those files are outside `src/build/**`. Leave draft until the package surfaces land and the full check passes. Page wiring belongs to #7205.
 
 2026-12-21 (finishing #7219 here so the task can land): added `@arcward/core` as a dependency
-of `@arcward/capabilities` (lockfile updated) and a `./build` subpath export for #7205.
+of `@arcward/capabilities` (lockfile updated) and exported `buildCapabilities` and
+`BuildContext` from the package root for #7205 (the repo checks allow only `"."` in
+`exports`, so not the `./build` subpath #7219 asked for; `build/index.ts` now imports
+`registry.ts` and `validate.ts` directly to avoid an import cycle).
 `build.save` uses the registry's existing `self` effect (owner-only, never the shared world)
 instead of a new `local` value: design 77's table says "local", but the registry's vocabulary
 from design 39 has no such value and widening it would ripple into the collector catalogue and
