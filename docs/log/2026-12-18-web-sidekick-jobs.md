@@ -21,3 +21,7 @@ and run the frozen install and full check before marking ready.
 2026-12-21: #7187 landed in #7347. Replaced the local `BuildJob` mirror with the type from
 `@arcward/core`; the exhaustive phase map and the owner, sidekick and task checks in
 `jobs.browser.test.ts` are unchanged and pass (6 tests).
+
+2026-12-21, after independent review: when six cards are live, a new request now drops the
+oldest finished card, else the oldest waiting one, and never the running job (its Stop and
+later Undo live there). New browser test queues seven live jobs.
