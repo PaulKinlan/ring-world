@@ -1,7 +1,13 @@
 // Unit tests for WebGPU adapter feature negotiation in createGpu (#1088).
 import { obs, stopObs } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createGpu, deviceSubgroupInfo, NoWebGpuError } from './device.ts';
+import {
+  createGpu,
+  deviceSubgroupInfo,
+  featureLevelOf,
+  NoWebGpuError,
+  registerDeviceFeatureLevel,
+} from './device.ts';
 
 function makeMockGpu(adapterFeatures: readonly string[]) {
   const requested: GPUFeatureName[][] = [];
@@ -388,5 +394,128 @@ describe('createGpu feature negotiation', () => {
     expect(rejectLimitsDescs[1]?.requiredLimits).toBeUndefined();
     expect(fb.device.limits.maxTextureArrayLayers).toBe(256);
     fb.vram.detach();
+  });
+});
+
+describe('createGpu feature level (#7357)', () => {
+  function levelGpu(opts: {
+    adapterLimits: Record<string, number>;
+    deviceFeatures?: readonly string[];
+  }) {
+    const adapterCalls: (GPURequestAdapterOptions | undefined)[] = [];
+    const deviceCalls: (GPUDeviceDescriptor | undefined)[] = [];
+    const adapter = {
+      features: new Set<string>(),
+      limits: opts.adapterLimits,
+      info: { vendor: '', architecture: '', device: '', description: '' },
+      async requestDevice(desc?: GPUDeviceDescriptor): Promise<GPUDevice> {
+        deviceCalls.push(desc);
+        const granted: Record<string, number> = {
+          maxStorageBuffersInVertexStage: 0,
+          maxStorageTexturesInVertexStage: 0,
+          ...(desc?.requiredLimits as Record<string, number> | undefined),
+        };
+        return {
+          features: new Set([...(desc?.requiredFeatures ?? []), ...(opts.deviceFeatures ?? [])]),
+          limits: granted,
+          lost: new Promise<GPUDeviceLostInfo>(() => {}),
+          addEventListener() {},
+          removeEventListener() {},
+          createTexture: () => ({ destroy() {} }),
+          createBuffer: () => ({ destroy() {} }),
+          destroy() {},
+        } as unknown as GPUDevice;
+      },
+    };
+    const gpu = {
+      async requestAdapter(o?: GPURequestAdapterOptions) {
+        adapterCalls.push(o);
+        return adapter as unknown as GPUAdapter;
+      },
+    } as unknown as GPU;
+    return { gpu, adapterCalls, deviceCalls };
+  }
+  const roomy = { maxStorageBuffersInVertexStage: 16, maxStorageTexturesInVertexStage: 16 };
+
+  it('core (the default) makes the same request as before', async () => {
+    const a = levelGpu({ adapterLimits: roomy, deviceFeatures: ['core-features-and-limits'] });
+    const r = await createGpu(a.gpu);
+    expect(a.adapterCalls).toEqual([{ powerPreference: 'high-performance' }]);
+    expect(a.deviceCalls).toEqual([{ requiredFeatures: [], label: 'arcward' }]);
+    expect(r.featureLevel).toBe('core');
+    expect(featureLevelOf(r.device)).toBe('core');
+    r.vram.detach();
+
+    const b = levelGpu({ adapterLimits: roomy, deviceFeatures: ['core-features-and-limits'] });
+    const rb = await createGpu(b.gpu, { featureLevel: 'core', passes: ['trees'] });
+    expect(b.adapterCalls).toEqual(a.adapterCalls);
+    expect(b.deviceCalls).toEqual(a.deviceCalls);
+    rb.vram.detach();
+  });
+
+  it('compatibility asks for a compatibility adapter and the vertex storage the passes need', async () => {
+    const event = vi.spyOn(obs, 'event');
+    const a = levelGpu({ adapterLimits: roomy });
+    const r = await createGpu(a.gpu, { featureLevel: 'compatibility' });
+    expect(a.adapterCalls).toEqual([
+      { powerPreference: 'high-performance', featureLevel: 'compatibility' },
+    ]);
+    expect(a.deviceCalls[0]?.requiredLimits).toEqual({ maxStorageBuffersInVertexStage: 3 });
+    expect(r.featureLevel).toBe('compatibility');
+    expect(featureLevelOf(r.device)).toBe('compatibility');
+    // (The mock adapter reports only the two vertex-stage limits, so nothing else is raised.)
+    expect(r.info.maxStorageBuffersInVertexStage).toBe('3');
+    const data = event.mock.calls.find(([name]) => name === 'gpu')?.[1];
+    expect(data).toMatchObject({ featureLevel: 'compatibility' });
+    r.vram.detach();
+
+    const b = levelGpu({ adapterLimits: roomy });
+    const rb = await createGpu(b.gpu, { featureLevel: 'compatibility', passes: ['terrain'] });
+    expect(b.deviceCalls[0]?.requiredLimits).toEqual({ maxStorageBuffersInVertexStage: 1 });
+    rb.vram.detach();
+  });
+
+  it('compatibility never asks for more than the adapter offers', async () => {
+    const a = levelGpu({
+      adapterLimits: {
+        maxStorageBuffersInVertexStage: 1,
+        maxStorageTexturesInVertexStage: 0,
+        maxTextureArrayLayers: 1024,
+        maxComputeWorkgroupSizeX: 256,
+      },
+    });
+    const r = await createGpu(a.gpu, { featureLevel: 'compatibility' });
+    expect(a.deviceCalls[0]?.requiredLimits).toEqual({
+      maxStorageBuffersInVertexStage: 1,
+      maxComputeWorkgroupSizeX: 256,
+      maxTextureArrayLayers: 1024,
+    });
+    r.vram.detach();
+
+    const none = levelGpu({ adapterLimits: {} });
+    const rn = await createGpu(none.gpu, { featureLevel: 'compatibility' });
+    expect(none.deviceCalls[0]?.requiredLimits).toBeUndefined();
+    rn.vram.detach();
+  });
+
+  it('a compatibility request that gets core-features-and-limits runs at core', async () => {
+    const a = levelGpu({ adapterLimits: roomy, deviceFeatures: ['core-features-and-limits'] });
+    const r = await createGpu(a.gpu, { featureLevel: 'compatibility' });
+    expect(r.featureLevel).toBe('core');
+    r.vram.detach();
+  });
+
+  it('featureLevelOf reads a device createGpu never saw from the device itself', () => {
+    const fake = (features: string[], limits: object) =>
+      ({ features: new Set(features), limits }) as unknown as GPUDevice;
+    expect(featureLevelOf(null)).toBe('core');
+    expect(
+      featureLevelOf(fake(['core-features-and-limits'], { maxStorageBuffersInVertexStage: 8 })),
+    ).toBe('core');
+    expect(featureLevelOf(fake([], { maxStorageBuffersInVertexStage: 0 }))).toBe('compatibility');
+    expect(featureLevelOf(fake([], {}))).toBe('core');
+    const marked = fake([], {});
+    registerDeviceFeatureLevel(marked, 'compatibility');
+    expect(featureLevelOf(marked)).toBe('compatibility');
   });
 });
