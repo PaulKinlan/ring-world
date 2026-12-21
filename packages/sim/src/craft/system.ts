@@ -18,6 +18,11 @@ import {
 import { SWIM_DEPTH_M } from '../water/controller.ts';
 import { dryWaterState, getWaterState, isSurfaceWater, waterEnabled } from '../water/state.ts';
 import {
+  applyMountedCraftControls,
+  comfortRollFromVehicleBank,
+  resetMountedCraftOnTeleport,
+} from './attitude.ts';
+import {
   clearSuitGlideHandoff,
   isGliderControllingView,
   peekGliderControllingTelemetry,
@@ -510,41 +515,34 @@ export const system: System = {
 
     if (ringChanged || teleported) {
       rt.lastRing = ring;
-      state.pos.ts0 = view.prev.ts0;
-      state.pos.s = view.prev.s;
-      state.pos.u = view.prev.u;
-      state.pos.h = view.prev.h - params.eyeOffsetM;
+      resetMountedCraftOnTeleport(state, rt.attitude, view.prev, view.yaw, params.eyeOffsetM);
       sanitisePos(state.pos);
       wrapPos(state.pos, C);
-      state.velS = 0;
-      state.velU = 0;
-      state.velH = 0;
-      state.rollRad = 0;
-      state.boostActive = false;
       rt.prevBoostActive = false;
       rt.prevMach = 0;
       resetCraftAux(state, params.hoverTargetM);
       forcedDiscontinuity = true;
-      if (feelEnabled && ringChanged) {
-        view.fovRad = getBaseFovRad(world);
-      }
+      if (feelEnabled && ringChanged) view.fovRad = getBaseFovRad(world);
     }
 
-    const boostHeld = (cur.buttons & INPUT_BUTTONS.run) !== 0;
-    const prevBoostHeld = ((input.prev?.buttons ?? 0) & INPUT_BUTTONS.run) !== 0;
-
-    scratchControls.forward = cur.moveY;
-    scratchControls.strafe = cur.moveX;
-    scratchControls.ascend = (cur.buttons & INPUT_BUTTONS.jump) !== 0;
-    scratchControls.descend = (cur.buttons & INPUT_BUTTONS.crouch) !== 0;
-    scratchControls.boost = boostHeld;
-    scratchControls.boostPressed = boostHeld && !prevBoostHeld;
-    scratchControls.yaw = view.yaw;
-    scratchControls.pitch = view.pitch;
-    scratchControls.reducedMotion = rt.reducedMotion;
+    applyMountedCraftControls(
+      rt.attitude,
+      state as typeof state & { tier: 'flycycle' | 'ship' },
+      view,
+      cur,
+      input.prev?.buttons ?? 0,
+      rt.reducedMotion,
+      dtS,
+      scratchControls,
+    );
 
     const preStepEnergy = state.energy;
     stepCraft(state, physRing, ground, water, scratchControls, dtS);
+    state.rollRad = comfortRollFromVehicleBank(
+      rt.attitude.bankRollRad,
+      state.tier,
+      rt.reducedMotion,
+    );
 
     // Apply smooth curved boost capacitor regeneration (deep-reserve recovery kick + exosphere
     // trickle + top-off taper) outside `stepCraft` so TS/WASM kernel bit-parity stays exact.

@@ -1,5 +1,7 @@
 # Runtime 3D models (`assets/models/`)
 
+`craft/wing-suit` combines the Explorer bind pose, flight rig and hinged sails in one lazy mesh; see [its source and regeneration command](craft/wing-suit/SOURCE.md).
+
 Every runtime model in this folder is produced through `pnpm models import` and gated by `pnpm models check` (`tools/check`).
 
 1. **No colour or textures:** models store geometry, octahedral normals, UVs, and 4-byte masks (material id, AO, edge wear, spare) per `MODEL_VERTEX_LAYOUT`; colour comes from the province palette.

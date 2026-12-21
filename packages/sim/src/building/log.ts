@@ -2,7 +2,11 @@
 // and zero-allocation SoA sync (`packages/sim/src/building/log.ts`, #1370).
 import { deltaPosS, type Ground, type RingPos, type RingSpec } from '@arcward/core';
 import { RIM_MARGIN_M } from '../craft/tuning.ts';
-import { getBuildingPartSpec, isValidBuildingPartKind } from './catalog.ts';
+import {
+  getBuildingPartSpec,
+  isValidBuildingMaterial,
+  isValidBuildingPartKind,
+} from './catalog.ts';
 import {
   applyOpToParts,
   approxTerrainSlopeRad,
@@ -117,7 +121,12 @@ export class RingBuildingLog {
     ground: Ground | null,
     currentTick: number,
   ): BuildingPlaceOutcome {
-    if (!req || typeof req !== 'object' || !isValidBuildingPartKind(req.kind)) {
+    if (
+      !req ||
+      typeof req !== 'object' ||
+      !isValidBuildingPartKind(req.kind) ||
+      !isValidBuildingMaterial(req.kind, req.mat)
+    ) {
       return { placed: false, reason: 'invalid-part' };
     }
     if (!isPosFinite(req.pos) || !isPosFinite(playerPos)) {
@@ -240,6 +249,7 @@ export class RingBuildingLog {
     const record: BuildingPartRecord = {
       id: this.nextId++,
       kind: req.kind,
+      ...(req.mat !== undefined ? { mat: req.mat } : {}),
       kindId: spec.kindId,
       pos: snapped,
       yawRad,
@@ -405,6 +415,7 @@ export class RingBuildingLog {
       buf.h[i] = p.pos.h;
       buf.yawRad[i] = p.yawRad;
       buf.partKindId[i] = p.kindId;
+      if (buf.mat) buf.mat[i] = p.mat ?? 0;
       buf.scaleX[i] = p.scaleX;
       buf.scaleY[i] = p.scaleY;
       buf.scaleZ[i] = p.scaleZ;

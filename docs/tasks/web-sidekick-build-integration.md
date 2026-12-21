@@ -21,7 +21,7 @@ All of it stays behind `?flags=sidekick-build` (which needs `sidekick`) and must
 
 ## Produces
 
-Flag file, select key for `@selected`, brain wiring (on-device, plus hosted if WC2 = b), library and jobs in the panel, a try-it link in the log.
+Integration wiring in `apps/web/src/flags/sidekick-build.ts` (pre-registered as an experimental opt-in flag by `#7249`), select key for `@selected`, brain wiring (on-device, plus hosted if WC2 = b), library and jobs in the panel, a try-it link in the log.
 
 ## Steps
 

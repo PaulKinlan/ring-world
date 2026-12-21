@@ -1,4 +1,4 @@
-// Types, 5 modular architectural part kinds, and 64 B GPU instance layout for `?flags=building` (#1366).
+// Types, 20 modular architectural part kinds, and 64 B GPU instance layout for `?flags=building` (#1366).
 import { PASS_ORDER, type Rgb, type RingKey, type RingPos } from '@arcward/core';
 
 /** Feature flag gating modular player-built structures (`?flags=building`). */
@@ -32,13 +32,28 @@ export type BuildingPreviewMode =
 /** Outer draw distance (metres) beyond which distant shelters smoothly taper and cull. */
 export const BUILDING_DRAW_DISTANCE_M = 480;
 
-/** Canonical 5 modular architectural part kinds matching `sim-building`. */
+/** Canonical 20 modular architectural part kinds matching `sim-building`. */
 export const BUILDING_PART_KINDS = [
   'timber-beam',
   'stone-wall',
   'roof-slate',
   'alloy-strut',
   'shelter-beacon',
+  'floor',
+  'stair',
+  'door-frame',
+  'window-wall',
+  'arch',
+  'post',
+  'fence',
+  'railing',
+  'bridge-deck',
+  'lamp',
+  'roof-ridge',
+  'ramp',
+  'column',
+  'platform',
+  'canopy',
 ] as const;
 
 export type BuildingPartKind = (typeof BUILDING_PART_KINDS)[number];
@@ -51,6 +66,21 @@ export const BUILDING_PART_ID: Readonly<Record<BuildingPartKind, number>> = {
   'roof-slate': 2,
   'alloy-strut': 3,
   'shelter-beacon': 4,
+  floor: 5,
+  stair: 6,
+  'door-frame': 7,
+  'window-wall': 8,
+  arch: 9,
+  post: 10,
+  fence: 11,
+  railing: 12,
+  'bridge-deck': 13,
+  lamp: 14,
+  'roof-ridge': 15,
+  ramp: 16,
+  column: 17,
+  platform: 18,
+  canopy: 19,
 };
 
 /** Vertex stride in floats (`vec4 posAccent` + `vec4 normSpec` = 8 floats = 32 bytes). */
@@ -96,6 +126,7 @@ export interface BuildingPartInstanceBufferLike {
   readonly scaleY?: Float32Array;
   readonly scaleZ?: Float32Array;
   readonly kindId?: Uint8Array | Uint16Array;
+  readonly mat?: Uint8Array;
   readonly partKindId?: Uint8Array | Uint16Array;
   readonly sheltered?: Uint8Array;
   readonly enclosed?: Uint8Array;

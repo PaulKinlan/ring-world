@@ -25,7 +25,7 @@ Options:
   --headed                  Launch headed Chromium (default headless)
   --headless                Launch headless Chromium
   --channel <name>          Browser channel (e.g. chromium, chrome)
-  --chrome-arg <flag>       Extra Chromium launch flag (repeatable)
+  --chrome-arg <flag>       Extra Chromium flag (repeatable; use --chrome-arg=--headless for overlaps)
   --out <path>              Also write JSON report to a file
   -h, --help                Show help
 `;
@@ -143,30 +143,48 @@ export function parseTwoPlayerArgs(argv: readonly string[]): TwoPlayerCliOptions
     ],
   ]);
 
+  const showHelp = () => {
+    help = true;
+  };
+  const enableWrites = () => {
+    wantWrite = true;
+  };
+  const switches = new Map<string, () => void>([
+    ['-h', showHelp],
+    ['--help', showHelp],
+    ['--write', enableWrites],
+    ['--allow-writes', enableWrites],
+    [
+      '--read-only',
+      () => {
+        wantReadOnly = true;
+      },
+    ],
+    [
+      '--keep-writes',
+      () => {
+        keepWrites = true;
+      },
+    ],
+    [
+      '--headed',
+      () => {
+        headless = false;
+      },
+    ],
+    [
+      '--headless',
+      () => {
+        headless = true;
+      },
+    ],
+  ]);
+
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] ?? '';
-    if (arg === '-h' || arg === '--help') {
-      help = true;
-      continue;
-    }
-    if (arg === '--write' || arg === '--allow-writes') {
-      wantWrite = true;
-      continue;
-    }
-    if (arg === '--read-only') {
-      wantReadOnly = true;
-      continue;
-    }
-    if (arg === '--keep-writes') {
-      keepWrites = true;
-      continue;
-    }
-    if (arg === '--headed') {
-      headless = false;
-      continue;
-    }
-    if (arg === '--headless') {
-      headless = true;
+    const applySwitch = switches.get(arg);
+    if (applySwitch) {
+      applySwitch();
       continue;
     }
     const eqIdx = arg.indexOf('=');
@@ -177,7 +195,13 @@ export function parseTwoPlayerArgs(argv: readonly string[]): TwoPlayerCliOptions
         setter(arg.slice(eqIdx + 1));
       } else {
         const next = argv[i + 1];
-        if (next === undefined || next.startsWith('-')) {
+        const nextKey = next?.split('=', 1)[0] ?? '';
+        const isChromeFlag =
+          key === '--chrome-arg' &&
+          /^--?[a-zA-Z]/.test(nextKey) &&
+          !switches.has(nextKey) &&
+          !valueOpts.has(nextKey);
+        if (next === undefined || (next.startsWith('-') && !isChromeFlag)) {
           return failArgs(`Missing value for ${key}`);
         }
         setter(next);

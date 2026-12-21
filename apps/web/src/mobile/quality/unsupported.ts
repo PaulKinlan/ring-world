@@ -2,6 +2,7 @@
 // when there is no WebGPU, no adapter, or the GPU device was lost for good. It names the
 // browser to use and shows the link that was opened, so it can be copied into that browser.
 // Plain DOM, no innerHTML: the link is the page's own URL and goes in as text.
+import { startupAdvice, startupBody } from '../../gpu-help/text.ts';
 import type { UnsupportedReason } from './classify-fatal.ts';
 
 export { classifyFatal, type UnsupportedReason } from './classify-fatal.ts';
@@ -47,17 +48,14 @@ export function unsupportedText(
       ? safeBrowser.chrome
       : undefined;
   const title =
-    reason === 'device-lost' ? 'The graphics stopped working' : 'This browser cannot run Arcward';
-  const body =
-    reason === 'no-webgpu'
-      ? 'Arcward draws its world with WebGPU, and this browser does not offer it.'
-      : reason === 'no-adapter'
-        ? 'This browser has WebGPU, but it would not give Arcward a graphics adapter on this device.'
-        : 'The graphics device was lost and could not be brought back.';
+    reason === 'device-lost' ? 'The graphics stopped working' : 'Arcward couldn’t start WebGPU';
+  const body = startupBody[reason];
   let advice: string;
   if (reason === 'device-lost') {
     advice =
       'Close some other tabs or apps and reload. If it keeps happening, try lower quality by adding ?q=low to the link.';
+  } else if (reason !== 'no-webgpu') {
+    advice = startupAdvice;
   } else if (safeBrowser.ios) {
     advice =
       'Arcward is built for Chrome on Android first. On an iPhone or iPad, WebGPU depends on the iOS version: try it on an Android phone or a computer with Chrome.';
@@ -89,14 +87,18 @@ export function showUnsupported(
   const safeOpts: Partial<{ reason: UnsupportedReason; href: string; browser: BrowserInfo }> =
     opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const reason: UnsupportedReason =
-    safeOpts.reason === 'no-adapter' || safeOpts.reason === 'device-lost'
+    typeof safeOpts.reason === 'string' && Object.hasOwn(startupBody, safeOpts.reason)
       ? safeOpts.reason
       : 'no-webgpu';
   const text = unsupportedText(reason, safeOpts.browser ?? { android: false, ios: false });
   doc.getElementById?.(UNSUPPORTED_ID)?.remove();
-  const root = doc.createElement('div');
+  const root = doc.createElement('dialog');
   root.id = UNSUPPORTED_ID;
-  root.setAttribute('role', 'alert');
+  root.setAttribute('role', 'alertdialog');
+  root.setAttribute('aria-labelledby', `${UNSUPPORTED_ID}-title`);
+  root.setAttribute('aria-describedby', `${UNSUPPORTED_ID}-body ${UNSUPPORTED_ID}-advice`);
+  // There is no game behind a terminal startup failure to dismiss back to.
+  root.addEventListener('cancel', (event) => event.preventDefault());
   root.dataset.reason = reason;
   root.style.cssText = [
     'position:fixed',
@@ -104,7 +106,9 @@ export function showUnsupported(
     'z-index:2147483000',
     'display:flex',
     'flex-direction:column',
-    'justify-content:center',
+    'margin:0;border:0;width:100%;height:100%;max-width:none;max-height:none',
+    'justify-content:safe center',
+    'overflow-wrap:anywhere',
     'gap:1rem',
     'padding:max(1.5rem, env(safe-area-inset-top)) 1.5rem',
     'box-sizing:border-box',
@@ -115,12 +119,17 @@ export function showUnsupported(
   ].join(';');
 
   const h = doc.createElement('h1');
+  h.id = `${UNSUPPORTED_ID}-title`;
+  h.tabIndex = -1;
+  h.autofocus = true;
   h.textContent = text.title;
   h.style.cssText = 'margin:0;font-size:1.4rem;font-weight:600';
   const p1 = doc.createElement('p');
+  p1.id = `${UNSUPPORTED_ID}-body`;
   p1.textContent = text.body;
   p1.style.margin = '0';
   const p2 = doc.createElement('p');
+  p2.id = `${UNSUPPORTED_ID}-advice`;
   p2.textContent = text.advice;
   p2.style.margin = '0';
 
@@ -159,6 +168,8 @@ export function showUnsupported(
   row.append(link, copy);
   root.append(h, p1, p2, row);
   (doc.body ?? doc.documentElement)?.append(root);
+  if (root.isConnected && typeof root.showModal === 'function') root.showModal();
+  else root.setAttribute('open', '');
   return () => {
     try {
       root.remove();

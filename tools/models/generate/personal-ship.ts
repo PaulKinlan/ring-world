@@ -10,7 +10,7 @@
 //   origin at the centre of the model's base (landing skids rest on y = 0, symmetric in z,
 //   centred fore/aft in x). Counter-clockwise outward triangles, one material id per vertex.
 import { MODEL_LIMITS, type ModelLimits, type SourceMesh } from '@arcward/core';
-import { wingFences, wingStations } from './craft-surfaces.ts';
+import { personalShipDetailSolids, wingFences, wingStations } from './craft-surfaces.ts';
 
 export type { ModelLimits, SourceMesh };
 
@@ -956,13 +956,6 @@ function buildDorsalSpine(acc: MeshAccumulator): void {
   );
 }
 
-/**
- * Builds the deterministic, colour-free Level-0 Personal Ship `SourceMesh`.
- *
- * SourceMesh frame (right-handed, `+y` up = ring `+h`, `+x` forward = `+s`, `-z` starboard = `+u`):
- * `9.00 m` long (`x in [-4.50, +4.50]`), `2.70 m` tall (`y in [0.00, +2.70]`),
- * `6.20 m` wingspan (`z in [-3.10, +3.10]`), with panoramic canopy framing `eyeOffsetM = 1.80 m`.
- */
 export function buildPersonalShip(): SourceMesh {
   const acc: MeshAccumulator = {
     positions: [],
@@ -971,7 +964,6 @@ export function buildPersonalShip(): SourceMesh {
     materialIds: [],
     indices: [],
   };
-
   buildFuselage(acc);
   buildCanopyAndFrame(acc);
   buildWingsAndWinglets(acc);
@@ -981,7 +973,14 @@ export function buildPersonalShip(): SourceMesh {
   buildVentralKeel(acc);
   buildLandingSkids(acc);
   buildDorsalSpine(acc);
-
+  const M = PERSONAL_SHIP_MATERIALS;
+  for (const s of personalShipDetailSolids()) {
+    const mat = M[s.material];
+    const cap = s.capMaterial ? M[s.capMaterial] : mat;
+    const opts = { frontCapMat: cap, backCapMat: cap, creaseDeg: s.creaseDeg ?? 38 };
+    if (s.mirrored) addMirroredLoftedSolid(acc, s.rings, () => mat, opts);
+    else addLoftedSolid(acc, s.rings, () => mat, opts);
+  }
   return {
     positions: new Float32Array(acc.positions),
     normals: new Float32Array(acc.normals),

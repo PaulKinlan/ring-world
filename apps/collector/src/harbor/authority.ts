@@ -23,7 +23,7 @@ import {
 
 // Absolute survey, keyed by terrain identity and stable fixture seed, never by
 // camera-relative instance index. See apps/web/src/models/harbor.ts.
-const UMBER_REACH = '1-dev:e79a99e2c89122ca:1ed75941499b69b3';
+export const UMBER_REACH = '1-dev:e79a99e2c89122ca:1ed75941499b69b3';
 const berths = [
   { id: 'umber-reach:30222', model: 'craft/hydro-skiff', s: 38, u: 1219 },
   { id: 'umber-reach:51907', model: 'craft/catamaran-sailer', s: 41, u: 1230 },
@@ -131,6 +131,11 @@ export class HarborAuthority {
       }
       stepWorld(ride.world, systems, ride.input, ride.consumed);
     }
+  }
+
+  /** Roll back a reservation that never became durable. No placement grant. */
+  cancel(seat: symbol): void {
+    for (const [id, ride] of this.rides) if (ride.seat === seat) this.rides.delete(id);
   }
 
   disconnect(seat: symbol | null): void {

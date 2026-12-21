@@ -15,6 +15,7 @@ import {
   MetricStore,
 } from './metrics.ts';
 import { formatBackingResolution } from './quality.ts';
+import { PERF_HUD_CSS } from './style.ts';
 
 /** Frames shown in the graph. */
 export const GRAPH_FRAMES = 120;
@@ -36,87 +37,7 @@ const STATUS_META: Record<BudgetStatus, { sym: string; text: string; phrase: str
 
 export const PERF_HUD_STYLE_ID = 'aw-perf-hud-style';
 
-export const PERF_HUD_CSS = `
-.aw-panel.aw-p-perf-hud[hidden],
-html.aw-clean .aw-panel.aw-p-perf-hud,
-body.aw-clean .aw-panel.aw-p-perf-hud,
-body:has(.aw-ui.aw-clean) .aw-panel.aw-p-perf-hud,
-.aw-ui.aw-clean .aw-panel.aw-p-perf-hud,
-.aw-clean .aw-panel.aw-p-perf-hud {
-  display: none;
-}
-.aw-p-perf-hud button:focus-visible,
-.aw-p-perf-hud input:focus-visible {
-  outline: 2px solid #9be6ff;
-  outline-offset: 2px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .aw-p-perf-hud,
-  .aw-p-perf-hud * {
-    transition: none;
-    animation: none;
-    scroll-behavior: auto;
-  }
-}
-@media (forced-colors: active) {
-  .aw-panel.aw-p-perf-hud,
-  .aw-p-perf-hud .aw-hud,
-  .aw-p-perf-hud .aw-hud-inspect,
-  .aw-p-perf-hud .aw-bar,
-  .aw-p-perf-hud .aw-badge {
-    forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border-color: CanvasText;
-  }
-  .aw-p-perf-hud .aw-bar > i {
-    background: Highlight;
-  }
-  .aw-p-perf-hud .aw-bar > b {
-    background: CanvasText;
-    opacity: 1;
-  }
-  .aw-p-perf-hud .aw-bar-row.aw-selected .aw-name {
-    border: 2px solid Highlight;
-    background: Highlight;
-    color: HighlightText;
-  }
-  .aw-p-perf-hud button,
-  .aw-p-perf-hud button:hover:not(:disabled) {
-    forced-color-adjust: auto;
-    border: 1px solid ButtonText;
-    background: ButtonFace;
-    color: ButtonText;
-  }
-  .aw-p-perf-hud button[aria-pressed="true"],
-  .aw-p-perf-hud button[aria-pressed="true"]:hover:not(:disabled) {
-    border: 2px solid Highlight;
-    background: Highlight;
-    color: HighlightText;
-  }
-  .aw-p-perf-hud button:disabled {
-    background: ButtonFace;
-    color: GrayText;
-    border-color: GrayText;
-    opacity: 1;
-  }
-  .aw-p-perf-hud input.aw-link {
-    forced-color-adjust: auto;
-    background: Field;
-    color: FieldText;
-    border: 1px solid FieldText;
-  }
-  .aw-p-perf-hud input.aw-link::placeholder {
-    color: GrayText;
-    opacity: 1;
-  }
-  .aw-p-perf-hud button:focus-visible,
-  .aw-p-perf-hud input:focus-visible {
-    outline: 2px solid Highlight;
-    outline-offset: 2px;
-  }
-}
-`;
+export { PERF_HUD_CSS };
 
 const styleUsersByDoc = new WeakMap<Document, number>();
 
@@ -204,20 +125,20 @@ function drawGraph(
   frames: FrameRing,
   cssWidth: number,
   cssHeight: number,
-  ctx2d: CanvasRenderingContext2D | null,
+  warmCtx: () => CanvasRenderingContext2D | null,
   selectedRing: FrameRing | null,
   selectedBudgetMs: number,
-): CanvasRenderingContext2D | null {
+): void {
   const rawDpr = globalThis.devicePixelRatio;
   const dpr = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
-  if (!Number.isFinite(cssWidth) || !Number.isFinite(cssHeight)) return ctx2d;
+  if (!Number.isFinite(cssWidth) || !Number.isFinite(cssHeight)) return;
   const w = Math.round(cssWidth * dpr);
   const hgt = Math.round(cssHeight * dpr);
-  if (w <= 0 || hgt <= 0) return ctx2d;
+  if (w <= 0 || hgt <= 0) return;
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== hgt) canvas.height = hgt;
-  const g = ctx2d ?? canvas.getContext('2d');
-  if (!g) return null;
+  const g = warmCtx();
+  if (!g) return;
   g.clearRect(0, 0, w, hgt);
   const safeBudgetMs =
     Number.isFinite(selectedBudgetMs) && selectedBudgetMs > 0 ? selectedBudgetMs : 0;
@@ -280,7 +201,6 @@ function drawGraph(
     g.arc(lastX, lastY, Math.max(2, dpr * 2), 0, Math.PI * 2);
     g.fill();
   }
-  return g;
 }
 
 function barsSection(title: string): BarsSection {
@@ -673,9 +593,9 @@ const panel: Panel = {
     let selectedP50Ms = 0;
     let selectedBudgetMs = 0;
 
-    const warmCtx = () => {
-      ctx2d ??= canvas.getContext('2d');
-    };
+    // Prefer CPU raster for this small graph: GPU raster can block the main thread
+    // behind seconds of SwiftShader work, delaying input and shard delivery (#7156).
+    const warmCtx = () => (ctx2d ??= canvas.getContext('2d', { willReadFrequently: true }));
 
     const updateInspectLine = () => {
       if (selectedKey === null || !selectedRing || selectedRing.length === 0) {
@@ -947,7 +867,7 @@ const panel: Panel = {
           }));
         }
         updateInspectLine();
-        ctx2d = drawGraph(canvas, frames, w, hgt, ctx2d, selectedRing, selectedBudgetMs);
+        drawGraph(canvas, frames, w, hgt, warmCtx, selectedRing, selectedBudgetMs);
         const s = frames.stats();
         const fpsText = s.mean > 0 ? `${Math.round(1000 / s.mean)} fps` : '— fps';
         const summaryText =

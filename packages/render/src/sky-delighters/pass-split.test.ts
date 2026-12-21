@@ -9,9 +9,9 @@ const DIR = import.meta.dirname;
 const SPLIT_FILES = ['pass.ts', 'pass-shared.ts', 'pass-pack.ts'] as const;
 
 const WGSL_SHA256 = {
-  SKY_DELIGHTERS_SHADER_WGSL: '57eb255edb538ca4fa2a4d7e1d0be03560f1870fa5733cf56784c2a51da69b00',
+  SKY_DELIGHTERS_SHADER_WGSL: '93d8e21603f6a4f1a5917c4bf38960f7390ee4bb66d2e0888a98fd2bc7234c68',
   SKY_DELIGHTERS_SHADER_F16_WGSL:
-    '671ab229aacfa0134987ed3b5ff5b575613d73ba38bdca24d022e53f239ac9db',
+    '6ce568aafeb9d65540c08fe5656d313f5510977b3bf8f41b760abc426fea971a',
 } as const;
 
 function sha256(text: string): string {

@@ -1,8 +1,8 @@
 # Which brain does sidekick building
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-17
-- Decided by: waiting for Paul (card WC2)
+- Decided by: Paul (2026-12-19)
 
 ## Context
 Choice WC2 in `docs/reviews/2026-12-17-wishcraft-prompt-building-comparison.md`. Options:
@@ -10,11 +10,12 @@ Choice WC2 in `docs/reviews/2026-12-17-wishcraft-prompt-building-comparison.md`.
 Worker for builds with a per-player daily cap and a cost meter (recommended); (c) bring your
 own brain only.
 
-## Proposed decision
-(b). Good builds and layout scripts need a strong model; the cap is enforced by the server.
+## Decision
+(b). Good builds and layout scripts need a strong model; the per-player daily cap (count and
+cost) is enforced by the server in D1, paired with a cost meter in the sidekick panel.
 On-device stays the default for every non-build command.
 
-## Consequences if accepted
-- Tasks `collector-build-brain` and `web-sidekick-cost-meter` proceed.
-- If (a) or (c) is chosen instead, those two tasks close as not planned and the brain
-  interface in design 77 §5 still works with the chosen brain.
+## Consequences
+- Tasks `collector-build-brain` (#7200) and `web-sidekick-cost-meter` proceed.
+- The `SidekickBrain` interface in design 77 §5 continues to support on-device, hosted, and
+  bring-your-own brains behind `?flags=sidekick-build`.

@@ -22,6 +22,7 @@ export {
   type BuildingShelterEvaluation as EnclosedShelterStatus,
   type BuildingStateSnapshot,
   createBuildingInstanceBuffer,
+  isValidBuildingMaterial,
   snapBuildingGridPos,
 } from '@arcward/sim';
 export {

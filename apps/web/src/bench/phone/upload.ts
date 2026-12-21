@@ -22,7 +22,6 @@ export interface StandardizedPerfRunPayload {
   readonly coldBootMs: number | null;
   readonly gpuVendor: string;
   readonly gpuArch: string;
-  readonly adapter: PhoneAdapter;
   readonly canvas: PhoneCanvas;
   readonly frames: number;
   readonly measuredS: number;
@@ -41,6 +40,27 @@ export interface PhoneUploadResult {
     | 'network-error';
 }
 
+// Exact family names only: even a short driver string can contain a model or device ID.
+const VENDORS = new Set(['amd', 'apple', 'arm', 'intel', 'nvidia', 'qualcomm', 'samsung']);
+const ARCHITECTURES = new Set([
+  'apple-gpu',
+  'adreno-6xx',
+  'adreno-7xx',
+  'adreno-8xx',
+  'bifrost',
+  'valhall',
+]);
+
+/** Shared by the standardized upload and the parallel bench.phone event. */
+export function phoneAdapterGroups(adapter: PhoneAdapter) {
+  const vendor = adapter.vendor.trim().toLowerCase();
+  const architecture = adapter.architecture.trim().toLowerCase();
+  return {
+    vendor: VENDORS.has(vendor) ? vendor : 'unknown',
+    architecture: ARCHITECTURES.has(architecture) ? architecture : 'unknown',
+  };
+}
+
 function clamp01(n: number): number {
   if (!Number.isFinite(n)) return 0;
   return Math.max(0, Math.min(1, n));
@@ -57,6 +77,7 @@ export function serializePhonePerfRun(
 ): StandardizedPerfRunPayload {
   const cleanBuild = build.trim() || 'unknown';
   const frameP95Ms = nonNeg(report.p95);
+  const { vendor, architecture } = phoneAdapterGroups(report.adapter);
   return {
     v: report.v,
     run: report.run,
@@ -74,9 +95,8 @@ export function serializePhonePerfRun(
     worstMs: nonNeg(report.worst),
     over20Ratio: clamp01(report.over20),
     coldBootMs: report.firstFrameMs === null ? null : nonNeg(report.firstFrameMs),
-    gpuVendor: report.adapter.vendor.trim() || 'unknown',
-    gpuArch: report.adapter.architecture.trim() || 'unknown',
-    adapter: { ...report.adapter },
+    gpuVendor: vendor,
+    gpuArch: architecture,
     canvas: { ...report.canvas },
     frames: nonNeg(report.frames),
     measuredS: nonNeg(report.measuredS),

@@ -56,7 +56,7 @@ export interface RingRepairsUiHandlers {
 }
 
 export interface RingRepairsUi {
-  update(snapshot: RingRepairsSnapshotView): void;
+  update(snapshot: RingRepairsSnapshotView | null): void;
   say(message: string): void;
   showCompletion(faultId: RingFaultId, title: string): void;
   syncAtlasMount(): void;
@@ -489,9 +489,9 @@ export function mountRingRepairsUi(doc: Document, handlers: RingRepairsUiHandler
     }
   }
 
-  function renderSnapshot(snap: RingRepairsSnapshotView): void {
+  function renderSnapshot(snap: RingRepairsSnapshotView | null): void {
     lastSnap = snap;
-    if (!snap.hasFaults) {
+    if (!snap?.hasFaults) {
       completionTarget = null;
       completionSection.hidden = true;
       updateSitePromptNode(promptSection, promptTitle, promptDetail, promptWorkBtn, null);

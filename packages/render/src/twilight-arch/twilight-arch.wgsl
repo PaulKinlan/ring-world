@@ -32,8 +32,8 @@ override TA_HW_DEPTH: bool = false;
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) rawDir: vec3<f32>,
-  @location(1) @interpolate(flat) venusCol: vec3<f32>,
-  @location(2) @interpolate(flat) shadowCol: vec3<f32>,
+  @location(1) @interpolate(flat, either) venusCol: vec3<f32>,
+  @location(2) @interpolate(flat, either) shadowCol: vec3<f32>,
 };
 
 @vertex

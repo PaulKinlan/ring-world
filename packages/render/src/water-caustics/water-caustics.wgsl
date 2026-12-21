@@ -36,9 +36,9 @@ struct VOut {
   @location(0) worldPhase: vec2<f32>,
   @location(1) localUv: wcvec2,
   // Per-instance hoisted water absorption * sun tint * (weight * strength * 0.22).
-  @location(2) @interpolate(flat) colorGain: wcvec3,
+  @location(2) @interpolate(flat, either) colorGain: wcvec3,
   // Per-instance hoisted (weight * strength) for fast radial early-out.
-  @location(3) @interpolate(flat) envBase: wcf16,
+  @location(3) @interpolate(flat, either) envBase: wcf16,
 };
 
 // Pre-composed rotated wave vectors matching the 3 caustic harmonic layers
