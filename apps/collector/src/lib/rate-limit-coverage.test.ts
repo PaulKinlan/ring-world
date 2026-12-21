@@ -70,9 +70,13 @@ interface WranglerRateLimitEntry {
   simple: { limit: number; period: number };
 }
 
-interface WranglerConfigShape {
+interface WranglerBindings {
   ratelimits?: WranglerRateLimitEntry[];
-  previews?: { ratelimits?: WranglerRateLimitEntry[] };
+  r2_buckets?: { binding: string; bucket_name: string }[];
+}
+
+interface WranglerConfigShape extends WranglerBindings {
+  previews?: WranglerBindings;
 }
 
 function makeFullSqliteD1(): { db: D1Database; close: () => void } {
@@ -245,6 +249,41 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
       allNamespaceIds.add(pv.namespace_id);
     }
     expect(allNamespaceIds.size).toBe(expectedNames.length * 2);
+  });
+
+  it('binds separate private blueprint buckets for production and previews', () => {
+    const raw = readFileSync(join(collectorRoot, 'wrangler.jsonc'), 'utf8');
+    const config = JSON.parse(stripJsonComments(raw)) as WranglerConfigShape;
+    const bucket = (bindings?: WranglerBindings) =>
+      bindings?.r2_buckets?.find((entry) => entry.binding === 'BLUEPRINTS_BUCKET')?.bucket_name;
+    expect(bucket(config)).toBe('arcward-blueprints');
+    expect(bucket(config.previews)).toBe('arcward-blueprints-preview');
+  });
+
+  it.each(['PUT', 'DELETE'])('blueprint %s enforces both limits before D1 or R2', async (method) => {
+    const { db, close } = makeFullSqliteD1();
+    try {
+      const { human, playerId } = await testSession(makeSpyEnv(db).env);
+      const prepare = vi.spyOn(db, 'prepare');
+      const bucket = { get: vi.fn(), put: vi.fn(), delete: vi.fn() };
+      for (const deny of [{ denyWorldId: 'blueprints:' }, { denyWorldIp: 'blueprints:' }]) {
+        const { env, rlWorldId, rlWorldIp } = makeSpyEnv(db, deny);
+        const request = new Request('https://arcward.app/_/blueprints/home?flags=sidekick,sidekick-build', {
+          method,
+          headers: { ...human, 'CF-Connecting-IP': '192.0.2.81' },
+        });
+        const response = await route(request, { ...env, BLUEPRINTS_BUCKET: bucket });
+        expect(response.status).toBe(429);
+        expect(rlWorldId.calls).toEqual([`blueprints:id:${playerId}`]);
+        expect(rlWorldIp.calls).toEqual(['blueprints:ip:ip:192.0.2.81']);
+        expect(prepare).not.toHaveBeenCalled();
+        expect(bucket.put).not.toHaveBeenCalled();
+        expect(bucket.delete).not.toHaveBeenCalled();
+        expect(bucket.get).not.toHaveBeenCalled();
+      }
+    } finally {
+      close();
+    }
   });
 
   it.each(['/_/sidekick/build', '/_/sidekick/build/warm'])(

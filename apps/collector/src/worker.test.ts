@@ -69,6 +69,37 @@ it('sidekick build and warm require the flag, signed owner and optional provider
   );
 });
 
+it('keeps blueprint files and metadata private across Worker requests', async () => {
+  const { human } = await testSession(w);
+  const other = await testSession(w);
+  const flags = '?flags=sidekick,sidekick-build';
+  const list = `/_/blueprints${flags}`;
+  const file = `/_/blueprints/home${flags}`;
+  const house = {
+    v: 1,
+    footprintM: [2, 2],
+    parts: [{ kind: 'stone-wall', s: 0, u: 0, h: 0, rot: 1 }],
+    tags: ['home'],
+  };
+  expect((await w.fetch('/_/blueprints', { headers: human })).status).toBe(404);
+  expect((await w.fetch(list)).status).toBe(401);
+  const saved = await w.fetch(file, {
+    method: 'PUT',
+    headers: { ...human, Origin: w.url.origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify(house),
+  });
+  expect(saved.status).toBe(204);
+  expect(await (await w.fetch(list, { headers: human })).json()).toMatchObject({
+    blueprints: [{ id: 'home', tags: house.tags, partCount: 1 }],
+  });
+  expect((await w.fetch(file, { headers: other.human })).status).toBe(404);
+  const loaded = await w.fetch(file, { headers: human });
+  expect(loaded.headers.get('Cache-Control')).toBe('no-store');
+  expect(await loaded.json()).toEqual(house);
+  expect((await w.fetch(file, { method: 'DELETE', headers: human })).status).toBe(204);
+  expect(await (await w.fetch(list, { headers: human })).json()).toEqual({ blueprints: [] });
+});
+
 describe('headers on every response', () => {
   it.each([
     ['/', 200],
