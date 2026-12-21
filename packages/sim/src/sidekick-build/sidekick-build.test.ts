@@ -650,6 +650,41 @@ describe('sim-sidekick-build (#7194)', () => {
     expect(undoTower.ok).toBe(true);
     expect(getBuildingLog(world).parts).toHaveLength(before - 4);
     expect(getSidekickBuildInstance(world, t3Id)).toBeUndefined();
+
+    // 9. Undoing a build while a modify of it is still running stops that modify and takes
+    //    down what it had already placed; later ticks place nothing more.
+    const site9 = { ...anchor, u: anchor.u - 10 };
+    const d9 = droneAt(site9);
+    enqueueSidekickBuild(world, {
+      id: 'tower-9',
+      taskId: 't-tower-9',
+      ownerId: OWNER,
+      sidekick: SIDEKICK,
+      blueprint: makeTowerBlueprint(2, 2, 2),
+      at: site9,
+    });
+    stepWorldSidekickBuild(world, DT, d9);
+    const t9Id = getSidekickBuildJobState(world, 'tower-9')?.instanceId as number;
+    expect(t9Id).toBeDefined();
+    const before9 = getBuildingLog(world).parts.length;
+    enqueueSidekickModify(world, {
+      id: 'mod-t9-taller',
+      taskId: 't-t9-taller',
+      ownerId: OWNER,
+      sidekick: SIDEKICK,
+      instanceId: t9Id,
+      step: { kind: 'modify', target: '@selected', op: 'taller', cells: 6 },
+    });
+    stepWorldSidekickBuild(world, DT, d9);
+    stepWorldSidekickBuild(world, DT, d9);
+    expect(getSidekickBuildJobState(world, 'mod-t9-taller')?.phase).toBe('building');
+    expect(
+      undoWorldSidekickBuildJob(world, { ownerId: OWNER, sidekick: SIDEKICK, jobId: 'tower-9' }).ok,
+    ).toBe(true);
+    for (let i = 0; i < 8; i++) stepWorldSidekickBuild(world, DT, d9);
+    expect(getSidekickBuildJobState(world, 'mod-t9-taller')?.phase).toBe('stopped');
+    expect(getBuildingLog(world).parts).toHaveLength(before9 - 8);
+    expect(getSidekickBuildInstance(world, t9Id)).toBeUndefined();
   });
 
   it('queues jobs FIFO one at a time, supports stopping pending jobs, handles mid-build obstruction as partial, and wraps flight across the ring seam', () => {

@@ -76,3 +76,7 @@ tests and the blueprint tests pass.
   modifies don't update the part list; `taskId` is checked for shape, not traced to owner
   input (design 77 §9.1); `#stateOutbox` is not drained yet; `#history` keeps full job copies
   including private blueprint tags.
+- Re-review follow-up: undoing a build now also stops any running or queued modify of that
+  instance and rolls back every accepted modify of it (running, stopped part-way, partial or
+  done), newest first, using a per-instance list of modify authors. New test undoes a build in
+  the middle of a 6-layer `taller` and checks nothing is left.
