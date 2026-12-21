@@ -24,12 +24,26 @@ if (isDedicatedWorkerContext()) {
   scope.addEventListener('message', (ev: MessageEvent) => {
     if (handled) return;
     handled = true;
-    void host.handleRequest(ev?.data).then((response) => {
+    const post = (response: unknown) => {
       try {
         scope.postMessage(response);
       } catch {
         // Ignore postMessage errors if host already terminated this ephemeral worker.
       }
+    };
+    host.handleRequest(ev?.data).then(post, (err: unknown) => {
+      // Never leave the host waiting for its timer: report the engine failure at once.
+      const id = (ev?.data as { id?: unknown } | null)?.id;
+      post({
+        v: 1,
+        type: 'result',
+        id: typeof id === 'number' && Number.isSafeInteger(id) ? id : 0,
+        ok: false,
+        code: 'engine_unavailable',
+        detail: err instanceof Error ? err.message : String(err),
+        coldStartMs: 0,
+        runMs: 0,
+      });
     });
   });
 }

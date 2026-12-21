@@ -13,6 +13,8 @@ import { BUILDING_PART_KINDS } from './blueprint-output.ts';
 /** Design 77 §6 hard limits. Callers may clamp lower, never raise above these. */
 export const SANDBOX_MAX_SOURCE_BYTES = 24 * 1024;
 export const SANDBOX_MAX_WALL_MS = 1_500;
+/** Extra host-side time for the worker to fetch and compile the engine before running. */
+export const SANDBOX_COLD_START_GRACE_MS = 2_500;
 export const SANDBOX_MAX_MEMORY_BYTES = 32 * 1024 * 1024;
 export const SANDBOX_MAX_STACK_BYTES = 512 * 1024;
 export const SANDBOX_MAX_PARTS = BLUEPRINT_MAX_PARTS;

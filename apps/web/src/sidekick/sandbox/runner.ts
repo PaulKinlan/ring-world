@@ -8,6 +8,7 @@ import {
   type LayoutWorkerResponse,
   measureUtf8Bytes,
   prepareSandboxInput,
+  SANDBOX_COLD_START_GRACE_MS,
   SANDBOX_MAX_MEMORY_BYTES,
   SANDBOX_MAX_SOURCE_BYTES,
   SANDBOX_MAX_WALL_MS,
@@ -279,6 +280,9 @@ export async function runLayoutScript(
     worker.addEventListener('messageerror', onMessageError);
     options.signal?.addEventListener('abort', onAbort, { once: true });
 
+    // The worker enforces `timeoutMs` on the script itself (QuickJS interrupt handler). This
+    // backstop also covers fetching and compiling the engine on a cold start (design 77 §6
+    // records cold start apart from run time), so a slow first load is not "too big".
     timerId = setTimeout(() => {
       finish(
         makeFailure(
@@ -289,7 +293,7 @@ export async function runLayoutScript(
           now() - startTotal,
         ),
       );
-    }, timeoutMs);
+    }, timeoutMs + SANDBOX_COLD_START_GRACE_MS);
 
     try {
       worker.postMessage(payload);

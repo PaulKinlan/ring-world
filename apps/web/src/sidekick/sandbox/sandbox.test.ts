@@ -861,7 +861,32 @@ describe('sidekick layout sandbox (#7196, Design 77 §6)', () => {
         { createWorker: () => workers.createWorker() },
       );
       expect(lockedDown.ok).toBe(true);
-      expect(workers.terminated).toBe(3);
+
+      // A stack overflow, caught in the guest or not, must yield one clean, prompt result from
+      // the real engine (QuickJS aborts its module on dispose afterwards; that must not hang).
+      const caught = await runLayoutScript(
+        {
+          source:
+            'function deep(n) { return deep(n + 1) + 1; } function layout() { try { deep(0); } catch (e) {} return { v: 1, footprintM: [2, 2], parts: [{ kind: "stone-wall", s: 0, u: 0, h: 0, rot: 0 }] }; }',
+          input: makeFlatSiteInput(8, 8),
+        },
+        { createWorker: () => workers.createWorker() },
+      );
+      // The Wasm engine can exhaust the host stack before the guest sees its own overflow, so
+      // the guest's catch may never run; either way the answer is a result, never a timeout.
+      if (!caught.ok) expect(caught.code).toBe('memory_limit');
+      expect(caught.timing.totalMs).toBeLessThan(1_000);
+      const uncaught = await runLayoutScript(
+        {
+          source:
+            'function deep(n) { return deep(n + 1) + 1; } function layout() { return deep(0); }',
+          input: makeFlatSiteInput(8, 8),
+        },
+        { createWorker: () => workers.createWorker(), timeoutMs: 400 },
+      );
+      expect(uncaught.ok).toBe(false);
+      if (!uncaught.ok) expect(uncaught.code).toBe('memory_limit');
+      expect(workers.terminated).toBe(5);
     });
   });
 

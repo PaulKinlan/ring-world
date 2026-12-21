@@ -96,3 +96,15 @@ Merged `main` (contract #7187 via #7347) and #7211 (QuickJS 0.32.0 pin).
   24 ms run (cold). `for (;;) {}` with a 100 ms limit: `timeout`. Page bundle 19 KB; the
   503 KB Wasm and engine glue were emitted only as worker assets. Bundling the worker in the
   game itself stays with #7205.
+
+## 2026-12-21: fixes after independent review
+
+- QuickJS 0.32 aborts its Wasm module in `JS_FreeRuntime` after any stack overflow. The
+  adapter now swallows a failing `dispose()` (keeping the result already computed) and drops
+  the cached module; the worker entry also posts an `engine_unavailable` result if the handler
+  ever rejects, so the host never waits out its timer. New real-engine tests: caught and
+  uncaught deep recursion both return `memory_limit` promptly (the Wasm engine can run out of
+  host stack before the guest's own catch runs).
+- The host-side backstop timer is now `timeoutMs + 2.5 s` (`SANDBOX_COLD_START_GRACE_MS`) so
+  fetching and compiling the engine on a cold start is not reported as "too big"; the script's
+  own `timeoutMs` is still enforced inside the worker by the interrupt handler.

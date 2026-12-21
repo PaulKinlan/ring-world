@@ -396,10 +396,14 @@ export function createQuickJsRuntimeAdapter(
           runMs: Math.max(0, now() - evalStart),
         };
       } finally {
+        // QuickJS 0.32 aborts the whole Wasm module in JS_FreeRuntime after any stack overflow
+        // (a GC assertion). The result above is already computed, so keep it: swallow the
+        // abort and drop the cached module, which is unusable now. Workers are one-shot anyway.
         try {
           vm?.dispose();
-        } finally {
           runtime.dispose();
+        } catch {
+          cachedModule = null;
         }
       }
     },
