@@ -76,7 +76,9 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
       row,
       taskId,
       finished: false,
+      phase: 'waiting' as BuildJob['phase'],
       render({ phase, partsPlaced: placed, stepsSkipped }: Omit<BuildJob, 'request'>) {
+        card.phase = phase;
         if (status.textContent !== phases[phase]) status.textContent = phases[phase];
         const done = phase === 'done';
         const hint = done && placed > 0 ? " Say 'undo that' to take it down." : '';
@@ -115,8 +117,12 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
       const { id } = job;
       if (!enabled || job.ownerId !== ownerId || job.sidekick !== sidekick || cards.has(id)) return;
       if (cards.size === 6) {
+        // Make room by dropping the oldest finished card, else the oldest job still waiting.
+        // Never drop the job that is running: its Stop and later Undo live on that card.
         const entries = [...cards];
-        const oldest = entries.find(([, card]) => card.finished) ?? entries[0];
+        const oldest =
+          entries.find(([, card]) => card.finished) ??
+          entries.find(([, card]) => card.phase === 'waiting');
         if (oldest) remove(oldest[0]);
       }
       const card = createCard(job);

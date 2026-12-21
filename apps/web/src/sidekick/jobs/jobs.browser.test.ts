@@ -121,6 +121,23 @@ it('caps the list at six, preferring live jobs over history, and cleans up on di
   expect(panel.querySelector('li')).toBeNull();
 });
 
+it('never drops the running job when seven live jobs are queued', () => {
+  const { jobs, panel, onStop } = mount();
+  for (let i = 0; i < 6; i++) jobs.enqueue(job(String(i)));
+  jobs.update({ ...job('0'), phase: 'building', partsPlaced: 2 });
+  jobs.enqueue(job('6'));
+  const rows = [...panel.querySelectorAll('li')];
+  expect(rows).toHaveLength(6);
+  expect(panel.textContent).toContain('Job 0');
+  expect(panel.textContent).not.toContain('Job 1');
+  const stop = rows[0]?.querySelector('button');
+  assert(stop);
+  stop.click();
+  expect(onStop).toHaveBeenCalledWith('0');
+  jobs.update({ ...job('0'), phase: 'stopped', partsPlaced: 2 });
+  expect(rows[0]?.querySelector('button')?.textContent).toBe('Undo');
+});
+
 it('keeps a focused Undo available and removes the card when the fade finishes', async () => {
   const { jobs, panel } = mount();
   jobs.enqueue({ ...job('a'), phase: 'done', partsPlaced: 4 });
