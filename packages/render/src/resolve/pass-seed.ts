@@ -1,6 +1,7 @@
 // Optional SIMD32 subgroup quarter-res bloom seed specialization, texture cache, and bind groups.
 import { type FrameContext, RENDER_TARGETS } from '@arcward/core';
 import { type HdrRgbStorageFormat, selectHdrRgbStorageFormat } from '../device/capabilities.ts';
+import { featureLevelOf } from '../device/device.ts';
 import {
   type BloomSeedChannel,
   bloomSeedChannel,
@@ -9,6 +10,7 @@ import {
   supportsSubgroup32BloomSeed,
   wantsBloomSeed,
 } from '../frame/bloom-seed.ts';
+import { adaptSceneDepthWgsl, sceneDepthLayoutEntry } from '../frame/scene-depth.ts';
 import { acquireResolveSlot, type ResolveGpuState, sharedResolveEntries } from './pass-gpu.ts';
 import {
   GPU_BUF_COPY_DST,
@@ -136,7 +138,7 @@ export function selectResolveSeedPipeline(
         { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
         { binding: 1, visibility: stageCompute, buffer: { type: 'uniform' } },
         { binding: 2, visibility: stageCompute, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: stageCompute, texture: { sampleType: 'depth' } },
+        sceneDepthLayoutEntry(device, 3, stageCompute),
         { binding: 4, visibility: stageCompute, texture: { sampleType: 'float' } },
         { binding: 5, visibility: stageCompute, texture: { sampleType: 'float' } },
         { binding: 6, visibility: stageCompute, sampler: { type: 'filtering' } },
@@ -229,12 +231,20 @@ export function selectResolveSeedPipeline(
     if (hasMotion) {
       seed.seedMotionModule ??= device.createShaderModule({
         label: 'resolve compute seed motion',
-        code: selectSeedModuleCode(gpu.useShaderF16, true, seed.seedFormat, codeOpts),
+        code: adaptSceneDepthWgsl(
+          selectSeedModuleCode(gpu.useShaderF16, true, seed.seedFormat, codeOpts),
+          featureLevelOf(device),
+          ['sceneDepth'],
+        ),
       });
     } else {
       seed.seedModule ??= device.createShaderModule({
         label: 'resolve compute seed',
-        code: selectSeedModuleCode(gpu.useShaderF16, false, seed.seedFormat, codeOpts),
+        code: adaptSceneDepthWgsl(
+          selectSeedModuleCode(gpu.useShaderF16, false, seed.seedFormat, codeOpts),
+          featureLevelOf(device),
+          ['sceneDepth'],
+        ),
       });
     }
     const mod = hasMotion ? seed.seedMotionModule : seed.seedModule;

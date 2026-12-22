@@ -1,5 +1,11 @@
 // WebGPU resource lifecycle, bind-group slot LRU cache, and specialized compute resolve pipelines.
 import { type FrameContext, RENDER_TARGETS } from '@arcward/core';
+import { featureLevelOf } from '../device/device.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import {
   type BoundSlot,
   clearBoundSlot,
@@ -156,7 +162,7 @@ export async function initResolveGpuResources(
       },
       { binding: 1, visibility: stageFragment, buffer: { type: 'uniform' } },
       { binding: 2, visibility: stageFragment, texture: { sampleType: 'float' } },
-      { binding: 3, visibility: stageFragment, texture: { sampleType: 'depth' } },
+      sceneDepthLayoutEntry(device, 3, stageFragment),
       { binding: 4, visibility: stageFragment, texture: { sampleType: 'float' } },
       { binding: 5, visibility: stageFragment, texture: { sampleType: 'float' } },
       { binding: 6, visibility: stageFragment, sampler: { type: 'filtering' } },
@@ -179,7 +185,7 @@ export async function initResolveGpuResources(
         { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
         { binding: 1, visibility: stageCompute, buffer: { type: 'uniform' } },
         { binding: 2, visibility: stageCompute, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: stageCompute, texture: { sampleType: 'depth' } },
+        sceneDepthLayoutEntry(device, 3, stageCompute),
         { binding: 4, visibility: stageCompute, texture: { sampleType: 'float' } },
         { binding: 5, visibility: stageCompute, texture: { sampleType: 'float' } },
         { binding: 6, visibility: stageCompute, sampler: { type: 'filtering' } },
@@ -201,7 +207,9 @@ export async function initResolveGpuResources(
   const compilePipelines = async (useF16: boolean) => {
     const module = device.createShaderModule({
       label: 'resolve',
-      code: useF16 ? RESOLVE_F16_WGSL : RESOLVE_WGSL,
+      code: adaptSceneDepthWgsl(useF16 ? RESOLVE_F16_WGSL : RESOLVE_WGSL, featureLevelOf(device), [
+        'sceneDepth',
+      ]),
     });
     const make = (entryPoint: string): Promise<GPURenderPipeline> => {
       const desc: GPURenderPipelineDescriptor = {
@@ -221,7 +229,11 @@ export async function initResolveGpuResources(
     if (csPipelineLayout) {
       csModule = device.createShaderModule({
         label: 'resolve compute',
-        code: useF16 ? RESOLVE_COMPUTE_F16_WGSL : RESOLVE_COMPUTE_WGSL,
+        code: adaptSceneDepthWgsl(
+          useF16 ? RESOLVE_COMPUTE_F16_WGSL : RESOLVE_COMPUTE_WGSL,
+          featureLevelOf(device),
+          ['sceneDepth'],
+        ),
       });
       const makeCs = (entryPoint: string): Promise<GPUComputePipeline> => {
         const desc: GPUComputePipelineDescriptor = {
@@ -368,7 +380,7 @@ export function sharedResolveEntries(
     { binding: 0, resource: { buffer: ctx.frameUniforms } },
     { binding: 1, resource: { buffer: gpu.paramsBuffer as GPUBuffer } },
     { binding: 2, resource: ctx.colorView },
-    { binding: 3, resource: ctx.depthView },
+    { binding: 3, resource: sceneDepthView(ctx.device, ctx.depthView) },
     { binding: 4, resource: motion },
     { binding: 5, resource: history },
     { binding: 6, resource: gpu.sampler as GPUSampler },
@@ -457,7 +469,11 @@ export function selectSpecializedCsResolve(
     if (hasMotion && !gpu.csMotionModule) {
       gpu.csMotionModule = device.createShaderModule({
         label: 'resolve compute motion',
-        code: gpu.useShaderF16 ? RESOLVE_COMPUTE_MOTION_F16_WGSL : RESOLVE_COMPUTE_MOTION_WGSL,
+        code: adaptSceneDepthWgsl(
+          gpu.useShaderF16 ? RESOLVE_COMPUTE_MOTION_F16_WGSL : RESOLVE_COMPUTE_MOTION_WGSL,
+          featureLevelOf(device),
+          ['sceneDepth'],
+        ),
       });
     }
     const baseModule = hasMotion ? gpu.csMotionModule : gpu.csModule;
