@@ -29,10 +29,13 @@ interface DiscoveredFlagHubListing {
 }
 
 interface DiscoveredBootPortSpec {
-  readonly worker: 'render' | 'sim';
+  readonly worker: 'render' | 'sim' | 'worldgen';
   readonly token: string;
   readonly unlessFlag?: string;
 }
+
+const isBootPortWorker = (w: unknown): w is DiscoveredBootPortSpec['worker'] =>
+  w === 'render' || w === 'sim' || w === 'worldgen';
 
 interface DiscoveredFlagEntry {
   readonly name: string;
@@ -295,7 +298,7 @@ async function evalBootPorts(
         unlessFlag = await evalNodeValue(repoRoot, filePath, sp.value, cache);
       }
     }
-    if ((worker !== 'render' && worker !== 'sim') || typeof token !== 'string' || !token) {
+    if (!isBootPortWorker(worker) || typeof token !== 'string' || !token) {
       return undefined;
     }
     out.push({
