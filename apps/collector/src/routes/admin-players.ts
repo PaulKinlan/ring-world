@@ -2,7 +2,7 @@
 type Param = string | number;
 
 export const PLAYERS_PARAM_DOC =
-  "1: leave out automated sessions (navigator.webdriver) and sessions on a software GPU (SwiftShader, llvmpipe, fallback adapter), i.e. agents' test runs; perf/counts/frames then read D1 (not perf groupBy, perf/center or capabilities)";
+  "1: leave out automated sessions (navigator.webdriver or Android with 64+ logical processors) and sessions on a software GPU (SwiftShader, llvmpipe, fallback adapter), i.e. agents' test runs; perf/counts/frames then read D1 (not perf groupBy, perf/center or capabilities)";
 
 export function parsePlayers(v: string | null, Bad: new (m: string) => Error): boolean {
   if (v === null || v === '' || v === '0' || v === 'false') return false;
@@ -12,20 +12,14 @@ export function parsePlayers(v: string | null, Bad: new (m: string) => Error): b
 
 /** How far before `since` a session's marker events are looked for. */
 const PLAYERS_LOOKBACK_MS = 24 * 60 * 60 * 1000;
-const jsonAt = (path: string) =>
-  `CASE WHEN json_valid(data_json) THEN json_extract(data_json, '${path}') END`;
 /**
  * Sessions that are not real players: driven by automation (`obs.start` `automated`,
- * from `navigator.webdriver`) or drawn on a software GPU (SwiftShader, llvmpipe, a
+ * from `navigator.webdriver`), Android probes (64+ logical processors), or sessions
+ * drawn on a software GPU (SwiftShader, llvmpipe, a
  * fallback adapter), as agents' headless test runs are. One `?` bound to the lower
  * time bound. The software-GPU rule also covers sessions from before `automated` existed.
  */
-const AUTOMATED_SESSIONS_SQL =
-  'SELECT session FROM events WHERE received_at >= ? AND (' +
-  `(name = 'obs.start' AND ${jsonAt('$.automated')} = 1)` +
-  ` OR (name IN ('gpu', 'perf.device') AND ${jsonAt('$.isSoftware')} = 1)` +
-  ` OR (name = 'perf.device' AND lower(${jsonAt('$.arch')}) IN ('swiftshader', 'llvmpipe'))` +
-  ` OR (name = 'render.adapter' AND ${jsonAt('$.isFallbackAdapter')} = 1))`;
+const AUTOMATED_SESSIONS_SQL = 'SELECT session FROM automated_markers WHERE received_at >= ?';
 
 /** `[clause, param]` dropping automated sessions, or nothing without `players=1`. */
 export function playersClause(q: { players?: boolean }, since: number): [string, Param][] {
