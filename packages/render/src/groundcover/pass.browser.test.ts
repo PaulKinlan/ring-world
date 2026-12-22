@@ -42,8 +42,8 @@ const H = 72;
 const GOLDEN = 'src/groundcover/__golden__/groundcover-128x72.json';
 
 const made: Renderer[] = [];
-afterEach(() => {
-  for (const r of made.splice(0)) r.destroy();
+afterEach(async () => {
+  await Promise.all(made.splice(0).map((r) => r.destroyAsync()));
 });
 
 async function hasWebGpu(): Promise<boolean> {
@@ -121,6 +121,18 @@ function preloadNeighborhood(
   for (const t of tiles) {
     terrain.preloadTile(t);
     groundCover.preloadTile(t);
+  }
+}
+
+// Keep terrain, camera and device identical across the two micro-detail captures.
+async function captureBareTerrain(r: Renderer, cover: GroundCoverPass): Promise<Uint8Array> {
+  cover.setEnabled(false);
+  try {
+    const shot = await captureFrame(r);
+    expect(cover.stats.drawnCells).toBe(0);
+    return shot.rgba;
+  } finally {
+    cover.setEnabled(true);
   }
 }
 
@@ -702,6 +714,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     const clumps = await standalone.groundCover.readClumpCount();
     expect(clumps).toBeGreaterThan(200);
     expect(standalone.fatalErrors).toEqual([]);
+    await standalone.r.destroyAsync();
 
     const viewHifi = new FakeView();
     const terrainHifi = new TerrainPass({ initialQuality: 'high', detail: false });
@@ -733,7 +746,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     expect(diffPixels(standaloneShot, hifiShot)).toBeLessThanOrEqual(4);
   }, 90_000);
 
-  it('adds biome-aware near-field (< 25 m) shoreline reeds/pebbles, mossy forest litter/stones, and reducedMotion-safe sunlit pollen within GPU budget', async (t) => {
+  it('draws near-field (< 25 m) shoreline reeds and pebbles with prepass parity', async (t) => {
     const adapter = await navigator.gpu?.requestAdapter();
     if (!adapter) return t.skip();
     const isSoft = isSoftwareWebGpuAdapter(adapter);
@@ -742,25 +755,13 @@ describe('GroundCoverPass (WebGPU)', () => {
     const rk = computeRingKey(ring);
     const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
 
-    // 1. Wet/sand shoreline bank (materialId = 1, h = 0.7 m): near-field reeds + shoreline pebbles + sunlit pollen.
+    // Wet/sand shoreline bank (materialId = 1, h = 0.7 m): near-field reeds + shoreline pebbles + sunlit pollen.
     const shoreTiles: TileData[] = [];
     for (let tu = -1; tu <= 1; tu++) {
       for (let ts = 0; ts <= 2; ts++) {
         shoreTiles.push(makeFlatTile(rk, { level: 0, ts, tu }, 0.7, 1));
       }
     }
-
-    const bareShore = createHarness(quality, false);
-    await bareShore.r.start();
-    bareShore.r.setRing(ring);
-    await waitFor(() => bareShore.r.stats.passes.includes('terrain'));
-    for (const tile of shoreTiles) bareShore.terrain.preloadTile(tile);
-    bareShore.view.set(
-      { ts0: 1, s: 32, u: 32, h: 2.5, yaw: 0.12, pitch: -0.28, fovRad: 1.2, timeS: dayS },
-      true,
-    );
-    const bareShoreShot = (await captureFrame(bareShore.r)).rgba;
-    bareShore.r.destroy();
 
     const withShore = createHarness(quality, true);
     await withShore.r.start();
@@ -771,6 +772,7 @@ describe('GroundCoverPass (WebGPU)', () => {
       { ts0: 1, s: 32, u: 32, h: 2.5, yaw: 0.12, pitch: -0.28, fovRad: 1.2, timeS: dayS },
       true,
     );
+    const bareShoreShot = await captureBareTerrain(withShore.r, withShore.groundCover);
     const shoreShot = (await captureFrame(withShore.r)).rgba;
     const shoreClumps = await withShore.groundCover.readClumpCount();
     const shoreRocks = await withShore.groundCover.readRockCount();
@@ -781,6 +783,7 @@ describe('GroundCoverPass (WebGPU)', () => {
     expect(shoreRocks).toBeGreaterThan(15);
     expect(diffPixels(bareShoreShot, shoreShot)).toBeGreaterThan(60);
     expect(withShore.fatalErrors).toEqual([]);
+    await withShore.r.destroyAsync();
 
     // Prepass depthCompare: 'equal' parity for shoreline reeds + pebbles + pollen.
     const viewShoreHifi = new FakeView();
@@ -811,28 +814,24 @@ describe('GroundCoverPass (WebGPU)', () => {
     );
     const shoreHifiShot = (await captureFrame(rShoreHifi)).rgba;
     expect(diffPixels(shoreShot, shoreHifiShot)).toBeLessThanOrEqual(4);
-    rShoreHifi.destroy();
-    withShore.r.destroy();
+  });
 
-    // 2. Forest floor (grass materialId = 2, h = 25 m) with base grass suppressed (densityPerHa = 0)
+  it('draws mossy forest litter and stones with reducedMotion-safe sunlit pollen within GPU budget', async (t) => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return t.skip();
+    const isSoft = isSoftwareWebGpuAdapter(adapter);
+    const quality: Quality = isSoft ? 'low' : 'high';
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
+
+    // Forest floor (grass materialId = 2, h = 25 m) with base grass suppressed (densityPerHa = 0)
     //    isolating fallen botanical litter, mossy forest stones, and floating sunlit pollen + reducedMotion freeze.
     const grassTiles = makeFlatGrassGrid(rk);
     const emptyGrassSpecies = resolveGroundCoverSpecies('bloom-downs').map((sp) => ({
       ...sp,
       densityPerHa: 0,
     }));
-
-    const bareForest = createHarness(quality, false);
-    await bareForest.r.start();
-    bareForest.r.setRing(ring);
-    await waitFor(() => bareForest.r.stats.passes.includes('terrain'));
-    for (const tile of grassTiles) bareForest.terrain.preloadTile(tile);
-    bareForest.view.set(
-      { ts0: 1, s: 32, u: 32, h: 26.7, yaw: 0.15, pitch: -0.32, fovRad: 1.2, timeS: dayS },
-      true,
-    );
-    const bareForestShot = (await captureFrame(bareForest.r)).rgba;
-    bareForest.r.destroy();
 
     const forestView = new FakeView();
     const forestTerrain = new TerrainPass({ initialQuality: quality, detail: false });
@@ -868,6 +867,7 @@ describe('GroundCoverPass (WebGPU)', () => {
       { ts0: 1, s: 32, u: 32, h: 26.7, yaw: 0.15, pitch: -0.32, fovRad: 1.2, timeS: dayS },
       true,
     );
+    const bareForestShot = await captureBareTerrain(rForest, forestCover);
     const forestShotT0 = (await captureFrame(rForest)).rgba;
     const forestClumps = await forestCover.readClumpCount();
     const forestRocks = await forestCover.readRockCount();
@@ -893,9 +893,9 @@ describe('GroundCoverPass (WebGPU)', () => {
     const frozenT1 = (await captureFrame(rForest)).rgba;
     expect(diffPixels(frozenT0, frozenT1)).toBe(0);
     expect(forestErrors).toEqual([]);
-    rForest.destroy();
+    await rForest.destroyAsync();
 
-    // 3. Hardware GPU timing check on lush 1080p high-quality terrain (real budget < 0.35 ms on Metal 3).
+    // Hardware GPU timing check on lush 1080p high-quality terrain (real budget < 0.35 ms on Metal 3).
     if (!isSoft) {
       obs.hist('gpu.groundcover').reset();
       const benchView = new FakeView();
