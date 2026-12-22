@@ -79,24 +79,16 @@ export function computeModifiedBlueprint(
       const topIsRoof = topParts.every((p) => p.kind === 'roof-slate');
       const belowParts = parts.filter((p) => p.h === maxH - 1);
       const liftRoof = topIsRoof && belowParts.length > 0;
-      const layerSize = liftRoof ? belowParts.length : topParts.length;
-      if (parts.length + step.cells * layerSize > BLUEPRINT_MAX_PARTS) {
+      const layer = liftRoof ? belowParts : topParts;
+      if (parts.length + step.cells * layer.length > BLUEPRINT_MAX_PARTS) {
         return { ok: false, reason: 'too-many-parts' };
       }
+      nextParts = liftRoof ? parts.filter((p) => p.h < maxH) : parts;
+      for (let i = 1; i <= step.cells; i++) {
+        for (const p of layer) nextParts.push({ ...p, h: p.h + i });
+      }
       if (liftRoof) {
-        const base = parts.filter((p) => p.h < maxH);
-        const inserted: BlueprintPart[] = [];
-        for (let i = 0; i < step.cells; i++) {
-          for (const p of belowParts) inserted.push({ ...p, h: maxH + i });
-        }
-        const liftedRoof = topParts.map((p) => ({ ...p, h: p.h + step.cells }));
-        nextParts = [...base, ...inserted, ...liftedRoof];
-      } else {
-        const inserted: BlueprintPart[] = [];
-        for (let i = 1; i <= step.cells; i++) {
-          for (const p of topParts) inserted.push({ ...p, h: p.h + i });
-        }
-        nextParts = [...parts, ...inserted];
+        for (const p of topParts) nextParts.push({ ...p, h: p.h + step.cells });
       }
       break;
     }
@@ -129,11 +121,10 @@ export function computeModifiedBlueprint(
       if (parts.length + step.cells * edgeParts.length > BLUEPRINT_MAX_PARTS) {
         return { ok: false, reason: 'too-many-parts' };
       }
-      const added: BlueprintPart[] = [];
+      nextParts = parts;
       for (let i = 1; i <= step.cells; i++) {
-        for (const p of edgeParts) added.push({ ...p, s: p.s + i });
+        for (const p of edgeParts) nextParts.push({ ...p, s: p.s + i });
       }
-      nextParts = [...parts, ...added];
       nextFootprint = footprintFor(nextParts, blueprint.footprintM[0], blueprint.footprintM[1]);
       break;
     }

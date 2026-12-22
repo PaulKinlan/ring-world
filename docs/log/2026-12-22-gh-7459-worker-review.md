@@ -9,3 +9,9 @@ projected number of parts against `BLUEPRINT_MAX_PARTS` before copying any
 layers or edges. A lifted roof repeats the layer below, not the roof itself.
 Added a worker regression for both expansion commands: a selected one-part
 build plus 512 copies fails without another edit. Core guard follow-up: #7524.
+
+34 focused worker and queue tests passed (64 parts at 8/tick: 0.2047 ms raw,
+0.1628 ms normalized vs 0.2 ms budget). The first merged check passed sim
+Chromium but missed the unrelated default-passes gzip cap by 6 bytes (#7525).
+Consolidated layer expansion into one bounded loop and removed temporary
+copy arrays in both expansion paths; no render or budget changes.
