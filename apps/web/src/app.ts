@@ -493,8 +493,6 @@ export function startApp(opts: AppOptions): App {
 
   let stopped = false;
   let emitSize: (() => void) | undefined;
-  let adjustInputSpeed: ((notches: number) => void) | undefined;
-  let exitInputPointerLock: (() => void) | undefined;
   let clearPendingUrlSync: (() => void) | undefined;
   let sendRingUpdate: ((next: AppRingUpdate) => void) | undefined;
   let abortStartView: (() => void) | undefined;
@@ -647,7 +645,7 @@ export function startApp(opts: AppOptions): App {
       };
     },
     adjustSpeed(notches: number) {
-      if (!stopped) adjustInputSpeed?.(notches);
+      if (!stopped) app.input?.adjustSpeed?.(notches);
     },
     readLiveView(): LiveViewPose | null {
       if (stopped || !viewReader) return null;
@@ -754,7 +752,7 @@ export function startApp(opts: AppOptions): App {
       };
     },
     exitPointerLock() {
-      if (!stopped) exitInputPointerLock?.();
+      if (!stopped) app.input?.exitPointerLock?.();
     },
     stop() {
       if (stopped) return;
@@ -1150,9 +1148,7 @@ export function startApp(opts: AppOptions): App {
         inputOptions: opts.inputOptions,
         isStopped: () => stopped,
         onInput(input) {
-          adjustInputSpeed = input?.adjustSpeed;
           app.input = input;
-          exitInputPointerLock = input?.exitPointerLock;
         },
         onError: (err) => obs.error(err, { kind: 'boot.input' }),
       });
