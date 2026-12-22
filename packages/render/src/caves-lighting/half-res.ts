@@ -1,5 +1,11 @@
 // Pooled half-resolution target and bilateral depth-aware composite helper for CavesLightingPass.
+import { featureLevelOf } from '../device/device.ts';
 import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import cavesLightingCompositeWgsl from './composite.wgsl?raw';
 
@@ -89,7 +95,7 @@ export class HalfResCompositeState {
         label: 'caves-lighting-composite',
         layout: info.compLayout,
         entries: [
-          { binding: 0, resource: depthView },
+          { binding: 0, resource: sceneDepthView(device, depthView) },
           { binding: 1, resource: info.view },
           { binding: 2, resource: this.#compSampler },
         ],
@@ -161,7 +167,7 @@ export class HalfResCompositeState {
         device.createBindGroupLayout({
           label: 'caves-lighting-composite',
           entries: [
-            { binding: 0, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
+            sceneDepthLayoutEntry(device, 0, GPU_STAGE_FRAGMENT),
             { binding: 1, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'float' } },
             { binding: 2, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
           ],
@@ -181,7 +187,9 @@ export class HalfResCompositeState {
         this.#compModule ??
         device.createShaderModule({
           label: 'caves-lighting-composite',
-          code: CAVES_LIGHTING_COMPOSITE_SHADER_WGSL,
+          code: adaptSceneDepthWgsl(CAVES_LIGHTING_COMPOSITE_SHADER_WGSL, featureLevelOf(device), [
+            'depthTex',
+          ]),
         });
       const compPipeline = device.createRenderPipeline({
         label: 'caves-lighting-composite',

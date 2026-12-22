@@ -72,7 +72,8 @@ function adaptCompat(code: string, names: readonly string[]): string {
     out = rewriteCalls(out, 'textureLoad', name, (a) => `sceneDepthLoad(${a[0]}, ${a[1]})`);
     out = rewriteCalls(out, 'textureGather', name, (a) => `textureGather(0, ${a.join(', ')})`);
   }
-  return `${sceneDepthWgsl('compatibility')}\n${out}`;
+  // WGSL declarations can follow their uses, but enable directives must come first.
+  return `${out}\n${sceneDepthWgsl('compatibility')}`;
 }
 
 /** Registers the rewrite with `adaptSceneDepthWgsl`. Called by `createGpu` on a compatibility device. */

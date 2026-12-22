@@ -1,5 +1,6 @@
 // Stacked stone Trail Cairns & subtle warm Signal Beacons pass (`?flags=signal-cairns`).
 // Coalesces into depthless `ctx.sharedColorPass` and reads reversed-Z `depthTex`.
+
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -10,6 +11,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
+import { featureLevelOf } from '../device/device.ts';
 import { AuthoredVisibility } from '../frame/authored-visibility.ts';
 import {
   applySharedColorViewport,
@@ -17,6 +19,11 @@ import {
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
@@ -223,11 +230,7 @@ export class SignalCairnsPass implements RenderPass {
           visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
-        {
-          binding: 2,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          texture: { sampleType: 'depth' },
-        },
+        sceneDepthLayoutEntry(device, 2, GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT),
       ],
     });
     const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -235,7 +238,11 @@ export class SignalCairnsPass implements RenderPass {
     const compilePair = async (useF16: boolean) => {
       const nextModule = device.createShaderModule({
         label: useF16 ? 'signal-cairns-f16' : 'signal-cairns',
-        code: useF16 ? SIGNAL_CAIRNS_SHADER_F16_WGSL : SIGNAL_CAIRNS_SHADER_WGSL,
+        code: adaptSceneDepthWgsl(
+          useF16 ? SIGNAL_CAIRNS_SHADER_F16_WGSL : SIGNAL_CAIRNS_SHADER_WGSL,
+          featureLevelOf(device),
+          ['depthTex'],
+        ),
       });
       const pipelineDesc: GPURenderPipelineDescriptor = {
         label: 'signal-cairns',
@@ -470,7 +477,7 @@ export class SignalCairnsPass implements RenderPass {
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
-          { binding: 2, resource: ctx.depthView },
+          { binding: 2, resource: sceneDepthView(device, ctx.depthView) },
         ],
       });
       this.#boundFrameUniforms = ctx.frameUniforms;

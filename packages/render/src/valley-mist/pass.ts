@@ -2,6 +2,7 @@
 // Runs at order 302 (strictly after AtmospherePass 300 and before WaterfallsPass 305 / CloudsPass 310),
 // coalescing directly into `ctx.sharedColorPass` with premultiplied alpha blending, zero extra
 // render passes or textures, and zero per-frame heap allocations.
+
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -11,11 +12,17 @@ import {
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
 import { computeAtmosWarmth } from '../atmosphere/lut.ts';
+import { featureLevelOf } from '../device/device.ts';
 import {
   applySharedColorViewport,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
@@ -227,11 +234,7 @@ export class ValleyMistPass implements RenderPass {
           visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
-        {
-          binding: 2,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          texture: { sampleType: 'depth' },
-        },
+        sceneDepthLayoutEntry(device, 2, GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT),
       ],
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -258,7 +261,9 @@ export class ValleyMistPass implements RenderPass {
         try {
           const module = device.createShaderModule({
             label: useF16 ? 'valley-mist-f16' : 'valley-mist-f32',
-            code: buildValleyMistShaderWgsl(useF16),
+            code: adaptSceneDepthWgsl(buildValleyMistShaderWgsl(useF16), featureLevelOf(device), [
+              'depthTex',
+            ]),
           });
           [depthless, readOnlyDepth] = await Promise.all([
             createPipeline(device, {
@@ -355,11 +360,7 @@ export class ValleyMistPass implements RenderPass {
             visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          {
-            binding: 2,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            texture: { sampleType: 'depth' },
-          },
+          sceneDepthLayoutEntry(device, 2, GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT),
         ],
       });
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -380,7 +381,9 @@ export class ValleyMistPass implements RenderPass {
       const buildSync = (f16: boolean) => {
         const module = device.createShaderModule({
           label: f16 ? 'valley-mist-f16' : 'valley-mist-f32',
-          code: buildValleyMistShaderWgsl(f16),
+          code: adaptSceneDepthWgsl(buildValleyMistShaderWgsl(f16), featureLevelOf(device), [
+            'depthTex',
+          ]),
         });
         return {
           depthless: device.createRenderPipeline({
@@ -586,7 +589,7 @@ export class ValleyMistPass implements RenderPass {
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
-          { binding: 2, resource: ctx.depthView },
+          { binding: 2, resource: sceneDepthView(device, ctx.depthView) },
         ],
       });
       this.#boundFrameUniforms = ctx.frameUniforms;

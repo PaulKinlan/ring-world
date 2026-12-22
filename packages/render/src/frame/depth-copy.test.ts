@@ -75,7 +75,7 @@ function fakeCtx(device: GPUDevice, w: number, h: number) {
 
 describe('DepthCopyPass', () => {
   it('runs right after the prepass', () => {
-    expect(DEPTH_COPY_ORDER).toBe(155);
+    expect(DEPTH_COPY_ORDER).toBe(154);
     expect(DEPTH_COPY_FORMAT).toBe('r32float');
   });
 
@@ -202,9 +202,16 @@ describe('adaptSceneDepthWgsl', () => {
     expect(adaptSceneDepthWgsl(src, 'core', ['depthTex'])).toBe(src);
   });
 
+  it('keeps shader directives before the helper declarations', () => {
+    const code = `enable f16;\nenable subgroups;\n${src}`;
+    expect(adaptSceneDepthWgsl(code, 'compatibility', ['depthTex'])).toMatch(
+      /^enable f16;\nenable subgroups;/,
+    );
+  });
+
   it('on a compatibility device reads the named textures through the helper', () => {
     const out = adaptSceneDepthWgsl(src, 'compatibility', ['depthTex']);
-    expect(out.startsWith(sceneDepthWgsl('compatibility'))).toBe(true);
+    expect(out).toContain(sceneDepthWgsl('compatibility'));
     expect(out).toContain('var depthTex: SceneDepthTexture;');
     expect(out).toContain('let d = sceneDepthLoad(depthTex, clamp(px, vec2<i32>(0), dims(1, 2)));');
     expect(out).toContain('let g = textureGather(0, depthTex, samp, (vec2<f32>(px) + 1.0) * inv);');

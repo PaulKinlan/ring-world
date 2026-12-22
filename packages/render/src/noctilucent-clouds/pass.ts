@@ -4,6 +4,7 @@
 // `createSharedColorPipelines`/`resolveSharedColorPipeline` with HiFi-TAA-safe
 // `applySharedColorViewport(shared.encoder, targets?.internalWidth, targets?.internalHeight, ctx.width, ctx.height)`,
 // `depthWriteEnabled: false`, `shader-f16` + `f32` fallback, zero per-frame allocations, and strict 0-draw skips.
+
 import type {
   FrameContext,
   RenderPass,
@@ -12,11 +13,17 @@ import type {
   ViewState,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
+import { featureLevelOf } from '../device/device.ts';
 import {
   applySharedColorViewport,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
@@ -217,11 +224,7 @@ export class NoctilucentCloudsPass implements RenderPass {
             visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          {
-            binding: 1,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            texture: { sampleType: 'depth' },
-          },
+          sceneDepthLayoutEntry(device, 1, GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT),
         ],
       });
       const pipelineLayout = device.createPipelineLayout({
@@ -269,7 +272,11 @@ export class NoctilucentCloudsPass implements RenderPass {
       } | null> => {
         const module = device.createShaderModule({
           label: enableF16 ? 'noctilucent-clouds.shader.f16' : 'noctilucent-clouds.shader',
-          code: buildNoctilucentCloudsShaderWgsl(enableF16),
+          code: adaptSceneDepthWgsl(
+            buildNoctilucentCloudsShaderWgsl(enableF16),
+            featureLevelOf(device),
+            ['depthTex'],
+          ),
         });
         const depthlessDesc: GPURenderPipelineDescriptor = {
           label: 'noctilucent-clouds.pipeline',
@@ -365,11 +372,7 @@ export class NoctilucentCloudsPass implements RenderPass {
             visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          {
-            binding: 1,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            texture: { sampleType: 'depth' },
-          },
+          sceneDepthLayoutEntry(device, 1, GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT),
         ],
       });
       const pipelineLayout = device.createPipelineLayout({
@@ -388,7 +391,11 @@ export class NoctilucentCloudsPass implements RenderPass {
       const buildSync = (enableF16: boolean) => {
         const module = device.createShaderModule({
           label: enableF16 ? 'noctilucent-clouds.shader.f16' : 'noctilucent-clouds.shader',
-          code: buildNoctilucentCloudsShaderWgsl(enableF16),
+          code: adaptSceneDepthWgsl(
+            buildNoctilucentCloudsShaderWgsl(enableF16),
+            featureLevelOf(device),
+            ['depthTex'],
+          ),
         });
         return {
           depthlessPipe: device.createRenderPipeline({
@@ -566,7 +573,7 @@ export class NoctilucentCloudsPass implements RenderPass {
         layout,
         entries: [
           { binding: 0, resource: { buffer: uniformBuf } },
-          { binding: 1, resource: ctx.depthView },
+          { binding: 1, resource: sceneDepthView(device, ctx.depthView) },
         ],
       });
       this.#boundDepthView = ctx.depthView;
