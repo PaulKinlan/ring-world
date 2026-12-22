@@ -486,8 +486,8 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     null;
   let lastMovementMs = nowMs();
   let idling = false;
-  let lastLocalSample: { pos: RingPos; yaw: number; pitch: number } | null = null;
-  let lastKnownPos: RingPos | null = null;
+  let lastLocalSample: LocalExplorerSample | null = null;
+  let lastKnownSample: LocalExplorerSample | null = null;
   let forceImmediatePose = visibility === 'public';
   let lastCountdownBucket: number | null = null;
   const poseScratch = new Uint8Array(POSE_PACKET_BYTES);
@@ -847,7 +847,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     if (fallback.isKeyPaused(key)) return null;
     const url = buildRegionShardWsUrl(origin, ringKey, coord, { readOnly, hideAgents });
     const retryShard = (currentNow: number): void => {
-      if (lastKnownPos) syncRegionSockets(lastKnownPos, currentNow);
+      if (lastKnownSample) syncRegionSockets(lastKnownSample.pos, currentNow);
     };
     let opened = false;
     let socket: ManagedSocket;
@@ -874,9 +874,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
           if (visibility === 'public' && !readOnly) {
             forceImmediatePose = true;
             lastPoseSentMs = -1;
-            const latest =
-              lastLocalSample ?? (lastKnownPos ? { pos: lastKnownPos, yaw: 0, pitch: 0 } : null);
-            if (latest) maybeSendPose(latest, nowMs());
+            if (lastKnownSample) maybeSendPose(lastKnownSample, nowMs());
           }
           emitStatus();
         },
@@ -1010,14 +1008,9 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
 
   const detectMovement = (sample: LocalExplorerSample, now: number): boolean => {
     const speedMps = Math.hypot(sample.vx ?? 0, sample.vy ?? 0, sample.vz ?? 0);
-    if (speedMps >= IDLE_POS_EPS_M) {
+    if (!lastLocalSample || speedMps >= IDLE_POS_EPS_M || sample.mode !== lastLocalSample.mode) {
       lastMovementMs = now;
-      lastLocalSample = { pos: { ...sample.pos }, yaw: sample.yaw, pitch: sample.pitch };
-      return true;
-    }
-    if (!lastLocalSample) {
-      lastMovementMs = now;
-      lastLocalSample = { pos: { ...sample.pos }, yaw: sample.yaw, pitch: sample.pitch };
+      lastLocalSample = sample;
       return true;
     }
     const ds = Math.abs(deltaPosS(lastLocalSample.pos, sample.pos, circumferenceM));
@@ -1036,11 +1029,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       dpitch >= IDLE_ANGLE_EPS_RAD
     ) {
       lastMovementMs = now;
-      lastLocalSample = {
-        pos: { ...sample.pos },
-        yaw: Number.isFinite(sample.yaw) ? sample.yaw : 0,
-        pitch: Number.isFinite(sample.pitch) ? sample.pitch : 0,
-      };
+      lastLocalSample = sample;
       return true;
     }
     return now - lastMovementMs < idleThresholdMs;
@@ -1168,10 +1157,8 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
         });
       }
       if (visibility === 'public') {
-        const latest =
-          lastLocalSample ?? (lastKnownPos ? { pos: lastKnownPos, yaw: 0, pitch: 0 } : null);
-        if (latest) {
-          maybeSendPose(latest, nowMs());
+        if (lastKnownSample) {
+          maybeSendPose(lastKnownSample, nowMs());
         }
       }
       emitStatus();
@@ -1208,7 +1195,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       pendingHeartbeatSentMs = null;
       pendingPing = null;
       lastLocalSample = null;
-      lastKnownPos = null;
+      lastKnownSample = null;
       ringKey = cleanKey;
       circumferenceM = cleanC;
       emitAvatars();
@@ -1226,8 +1213,8 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       lastPingSentMs = -1;
       if (visibility === 'public') forceImmediatePose = true;
       ensurePresenceSocket(now);
-      if (lastKnownPos) {
-        syncRegionSockets(lastKnownPos, now);
+      if (lastKnownSample) {
+        syncRegionSockets(lastKnownSample.pos, now);
       }
       maybeSendPingProbe(now);
       emitStatus();
@@ -1264,12 +1251,13 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
         }
       }
       if (!sample || !isValidPos(sample.pos)) return;
-      lastKnownPos = { ...sample.pos };
+      const snapshot = { ...sample, pos: { ...sample.pos } };
+      lastKnownSample = snapshot;
       ensurePresenceSocket(now);
       syncRegionSockets(sample.pos, now);
       maybeSendHeartbeat(sample, now);
       maybeSendPingProbe(now);
-      maybeSendPose(sample, now);
+      maybeSendPose(snapshot, now);
       const minDeadline = earliestReconnectDeadline();
       const countdownBucket =
         minDeadline !== null ? Math.ceil(Math.max(0, minDeadline - now) / 100) : null;

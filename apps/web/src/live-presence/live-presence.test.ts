@@ -425,13 +425,16 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
     telemetry({ mounted: true, tier: 'flycycle' });
     ctrl.tickNow();
     for (const ws of sockets) ws.open();
-    const shard = sockets.find((ws) => ws.sentBinary.length > 0)!;
+    const shard = sockets.find((ws) => ws.sentBinary.length > 0);
+    if (!shard) throw new Error('Missing initial shard pose');
     const checkPose = (index: number, expected: string, form: string, h: number) => {
-      const packet = decodePosePacket(shard.sentBinary[index]!);
-      expect(packet?.mode).toBe(expected);
-      expect(packet?.h).toBeCloseTo(h);
-      shard.receiveBinary(encodePosePacket({ ...packet!, entityId: 43 }));
-      expect(avatars.at(-1)).toMatchObject({ form, pos: { h: packet?.h } });
+      const bytes = shard.sentBinary[index];
+      const packet = bytes && decodePosePacket(bytes);
+      if (!packet) throw new Error(`Missing or invalid pose ${index}`);
+      expect(packet.mode).toBe(expected);
+      expect(packet.h).toBeCloseTo(h);
+      shard.receiveBinary(encodePosePacket({ ...packet, entityId: 43 }));
+      expect(avatars.at(-1)).toMatchObject({ form, pos: { h: packet.h } });
     };
     checkPose(0, 'flycycle', 'flycycle', 100);
     expect(pos.h).toBe(101.35);
@@ -449,6 +452,13 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
     telemetry({ mounted: false, tier: 'ship' });
     ctrl.tickNow();
     checkPose(3, 'walk', 'explorer', 101.8);
+    ctrl.setVisibility('stealth');
+    now += 200;
+    telemetry({ mounted: true, tier: 'ship' });
+    ctrl.tickNow();
+    expect(shard.sentBinary).toHaveLength(4);
+    ctrl.setVisibility('public');
+    checkPose(4, 'ship', 'ship', 100);
     ctrl.stop();
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
