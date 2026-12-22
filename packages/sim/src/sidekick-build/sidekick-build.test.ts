@@ -179,6 +179,15 @@ describe('solo refinement binding', () => {
     expect(reads()).toBe(0);
   });
 
+  it('refuses a replacement part even when its numeric id is reused', () => {
+    const { world, msg } = setup();
+    const { parts } = getBuildingLog(world);
+    const first = parts[0];
+    if (!first) throw new Error('missing committed part');
+    parts[0] = { ...first, author: 'local', authorKind: 'human' };
+    expect(handleSidekickBuildMessage(world, msg)).toBe(false);
+  });
+
   it('rechecks live parts after enqueue and refuses shared refinements', () => {
     const shared = setup(true);
     expect(handleSidekickBuildMessage(shared.world, shared.msg)).toBe(false);

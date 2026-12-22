@@ -50,7 +50,10 @@ import {
 } from './undo.ts';
 import { type CommitDelta, committedSphere, jobStateMessage, stepResult } from './updates.ts';
 
+type Refinement = NonNullable<SidekickBuildJobMessage['refineOf']>;
+
 interface QueuedBuildJob {
+  readonly refineOf?: Refinement;
   readonly id: string;
   readonly taskId: string;
   readonly ownerId: string;
@@ -224,7 +227,62 @@ export class SidekickBuildQueue {
     return { accepted: true };
   }
 
+  /** Receipt ids are a freshness check, never authority to pick an instance. */
+  #resolveRefinement(
+    world: World,
+    job: SidekickBuildJobMessage['job'],
+    binding: Refinement,
+  ): number | null {
+    if (this.#isSharedWorld(world)) return null;
+    const original = this.#history.get(binding.jobId);
+    if (
+      original?.phase !== 'done' ||
+      !('behaviour' in original) ||
+      original.behaviour.kind !== 'build' ||
+      original.instanceId === undefined ||
+      original.ownerId !== job.ownerId ||
+      original.sidekick !== job.sidekick ||
+      original.taskId !== job.taskId
+    )
+      return null;
+    const instance = this.#instances.get(original.instanceId);
+    if (
+      !instance ||
+      instance.jobId !== original.id ||
+      instance.ownerId !== job.ownerId ||
+      !Array.isArray(binding.partIds) ||
+      binding.partIds.length === 0 ||
+      binding.partIds.length !== instance.partIds.length
+    )
+      return null;
+    const expected = new Set(binding.partIds);
+    if (
+      expected.size !== instance.partIds.length ||
+      !instance.partIds.every((id) => expected.has(id))
+    )
+      return null;
+    // A restored building log can reuse a numeric id. Only the original build and
+    // its own modify jobs may have authored the current parts.
+    for (const part of getBuildingLog(world).parts) {
+      if (!expected.delete(part.id)) continue;
+      if (part.authorKind !== 'agent' || !part.author) return null;
+      if (part.author === original.author) continue;
+      const modifier = this.#modifyAuthors.get(part.author.slice(part.author.lastIndexOf(':') + 1));
+      if (modifier?.instanceId !== instance.instanceId || modifier.author !== part.author)
+        return null;
+    }
+    return expected.size === 0 ? instance.instanceId : null;
+  }
+
   enqueueModify(world: World, req: ModifyEnqueueRequest): BuildEnqueueResult {
+    return this.#enqueueModify(world, req);
+  }
+
+  #enqueueModify(
+    world: World,
+    req: ModifyEnqueueRequest,
+    refineOf?: Refinement,
+  ): BuildEnqueueResult {
     const common = this.#validateCommonEnqueue(world, req);
     if (!common.ok) return this.#failImmediate(req, common.reason);
     if (!isBuildStep(req.step) || req.step.kind !== 'modify') {
@@ -241,6 +299,7 @@ export class SidekickBuildQueue {
       sidekick: req.sidekick,
       author: common.author,
       behaviour: { kind: 'modify', instanceId: req.instanceId, step: req.step },
+      ...(refineOf ? { refineOf: { jobId: instance.jobId, partIds: [...instance.partIds] } } : {}),
       anchor: { ...instance.anchor },
       phase: 'waiting',
       partsPlaced: 0,
@@ -264,6 +323,15 @@ export class SidekickBuildQueue {
     if (msg?.v !== 1) return false;
     if (msg.type === 'sidekickJobStop') return this.stopJob(msg.ownerId, msg.sidekick, msg.jobId);
     if (msg.type !== 'sidekickBuildJob' || !msg.job || !msg.step) return false;
+    if ('refineOf' in msg) {
+      const instanceId = msg.refineOf && this.#resolveRefinement(world, msg.job, msg.refineOf);
+      if (msg.step.kind !== 'modify' || !instanceId || this.#history.has(msg.job.id)) {
+        this.#failImmediate(msg.job, 'invalid-refinement');
+        return false;
+      }
+      return this.#enqueueModify(world, { ...msg.job, instanceId, step: msg.step }, msg.refineOf)
+        .accepted;
+    }
     if (msg.step.kind === 'place') {
       return this.enqueueBuild(world, {
         ...msg.job,
@@ -307,7 +375,10 @@ export class SidekickBuildQueue {
     }
 
     const instance = this.#instances.get(job.behaviour.instanceId);
-    if (!instance) {
+    if (
+      !instance ||
+      (job.refineOf && this.#resolveRefinement(world, job, job.refineOf) !== instance.instanceId)
+    ) {
       job.phase = 'failed';
       job.reason = 'unknown-instance';
       this.#emitState(job, emitted);
