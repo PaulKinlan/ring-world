@@ -67,6 +67,12 @@ W6's notification tasks (#4906, #4907) start only after both have merged.
 
 - `ringTimeS` and the clock's `real` mode are in `packages/sim/src/clock/clock.ts`. The
   per-ring offset is a hash of the seed spread over one of the ring's own days.
+- **Shared clock (#7430).** On `/w/` in real mode the page samples the uncached `Date` of
+  `HEAD /health`, comparing the middle of that second to the midpoint of the round trip.
+  It shares the offset with the sim for clock corrections and ring changes. A sample takes
+  at most two seconds; refresh after five minutes, retry after 30 seconds on failure. Until
+  the first sample the local clock runs; an outage keeps the last offset. Leaving shared
+  play cancels sampling and restores the local clock.
 - **Same-seed class swaps re-anchor.** `isSameRingForClock` (`clock.ts`) keeps the real-time
   anchor only for an identical (or structured-cloned) ring; a change of seed, circumference,
   width, spin, light or ring class re-anchors the offset and day length (4ccaac6bf, #5366).

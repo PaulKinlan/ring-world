@@ -50,11 +50,14 @@ function localStorageOrNull(): SeedStorage | null {
 }
 
 export function attachSeedCarrying(
-  app: Pick<App, 'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<
+    App,
+    'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange' | 'ringNowMs'
+  >,
   opts: AttachSeedCarryingOptions = {},
 ): SeedCarryingController {
   const doc = opts.doc ?? globalThis.document;
-  const nowMs = opts.nowMs ?? (() => Date.now());
+  const nowMs = opts.nowMs ?? app.ringNowMs ?? (() => Date.now());
   const storage = opts.storage === undefined ? localStorageOrNull() : opts.storage;
   const contextFor = opts.contextFor ?? sharedMainRingContext;
 
