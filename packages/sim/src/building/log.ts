@@ -63,6 +63,8 @@ export class RingBuildingLog {
   maxParts = BUILDING_MAX_PARTS;
   maxOps = BUILDING_DEFAULT_MAX_OPS;
   dirty = true;
+  #lastBuffer: BuildingPartInstanceBuffer | null = null;
+  #lastBufferTick = -1;
 
   get ops(): readonly BuildingOp[] {
     return this.#ops.map(cloneBuildingOp);
@@ -404,11 +406,19 @@ export class RingBuildingLog {
     currentTick: number,
     circumferenceM: number,
     shelterOut: BuildingShelterEvaluation,
+    appendedToCleanLog = false,
   ): void {
     const n = Math.min(this.parts.length, buf.capacity);
     const safeTick = Number.isFinite(currentTick) ? currentTick : 0;
+    // A same-tick append leaves transforms and age unchanged. Enclosure can
+    // still change for every earlier part, so always evaluate it below.
+    const appendOnly =
+      appendedToCleanLog &&
+      this.#lastBuffer === buf &&
+      this.#lastBufferTick === safeTick &&
+      buf.count + 1 === n;
     buf.count = n;
-    for (let i = 0; i < n; i++) {
+    for (let i = appendOnly ? n - 1 : 0; i < n; i++) {
       const p = this.parts[i];
       if (!p) continue;
       buf.ts0[i] = p.pos.ts0;
@@ -431,6 +441,8 @@ export class RingBuildingLog {
       buf.seed[i] = p.seed;
     }
     evaluateEnclosedShelterInto(this.parts, circumferenceM, buf, shelterOut);
+    this.#lastBuffer = buf;
+    this.#lastBufferTick = safeTick;
     this.dirty = false;
   }
 

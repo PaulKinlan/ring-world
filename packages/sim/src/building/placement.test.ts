@@ -9,6 +9,7 @@ import {
   BUDGET_BUILDING_TICK_MS,
   BUILDING_GRID_M,
   BUILDING_STEP_H_M,
+  getBuildingLog,
   getBuildingState,
   placeWorldBuildingPart,
   setBuildingGround,
@@ -55,6 +56,35 @@ function prepareLastTick() {
   expect(state.count).toBe(504);
   return { step, state };
 }
+
+it('refreshes earlier slots after a dirty edit or tick rewind during placement', () => {
+  const ring = ringSpecFromName('build-perf', presets.small).spec;
+  const world = createWorld(['building']);
+  setRing(world, ring, { ts0: 1, s: 16, u: 100, h: 0 }, [0, 0]);
+  setBuildingGround(world, createFlatGround(ring.circumferenceM));
+  const state = getBuildingState(world);
+  const log = getBuildingLog(world);
+  const place = (s: number) => {
+    const result = placeWorldBuildingPart(world, {
+      kind: 'stone-wall',
+      pos: { ts0: 1, s, u: 100, h: 0 },
+    });
+    if (!result.part) throw new Error(result.reason);
+    return result.part;
+  };
+  place(16);
+  place(18);
+  world.tick = 108_000;
+  const third = place(20);
+  expect(state.parts.patina[0]).toBe(0.5);
+  log.parts.reverse();
+  log.dirty = true;
+  place(22);
+  expect(state.parts.seed[0]).toBe(third.seed);
+  world.tick = 0;
+  place(24);
+  expect(state.parts.patina[2]).toBe(0);
+});
 
 it('publishes eight placements per tick through a full 8×8×8 layout', async () => {
   const rounds = 3;
