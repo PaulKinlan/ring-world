@@ -49,6 +49,17 @@ export class Motion {
     this.pilot = null;
   }
 
+  applyBuildPose(pos: RingPos, grounded: boolean) {
+    this.stop();
+    if (pos === this.pos && grounded === !this.ship) return;
+    this.pos = pos;
+    if (grounded) this.land();
+    else {
+      this.capsule = null;
+      this.ship = createCraftState(pos, this.ring.circumferenceM, 'ship');
+    }
+  }
+
   private get airborne() {
     return this.world.view.mode === 'fly' || isCraftMounted(this.world);
   }

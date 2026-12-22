@@ -105,6 +105,13 @@ export function handleSidekickBuildMessage(
   return session.queue.handleMessage(world, msg);
 }
 
+export function recallSidekickBuild(world: World): void {
+  const session = getWorldSession(world);
+  if (!session) return;
+  session.queue.stopAll();
+  world.outbox.push(...session.queue.drainStates());
+}
+
 /** Advances the `World` sidekick build queue by one sim tick (`<= 8` parts/tick). */
 export function stepWorldSidekickBuild(
   world: World,

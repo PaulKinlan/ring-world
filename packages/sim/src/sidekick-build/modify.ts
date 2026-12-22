@@ -1,5 +1,11 @@
 // Deterministic `modify(instance, step)` blueprint transforms and preflight planner (#7194, design 77 §4).
-import { BLUEPRINT_GRID_M, type Blueprint, type BlueprintPart, deltaPosS } from '@arcward/core';
+import {
+  BLUEPRINT_GRID_M,
+  BLUEPRINT_MAX_PARTS,
+  type Blueprint,
+  type BlueprintPart,
+  deltaPosS,
+} from '@arcward/core';
 import { featuresNear } from '@arcward/worldgen';
 import type { FeatureSource } from '../atlas/state.ts';
 import type { SiteOptions } from '../blueprints/index.ts';
@@ -72,20 +78,17 @@ export function computeModifiedBlueprint(
       const topParts = parts.filter((p) => p.h === maxH);
       const topIsRoof = topParts.every((p) => p.kind === 'roof-slate');
       const belowParts = parts.filter((p) => p.h === maxH - 1);
-      if (topIsRoof && belowParts.length > 0) {
-        const base = parts.filter((p) => p.h < maxH);
-        const inserted: BlueprintPart[] = [];
-        for (let i = 0; i < step.cells; i++) {
-          for (const p of belowParts) inserted.push({ ...p, h: maxH + i });
-        }
-        const liftedRoof = topParts.map((p) => ({ ...p, h: p.h + step.cells }));
-        nextParts = [...base, ...inserted, ...liftedRoof];
-      } else {
-        const inserted: BlueprintPart[] = [];
-        for (let i = 1; i <= step.cells; i++) {
-          for (const p of topParts) inserted.push({ ...p, h: p.h + i });
-        }
-        nextParts = [...parts, ...inserted];
+      const liftRoof = topIsRoof && belowParts.length > 0;
+      const layer = liftRoof ? belowParts : topParts;
+      if (parts.length + step.cells * layer.length > BLUEPRINT_MAX_PARTS) {
+        return { ok: false, reason: 'too-many-parts' };
+      }
+      nextParts = liftRoof ? parts.filter((p) => p.h < maxH) : parts;
+      for (let i = 1; i <= step.cells; i++) {
+        for (const p of layer) nextParts.push({ ...p, h: p.h + i });
+      }
+      if (liftRoof) {
+        for (const p of topParts) nextParts.push({ ...p, h: p.h + step.cells });
       }
       break;
     }
@@ -115,11 +118,13 @@ export function computeModifiedBlueprint(
       let maxS = -Infinity;
       for (const p of parts) maxS = Math.max(maxS, p.s);
       const edgeParts = parts.filter((p) => p.s === maxS);
-      const added: BlueprintPart[] = [];
-      for (let i = 1; i <= step.cells; i++) {
-        for (const p of edgeParts) added.push({ ...p, s: p.s + i });
+      if (parts.length + step.cells * edgeParts.length > BLUEPRINT_MAX_PARTS) {
+        return { ok: false, reason: 'too-many-parts' };
       }
-      nextParts = [...parts, ...added];
+      nextParts = parts;
+      for (let i = 1; i <= step.cells; i++) {
+        for (const p of edgeParts) nextParts.push({ ...p, s: p.s + i });
+      }
       nextFootprint = footprintFor(nextParts, blueprint.footprintM[0], blueprint.footprintM[1]);
       break;
     }

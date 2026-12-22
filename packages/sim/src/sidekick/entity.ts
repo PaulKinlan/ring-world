@@ -37,8 +37,10 @@ interface Drone {
   recalling: boolean;
   status: SidekickState['status'];
 }
+type StepBuild = (motion: Motion, dt: number) => 'idle' | 'running' | 'finished';
 interface Session {
   ownerId: string;
+  stepBuild: StepBuild | null;
   ring: RingSpec;
   resolve: Resolve;
   drone?: Drone;
@@ -57,11 +59,12 @@ export function bindSidekick(
   ownerId: string | null,
   resolve: Resolve = () => null,
   spawnAnchor: RingPos | null = null,
+  stepBuild: StepBuild | null = null,
 ) {
   sessions.delete(world);
   bindSidekickTerraform(world, ownerId ? { ownerId, resolve, spawnAnchor } : null);
   if (world.flags.has('sidekick') && world.ring && ownerId && validId(ownerId)) {
-    sessions.set(world, { ownerId, ring: world.ring, resolve });
+    sessions.set(world, { ownerId, ring: world.ring, resolve, stepBuild });
   }
 }
 
@@ -70,6 +73,10 @@ function sessionFor(world: World) {
   if (session && world.flags.has('sidekick') && session.ring === world.ring) return session;
   sessions.delete(world);
   return null;
+}
+
+export function hasSidekickDrone(world: World, sidekick: string): boolean {
+  return sessionFor(world)?.drone?.id === sidekick;
 }
 
 function validRef(ref: SidekickRef) {
@@ -214,8 +221,20 @@ function advance(world: World, session: Session, drone: Drone, dt: number) {
     drone.status = drone.recalling || queue.length ? 'running' : 'idle';
     return;
   }
+  // A single motion controller owns the drone. Finish an active terrain stroke before
+  // flying to a build, and suspend continuous follow while the job owns the pose.
+  if (!drone.terrain && session.stepBuild) {
+    const build = session.stepBuild(motion, dt);
+    if (build !== 'idle') {
+      drone.status = build === 'running' || queue.length ? 'running' : 'idle';
+      return;
+    }
+  }
   const task = queue[0];
-  if (!task) return;
+  if (!task) {
+    if (drone.status === 'running') drone.status = 'idle';
+    return;
+  }
   const b = task.behaviour;
   drone.status = 'running';
   let event: SidekickEvent['event'] = 'done';

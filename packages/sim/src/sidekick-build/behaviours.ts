@@ -466,6 +466,12 @@ export class SidekickBuildQueue {
     return stepResult(job.id, job.phase, opsThisTick, false, emitted);
   }
 
+  stopAll(): void {
+    const { ownerId, sidekick } = this.config;
+    if (this.#active) this.stopJob(ownerId, sidekick, this.#active.id);
+    for (const job of this.#pending.slice()) this.stopJob(ownerId, sidekick, job.id);
+  }
+
   stopJob(ownerId: string, sidekick: string, jobId: string): boolean {
     if (ownerId !== this.config.ownerId || sidekick !== this.config.sidekick) return false;
     if (this.#active && this.#active.id === jobId) {

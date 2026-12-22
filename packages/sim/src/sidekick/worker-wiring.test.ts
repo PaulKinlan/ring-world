@@ -27,6 +27,7 @@ import {
   getSidekickBuildJobState,
   stepWorldSidekickBuild,
 } from '../sidekick-build/index.ts';
+import { SIDEKICK_BUILD_FLIGHT_MPS } from '../sidekick-build/types.ts';
 import { ringContextForSpec } from '../sidekick-terraform/guards.ts';
 import { SIDEKICK_CADENCE_TICKS } from '../sidekick-terraform/types.ts';
 import { createSidekickWorkerBridge } from '../sidekick-worker.ts';
@@ -100,6 +101,7 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
 
   afterEach(async () => {
     while (handles.length > 0) handles.pop()?.stop();
+    vi.useRealTimers();
     await flushAll();
     stopObs();
   });
@@ -629,6 +631,173 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     expect(replyBob?.refs.map((r) => r.ref)).toEqual(['@player']);
   });
 
+  async function buildWorker(extraFlags: string[] = []) {
+    vi.useFakeTimers();
+    const { scope, posted, deliver } = fakeScope();
+    const handle = startSimWorker(scope);
+    handles.push(handle);
+    deliver(makeInit(['sidekick', 'sidekick-build', 'building', ...extraFlags]));
+    // setRing can precede the lazy bridge: the protected spawn is still s=120.
+    const { spec } = ringSpecFromName('selected-ring-a', presets.small);
+    const h = heightAt(ringContextForSpec(spec), 0, 2, 0);
+    const site = { ts0: 0, s: 10, u: 0, h };
+    deliver({ v: 1, type: 'setRing', spec, spawn: { ...site, s: 120 }, look: [0, 0] });
+    await waitForReady(posted);
+    const world = handle.world;
+    if (!world) throw new Error('worker did not initialise');
+    const ground = createHeightFieldGround(() => h, spec.circumferenceM);
+    setPlayerGround(world, ground);
+    setBuildingGround(world, ground);
+    teleport(world, { ...site, s: 30, h: h + 1.5 }, [0, 0]);
+    const address = { ownerId: 'alice', sidekick: 'alice:1' };
+    const job = { ...address, id: 'tower', taskId: 'task-tower' };
+    const build = {
+      v: 1,
+      type: 'sidekickBuildJob',
+      job,
+      step: {
+        kind: 'place',
+        at: '@place:camp',
+        blueprint: {
+          v: 1,
+          footprintM: [2, 2],
+          parts: [{ kind: 'stone-wall', s: 0, u: 0, h: 0, rot: 0 }],
+        },
+      },
+    } satisfies MainToSim;
+    const states = () =>
+      posted.filter(
+        (m): m is Extract<SimToMain, { type: 'sidekickJobState' }> =>
+          (m as SimToMain).type === 'sidekickJobState',
+      );
+    deliver(build);
+    deliver({ __arcwardSidekickSession: true, ...address });
+    deliver(build);
+    deliver({ v: 1, type: 'sidekickSpawn', ...address });
+    deliver({ __arcwardSidekickPlace: true, op: 'name', name: 'camp', pos: site });
+    deliver({ ...build, step: { ...build.step, at: site } });
+    expect(states()).toEqual([]);
+    return { deliver, posted, states, build, world, address, job, site, spec };
+  }
+
+  it('flies, builds and stops on worker ticks, discarding stale commands and jobs', async () => {
+    const { deliver, posted, states, build, world, address, job } = await buildWorker();
+    deliver(build);
+    expect(states()).toMatchObject([{ ...job, phase: 'waiting' }]);
+    vi.advanceTimersByTime(50);
+    expect(states().at(-1)).toMatchObject({ ...job, phase: 'checking' });
+    expect(getBuildingLog(world).ops).toHaveLength(0);
+    expect(posted).toContainEqual(
+      expect.objectContaining({ type: 'sidekickState', mode: 'fly', status: 'running' }),
+    );
+    vi.advanceTimersByTime(400);
+    expect(states().at(-1)).toMatchObject({ ...job, phase: 'done', partsPlaced: 1 });
+    const poses = posted
+      .filter(
+        (m): m is Extract<SimToMain, { type: 'sidekickState' }> =>
+          (m as SimToMain).type === 'sidekickState',
+      )
+      .map((m) => m.pose.pos);
+    for (const [i, pos] of poses.entries()) {
+      const prev = poses[i - 1];
+      if (prev)
+        expect(Math.hypot(pos.s - prev.s, pos.u - prev.u)).toBeLessThanOrEqual(
+          SIDEKICK_BUILD_FLIGHT_MPS * TICK_S + 1e-9,
+        );
+    }
+    expect(getBuildingLog(world).ops).toHaveLength(1);
+    deliver({ ...build, job: { ...job, id: 'cancel' } });
+    deliver({ v: 1, type: 'sidekickJobStop', jobId: 'cancel', ...address });
+    expect(states().at(-1)).toMatchObject({ id: 'cancel', phase: 'stopped' });
+    deliver({ ...build, job: { ...job, id: 'stale' } });
+    const before = states();
+    deliver({ __arcwardSidekickSession: true, ownerId: 'bob', sidekick: 'bob:1' });
+    deliver({ v: 1, type: 'sidekickSpawn', ownerId: 'bob', sidekick: 'bob:1' });
+    deliver(build);
+    vi.advanceTimersByTime(100);
+    expect(states()).toEqual(before);
+    expect(getBuildingLog(world).ops).toHaveLength(1);
+  });
+
+  it.each(['taller', 'wider'])('bounds %s expansion of the selected build', async (op) => {
+    const { deliver, states, build, world, job, site } = await buildWorker();
+    // A 25-part layer or edge repeated 20 times would make 525 parts.
+    const parts = Array.from({ length: 25 }, (_, i) => ({
+      ...build.step.blueprint.parts[0],
+      s: op === 'taller' ? Math.floor(i / 5) - 2 : 0,
+      u: (i % 5) - 2,
+      h: op === 'wider' ? Math.floor(i / 5) : 0,
+    }));
+    deliver({
+      ...build,
+      step: { ...build.step, blueprint: { v: 1, footprintM: [10, 10], parts } },
+    });
+    vi.advanceTimersByTime(800);
+    expect(states().at(-1)).toMatchObject({ phase: 'done', partsPlaced: 25 });
+    teleport(world, { ...site, s: 2, h: site.h + 1.5 }, [0, 0]);
+    deliver({
+      ...build,
+      job: { ...job, id: op },
+      step: { kind: 'modify', target: '@selected', op, cells: 20 },
+    });
+    vi.advanceTimersByTime(50);
+    expect(states().at(-1)).toMatchObject({ id: op, phase: 'failed', reason: 'too-many-parts' });
+    expect(getBuildingLog(world).ops).toHaveLength(25);
+  });
+
+  it('uses live selection for modify and drops the old queue on ring change', async () => {
+    const { deliver, states, build, world, address, job, site, spec } = await buildWorker();
+    deliver(build);
+    vi.advanceTimersByTime(450);
+    teleport(world, { ...site, s: 2, h: site.h + 1.5 }, [0, 0]);
+    const modify = {
+      ...build,
+      job: { ...job, id: 'raise' },
+      step: { kind: 'modify', target: '@selected', op: 'taller', cells: 1 },
+    };
+    deliver(modify);
+    expect(states().at(-1), JSON.stringify(states())).toMatchObject({
+      id: 'raise',
+      phase: 'waiting',
+    });
+    vi.advanceTimersByTime(50);
+    expect(states().at(-1)).toMatchObject({ id: 'raise', phase: 'done' });
+    deliver({ ...modify, job: { ...job, id: 'again' } });
+    const before = states();
+    deliver({ v: 1, type: 'setRing', spec: { ...spec }, spawn: site, look: [0, 0] });
+    deliver({ v: 1, type: 'sidekickSpawn', ...address });
+    vi.advanceTimersByTime(100);
+    expect(states()).toEqual(before);
+    deliver(modify);
+    expect(states().at(-1)).toMatchObject({ phase: 'failed', reason: 'unknown-instance' });
+  });
+
+  it('requires live shared permissions and respects the agent burst across ticks', async () => {
+    const { deliver, states, build, world, address, job } = await buildWorker(['shared-edits']);
+    deliver(build);
+    vi.advanceTimersByTime(450);
+    expect(states().at(-1)).toMatchObject({ phase: 'failed', reason: 'claimed' });
+    world.canBuildOnLand = (_, owner) => owner === address.ownerId;
+    const parts = Array.from({ length: 9 }, (_, i) => ({
+      kind: 'stone-wall',
+      s: i % 3,
+      u: Math.floor(i / 3),
+      h: 0,
+      rot: 0,
+    }));
+    deliver({
+      ...build,
+      job: { ...job, id: 'block' },
+      step: { ...build.step, blueprint: { v: 1, footprintM: [6, 6], parts } },
+    });
+    vi.advanceTimersByTime(200);
+    expect(getBuildingLog(world).ops).toHaveLength(8);
+    deliver({ v: 1, type: 'sidekickRecall', ...address });
+    expect(states().at(-1)).toMatchObject({ id: 'block', phase: 'stopped', partsPlaced: 8 });
+    vi.advanceTimersByTime(1100);
+    expect(getBuildingLog(world).ops).toHaveLength(8);
+  });
+
   it('round-trips @selected through the sidekick worker with owner/ring isolation and no new edit authority (#7298)', async () => {
     const { scope, posted, deliver } = fakeScope();
     const handle = startSimWorker(scope);
@@ -659,6 +828,23 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
       }).placed,
     ).toBe(true);
 
+    // Unbound worker drops @selected requests.
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: 500,
+      refs: ['@selected'],
+    });
+    expect(posted.some((m) => (m as { type?: string; id?: number } | null)?.id === 500)).toBe(
+      false,
+    );
+
+    // Establish both test controllers before seeding their shared world queue.
+    deliver({ __arcwardSidekickSession: true, ownerId: 'alice', sidekick: 'alice:1' });
+    const bridge = createSidekickWorkerBridge();
+    bridge.setSession(world, { ownerId: 'alice', sidekick: 'alice:1' });
     // A two-storey sidekick build ahead of the player: @selected covers the whole instance.
     const site = { ts0: 0, s: 10, u: 0, h: flatH };
     bindSidekickBuild(world, {
@@ -691,20 +877,7 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     if (!placed.part) throw new Error('expected a tracked build');
     const opsBefore = getBuildingLog(world).ops.length;
 
-    // Unbound worker drops @selected requests
-    deliver({
-      v: 1,
-      type: 'resolveRefs',
-      ownerId: 'alice',
-      sidekick: 'alice:1',
-      id: 500,
-      refs: ['@selected'],
-    });
-    expect(posted.some((m) => (m as { type?: string; id?: number } | null)?.id === 500)).toBe(
-      false,
-    );
-
-    // Bind alice -> reticle resolves @selected through startSimWorker without instanceId
+    // Refreshing the same session preserves the build; no instanceId crosses the channel.
     deliver({ __arcwardSidekickSession: true, ownerId: 'alice', sidekick: 'alice:1' });
     deliver({
       v: 1,
@@ -797,8 +970,6 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     );
 
     // Direct bridge explicit selection, ring-change clearing, owner switch isolation, and zero mutations
-    const bridge = createSidekickWorkerBridge();
-    bridge.setSession(world, { ownerId: 'alice', sidekick: 'alice:1' });
     teleport(world, viewPos, [Math.PI, 0]);
     expect(bridge.selectBuild(world, placed.part.id)).toBe(true);
     const selectedReply = bridge.handleResolveRefs(world, {

@@ -224,7 +224,11 @@ export function createRefResolver(
     if (hit) selection.select(world, hit.instanceId);
   }
 
-  function handle(world: World, message: Request): Reply | null {
+  function resolve(
+    world: World,
+    message: Request,
+  ): { reply: Reply; selectedId: number | null } | null {
+    let selectedId: number | null = null;
     const { ring, view } = world;
     // Match the context card's six slots and bound geometry work before any queries.
     if (
@@ -265,8 +269,10 @@ export function createRefResolver(
         material = hit.result.material;
       } else if (ref === '@selected') {
         if (!world.flags.has(SIDEKICK_BUILD_FLAG)) continue;
-        const projected = extractSelectedSummary(resolveSelected(world, ring, survey()));
-        if (!projected) continue;
+        const hit = resolveSelected(world, ring, survey());
+        const projected = extractSelectedSummary(hit);
+        if (!projected || !hit) continue;
+        selectedId = hit.instanceId;
         pos = projected.pos;
         selected = projected.selected;
       } else if (ref.startsWith('@place:')) pos = places.lookup(ringKey(ring), ref.slice(7));
@@ -289,7 +295,25 @@ export function createRefResolver(
       if (selected) binding.selected = selected;
       refs.push(binding);
     }
-    return { v: 1, type: 'refsResolved', ownerId, sidekick, id: message.id, refs };
+    return {
+      reply: { v: 1, type: 'refsResolved', ownerId, sidekick, id: message.id, refs },
+      selectedId,
+    };
   }
-  return { places, selection, selectReticle, handle };
+  function handle(world: World, message: Request): Reply | null {
+    return resolve(world, message)?.reply ?? null;
+  }
+  // Instance handles stay inside the worker; only the projected summary crosses the channel.
+  function resolveSelectedId(world: World): number | null {
+    const result = resolve(world, {
+      v: 1,
+      type: 'resolveRefs',
+      ownerId,
+      sidekick,
+      id: 0,
+      refs: ['@selected'],
+    });
+    return result?.reply.refs[0]?.selected ? result.selectedId : null;
+  }
+  return { places, selection, selectReticle, handle, resolveSelected: resolveSelectedId };
 }
