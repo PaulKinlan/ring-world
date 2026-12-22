@@ -29,6 +29,9 @@ stored data or default-on flag.
   the software GPU they can take a minute to appear, because a frame takes many seconds there.
 - The preview site showed that a `/w/` link carrying a time still opened as a preview of that
   time. `app.ts` now drops it for shared worlds, with a test.
+- Review found that `1` and `2`, the first choice of keys, already switch the ring class. The keys
+  are now `;` and `Shift+;`, and `shared-moments/keys.browser.test.ts` presses them with the real
+  HUD mounted.
 - Not checked: a real GPU, two real devices, or a phone.
 
 ## Found

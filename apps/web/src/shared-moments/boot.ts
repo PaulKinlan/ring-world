@@ -1,4 +1,4 @@
-// Moments with friends on `/w/<ring>` (design 79): wave (1) and hold up a light (2) to the
+// Moments with friends on `/w/<ring>` (design 79): wave (;) and hold up a light (Shift+;) to the
 // people near you, and watch the dawn arrive together. One quiet line and two small buttons,
 // and only while somebody is there. Loaded with live presence, on shared worlds only.
 import { absS, deltaPosS } from '@arcward/core';
@@ -12,8 +12,8 @@ import { LIGHT_MS, type LocalGesture, type MomentPeer, SharedMoments, WAVE_MS } 
 const SHARED_MOMENTS_STYLE_ID = 'aw-moment-style';
 /** Often enough for a countdown in seconds and to see a three-second wave. */
 const MOMENT_STEP_MS = 250;
-const WAVE_KEY = 'Digit1';
-const LIGHT_KEY = 'Digit2';
+/** Waves; with Shift, holds up a light. Bare digits switch the ring (`instant-class-switch`). */
+const GESTURE_KEY = 'Semicolon';
 
 const CSS = `
 .aw-moment{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom, 0px) + 112px);
@@ -92,10 +92,10 @@ export function attachSharedMoments(
     acts.append(b);
     return b;
   };
-  const waveButton = makeButton('Wave', '1');
-  const lightButton = makeButton('Hold up a light', '2');
-  waveButton.setAttribute('aria-keyshortcuts', '1');
-  lightButton.setAttribute('aria-keyshortcuts', '2');
+  const waveButton = makeButton('Wave', ';');
+  const lightButton = makeButton('Hold up a light', 'Shift+;');
+  waveButton.setAttribute('aria-keyshortcuts', ';');
+  lightButton.setAttribute('aria-keyshortcuts', 'Shift+;');
   root.append(line, spoken, acts);
   doc.body.append(root);
 
@@ -163,12 +163,11 @@ export function attachSharedMoments(
   const onLight = (): void => void gesture('beacon');
   const onKeyDown = (ev: Event): void => {
     const e = ev as KeyboardEvent;
-    const kind = e.code === WAVE_KEY ? 'wave' : e.code === LIGHT_KEY ? 'beacon' : null;
-    if (!kind || e.defaultPrevented || e.repeat || e.isComposing) return;
-    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.code !== GESTURE_KEY || e.defaultPrevented || e.repeat || e.isComposing) return;
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return;
     if (hasOpenModalDialog(doc) || isCleanViewActive(doc)) return;
-    if (gesture(kind)) e.preventDefault();
+    if (gesture(e.shiftKey ? 'beacon' : 'wave')) e.preventDefault();
   };
   waveButton.addEventListener('click', onWave);
   lightButton.addEventListener('click', onLight);

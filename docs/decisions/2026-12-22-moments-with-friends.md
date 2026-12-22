@@ -12,7 +12,7 @@ while they stand still, and a way to greet each other without words.
 ## Decision
 
 - A `/w/` world always runs on ring time. A time in its link is dropped.
-- Two gestures, a wave and a light, on keys `1` and `2` and as buttons, only while a person is
+- Two gestures, a wave and a light, on keys `;` and `Shift+;` and as buttons, only while a person is
   near.
 - A countdown and a line when dawn reaches people within 200 m of each other, and everyone there
   holds up a light.

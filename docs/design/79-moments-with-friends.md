@@ -22,9 +22,9 @@ together gave them nothing to do together, and several details got in the way:
    Looking at another time in the Time panel is still a private preview, marked as one, with
    "Return to now".
 2. **Company.** When someone comes within 120 m: "Another explorer is here."
-3. **A wave** (key `1`, or the button). The arm goes up. The other person reads "Someone is
+3. **A wave** (key `;`, or the button). The arm goes up. The other person reads "Someone is
    waving to you." If they wave within 12 seconds, both read that they waved to each other.
-4. **A light** (key `2`, or the button). A lamp held up for 8 seconds, which shows from as far as
+4. **A light** (key `Shift+;`, or the button). A lamp held up for 8 seconds, which shows from as far as
    avatars are drawn. This is how to find a friend across a valley.
 5. **Dawn.** With someone within 200 m, the last two minutes before dawn count down on both
    screens: "Dawn reaches you both in 0:32". When the light arrives: "Dawn. You are watching it
