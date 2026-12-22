@@ -5,10 +5,10 @@
 // Each `wrangler` subprocess boots its own temporary Miniflare/workerd HTTP listener on 127.0.0.1,
 // which under multi-package Turbo CPU load intermittently trips `connect ETIMEDOUT 127.0.0.1:<port>`.
 //
-// Running real `wrangler d1 migrations apply` ONCE lazily into a per-run template directory (guarded
+// Migrating through one local Wrangler D1 proxy lazily into a per-run template directory (guarded
 // by an atomic POSIX `mkdir` lock + in-process single-flight promise + transient retry backoff) and
 // `cpSync`-ing that migrated SQLite state into each test's isolated temp directory keeps real
-// Wrangler migration validation, preserves full per-test DB isolation, eliminates concurrent
+// D1 batch execution, preserves full per-test DB isolation, eliminates concurrent
 // Wrangler port contention, and speeds up every collector worker test file.
 import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -37,7 +37,7 @@ function errorText(err: unknown): string {
     .join('\n');
 }
 
-/** True when a `wrangler d1 migrations apply` error is a transient local socket/startup failure. */
+/** True when a Wrangler error is a transient local socket/startup failure. */
 export function isTransientWranglerError(err: unknown): boolean {
   return TRANSIENT_WRANGLER_RE.test(errorText(err));
 }

@@ -73,6 +73,8 @@ export interface World {
   flags: ReadonlySet<string>;
   /** Null until main sends `setRing`. Systems that need the ring do nothing without it. */
   ring: RingSpec | null;
+  /** Verified shared viewer's land snapshot. Absent means unknown, not unclaimed. */
+  canBuildOnLand?: (cell: Readonly<RingPos>, owner: string) => boolean;
   clock: Clock;
   spin: SpinState;
   view: View;

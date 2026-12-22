@@ -219,6 +219,7 @@ export interface RendererState {
   firstFrameMs: number;
   destroyed: boolean;
   lostDevice: GPUDevice | null;
+  firstDeviceLoss: string | null;
   setupGen: number;
   setupPromise: Promise<unknown> | null;
   readonly pendingDeviceLost: Array<Promise<void>>;
@@ -356,6 +357,7 @@ export function createRendererState(
     firstFrameMs: -1,
     destroyed: false,
     lostDevice: null,
+    firstDeviceLoss: null,
     setupGen: 0,
     setupPromise: null,
     pendingDeviceLost: [],
