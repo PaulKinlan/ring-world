@@ -81,7 +81,7 @@ export interface AtlasJourneyController {
 function resolveClock(
   app: App,
 ): { readonly nowMs: number; readonly nowGameS: number; readonly rate: number } | null {
-  const nowMs = Date.now();
+  const nowMs = app.ringNowMs?.() ?? Date.now();
   const spec = app.spec;
   if (app.ringRealTime === true && spec) {
     try {
