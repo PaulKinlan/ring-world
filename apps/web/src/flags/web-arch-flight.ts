@@ -1,6 +1,7 @@
-// ?flags=arch-flight (task web-arch-flight, design 80): look up at the arch, hold the survey key and
-// fly there in one unbroken move, then look back up at where you started. The code stays behind a
-// dynamic import, so the default page pays nothing for it.
+// The arch flight (task web-arch-flight, design 80), on by default; `?flags=no-arch-flight` switches
+// it off. A player who has walked to three landmarks can look up at the arch, hold the survey key and
+// fly there in one unbroken move, then look back up at where they started. The code stays behind a
+// dynamic import. `atlas-reach` has the sim record the landmarks.
 import { obs } from '@arcward/obs';
 import type { ArchFlightController } from '../arch-flight/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -10,15 +11,17 @@ export const ARCH_FLIGHT_FLAG = 'arch-flight';
 
 const flag: FeatureFlag = {
   name: ARCH_FLIGHT_FLAG,
-  stage: 'opt-in',
+  stage: 'core',
+  defaultEnabled: true,
+  bootWorkerFlags: ['atlas-reach'],
   task: 'web-arch-flight',
   hub: {
     label: 'Fly along the arch',
     milestone: 'm4-transit-lore-building',
-    description: 'Look up at the arch, hold E, and fly there in one unbroken move.',
+    description: 'Walk to three landmarks, then look up at the arch, hold E, and fly there.',
   },
   turnsOn:
-    'Fly along the arch: look up at any place on the ring, hold E, fly there in one unbroken move, then look back at where you started',
+    'Fly along the arch: walk to three landmarks to earn it, then look up at any place on the ring, hold E, fly there in one unbroken move, and look back at where you started',
   apply(app) {
     if (!app.spec) return undefined;
     let stopped = false;
