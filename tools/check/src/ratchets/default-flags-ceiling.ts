@@ -10,11 +10,12 @@ import { listTs } from '../workspace.ts';
 
 /**
  * Living-Ring Pillar 4B baseline (`#6449` / `#5375`, extending `#5907`):
- * `57` page flag files (`defaults:` / `defaultEnabled: true`, +1 for `living-ring`
- * `horizon-cues`) + `15` `RENDER_ONLY_DEFAULTS` +
- * `1` `SCENERY_DEFAULT_FLAGS` (`arch-optics`) = `73` unique default-on flags.
+ * `58` page flag files (`defaults:` / `defaultEnabled: true`, +1 for `living-ring`
+ * `horizon-cues`, +1 for `day-thread`, which makes the finished but switched-off `signal-fires`,
+ * `seed-carrying` and `ring-of-the-day` reachable without three defaults of their own) + `15` `RENDER_ONLY_DEFAULTS` +
+ * `1` `SCENERY_DEFAULT_FLAGS` (`arch-optics`) = `74` unique default-on flags.
  */
-export const MAX_DEFAULT_ON_FLAGS = 73;
+export const MAX_DEFAULT_ON_FLAGS = 74;
 
 export interface DefaultFlagsOptions {
   /** Override ceiling (primarily for unit tests). */

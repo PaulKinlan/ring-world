@@ -11,6 +11,7 @@ import {
   fireTimeLeftS,
   RingFireLog,
 } from '@arcward/sim';
+import { storageKeyFor } from './keys.ts';
 
 /** How close you must stand to feed a fire, metres. */
 export const FIRE_FEED_REACH_M = 6;
@@ -83,9 +84,7 @@ function sameSharedFire(a: SharedFireRecord, b: SharedFireRecord): boolean {
   );
 }
 
-export function storageKeyFor(ringKey: string): string {
-  return `arcward.signal-fires.v1:${ringKey}`;
-}
+export { storageKeyFor };
 
 const REASONS: Readonly<Record<FireRejectReason, string>> = {
   limit: 'You already have three fires burning. Wait for one to burn out before lighting another.',
