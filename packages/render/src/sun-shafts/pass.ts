@@ -3,6 +3,7 @@
 // into `ctx.sharedColorPass` (both color-only and read-only-depth), reads `ctx.depthView` for
 // 12-sample IGN-jittered radial occlusion, allocates zero objects in `encode()`, and fast-skips
 // with 0 draws when behind camera, at night, on airless worlds, or at high noon.
+
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -10,12 +11,18 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
+import { featureLevelOf } from '../device/device.ts';
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import {
@@ -179,11 +186,7 @@ export class SunShaftsPass implements RenderPass {
             visibility: SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          {
-            binding: 2,
-            visibility: SHADER_STAGE_FRAGMENT,
-            texture: { sampleType: 'depth' },
-          },
+          sceneDepthLayoutEntry(device, 2, SHADER_STAGE_FRAGMENT),
         ],
       });
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -198,7 +201,9 @@ export class SunShaftsPass implements RenderPass {
       const compileAll = async (enableF16: boolean) => {
         const module = device.createShaderModule({
           label: enableF16 ? 'sun-shafts-f16' : 'sun-shafts',
-          code: buildSunShaftsShaderWgsl(enableF16),
+          code: adaptSceneDepthWgsl(buildSunShaftsShaderWgsl(enableF16), featureLevelOf(device), [
+            'depthTex',
+          ]),
         });
         const generalDesc: GPURenderPipelineDescriptor = {
           label: 'sun-shafts',
@@ -426,7 +431,7 @@ export class SunShaftsPass implements RenderPass {
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
-          { binding: 2, resource: ctx.depthView },
+          { binding: 2, resource: sceneDepthView(device, ctx.depthView) },
         ],
       });
       this.#boundFrameUniforms = ctx.frameUniforms;
