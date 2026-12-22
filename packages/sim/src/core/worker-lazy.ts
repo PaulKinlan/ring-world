@@ -1,7 +1,7 @@
 // Cached dynamic loaders for opt-in/panel-only sim subsystems (`upcoming/forecast`, `atlas/state`)
 // so `packages/sim/src/worker.ts` keeps them out of `sim-boot` cold boot (#6350).
 import type { MainToSim, SimToMain } from '@arcward/core';
-import { SIM_ATLAS_FLAG } from '../atlas/survey-hook.ts';
+import { atlasFlagOn } from '../atlas/survey-hook.ts';
 import type { World } from './types.ts';
 
 type ForecastModule = typeof import('../upcoming/forecast.ts');
@@ -47,7 +47,7 @@ function runWithAtlasState(
   getRun: () => LazyRunHost | null,
   fn: (mod: AtlasStateModule, world: World) => void,
 ): void {
-  if (!activeRun?.world.flags.has(SIM_ATLAS_FLAG)) return;
+  if (!activeRun || !atlasFlagOn(activeRun.world.flags)) return;
   if (atlasStateMod) {
     fn(atlasStateMod, activeRun.world);
     return;
