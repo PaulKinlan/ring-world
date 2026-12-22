@@ -17,6 +17,7 @@ import {
   TRANSIT_RELAY_REPAIRED_EVENT,
   TRANSIT_RIDE_EVENT,
 } from './activity.ts';
+import { presenceAvatar } from './avatar.ts';
 import { createLivePresenceDom } from './boot/dom.ts';
 import {
   type AttachLivePresenceOptions,
@@ -270,17 +271,7 @@ export function attachLivePresence(
       // When the dedicated `net` Web Worker already fed poses directly to `ExplorerAvatarsPass`,
       // skip the redundant main-thread DOM CustomEvent + object-mapping hop.
       if (!payload.fedDirectToRender) {
-        const avatars = payload.actors.map((a) => ({
-          id: `${a.actorKind}:${a.entityId}`,
-          actorKind: a.actorKind,
-          form: a.mode === 'flycycle' || a.mode === 'ship' ? a.mode : 'explorer',
-          pos: a.pos,
-          yawRad: a.yaw,
-          pitchRad: a.pitch,
-          velS: a.vx,
-          velU: a.vy,
-          velH: a.vz,
-        }));
+        const avatars = payload.actors.map(presenceAvatar);
         dispatchCustom(EXPLORER_AVATARS_EVENT, {
           ringKey: payload.ringKey,
           hideAgents: payload.hideAgents,
