@@ -27,24 +27,28 @@ percentiles. No synthetic data uploaded to production from the isolated run belo
 Playwright Chromium 159.0.8154.6, headless Linux shared VM, 640×360, isolated page on
 localhost (COOP same-origin, COEP require-corp). Built `index.ts` as the Vite 8 production
 entry with `root: 'apps/web'`, `configFile: false`, `preserveEntrySignatures: 'strict'`,
-assets under `/assets/` and invoked `runBuildBench()` with both flags. Results on 3cb7ce28e.
+assets under `/assets/` and invoked `runBuildBench()` with both flags. Updated results on
+f18fa567d using the committed runner after review: the timed loop now indexes the requests
+like the sim queue, without allocating a new batch array per tick.
 The standalone runner supplies its separately built layout worker via the sandbox's
 `createWorker` option. The game dev page uses the sandbox's own factory; the benchmark does
 not register a new production game worker.
 
 | Work | ms | Result |
 | --- | ---: | --- |
-| 512-part host blueprint validation | 0.405 | <2 |
-| Placement tick p95 / max | 0.360 / 0.395 | **Fails** 0.2; #7499 |
-| Idle / NDJSON stream / sandbox animation-frame interval p95 | 16.67 / 16.67 / 16.67 | Both deltas 0.00, limit +1 |
-| First fresh worker round trip / p95 | 35.100 / 39.325 | includes boot, Wasm, script and validation |
-| First adapter cold start / p95 | 0.025 / 0.035 | worker-reported `coldStartMs` |
-| QuickJS evaluation p95 | 14.655 | worker-reported `runMs` |
+| 512-part host blueprint validation | 0.400 | <2 this run; intermittent miss #7512 |
+| Placement tick p95 / max | 0.330 / 0.635 | **Fails** 0.2; #7499 |
+| Idle / NDJSON stream / sandbox animation-frame interval p95 | 16.67 / 16.67 / 33.33 | Stream +0.00; sandbox **fails** +1 limit at +16.66; #7513 |
+| First fresh worker round trip / p95 | 28.860 / 66.655 | includes boot, Wasm, script and validation |
+| First adapter cold start / p95 | 0.015 / 0.030 | worker-reported `coldStartMs` |
+| QuickJS evaluation p95 | 40.565 | worker-reported `runMs` |
 
 One warmup, then 64 `stepWorld` ticks, eight `placeWorldBuildingPart` calls per tick on
 flat ground, checking 512 live walls (8×8×8). This isolates the actual placement and
 instance-buffer work, not drone travel, site preflight or the private queue (#7459).
-An earlier isolated run also missed the tick budget (p95 0.700, max 2.530). No optimisation
+Before removing the batch allocation, the run on 3cb7ce28e measured tick p95 0.360 and
+max 0.395 ms with no frame delta. Shared-host results vary; the runs do not isolate the
+cost of that allocation. The indexed run supersedes the earlier numbers. No optimisation
 in this task. The strict limits are in the explicit benchmark; the four Node tests check
 flag gating, completion, percentiles and budget boundaries with deterministic inputs.
 
