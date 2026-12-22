@@ -1,6 +1,6 @@
 // What to tell a player when the browser has WebGPU but would not give the game a graphics
 // adapter or device (issue #4834). Pure text and classification: no DOM here, so it is easy
-// to test. Paul (2026-12-11): a warning that says how to fix it is enough, no code workaround.
+// to test. Paul (2026-12-11): a warning that says how to fix it is enough, no code fallback.
 
 import { classifyFatal, type UnsupportedReason } from '../mobile/quality/classify-fatal.ts';
 import {

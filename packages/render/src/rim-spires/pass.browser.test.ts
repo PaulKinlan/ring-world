@@ -4,7 +4,7 @@
 // caps on both spinward (+W/2) and antispinward (-W/2) walls, exact 0-px `reducedMotion` freeze,
 // strict 0-draw skips on O'Neill capped cylinders & underground, 1,600 km Great Ring scale,
 // reversed-Z foreground depth occlusion (`0` leaked pixels), and real Metal 3 GPU timing
-// (`< 0.6 ms` hardware / `< 25 ms` SwiftShader, zero `isSoftwareWebGpuAdapter` skips).
+// (`< 0.6 ms` hardware, zero `isSoftwareWebGpuAdapter` skips).
 import {
   CIRC_QUANTUM_M,
   emptyViewState,
@@ -494,7 +494,7 @@ describe('RimSpiresPass (WebGPU, ?flags=rim-spires)', () => {
             `[rim-spires] gpu.rim-spires ${width}x${height} high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
           // Real Metal 3 budget is <= 0.20 ms standalone 1080p high (<= 0.15 ms coalesced; ~0.187 ms isolated);
-          // Rule-9 10x hardware cap = 2.0 ms (SwiftShader cap = 25 ms).
+          // Rule-9 10x hardware cap = 2.0 ms.
           assertHardwareGpuTimestampBudget({
             label: 'gpu.rim-spires',
             p50Ms: p50,

@@ -23,9 +23,11 @@ export const COLD_BOOT_BUDGET_BYTES = {
   /**
    * Gzip bytes for Frame-1 `assets/default-passes-*.js` render chunk (`180,300 B` gz on `29035e80f`).
    * `188,100`: `@interpolate(flat, either)` for compatibility devices adds `27 B` gz (#7356;
-   * `187,984 B` before, `188,011 B` after).
+   * `187,984 B` before, `188,011 B` after). `188,200`: scene depth read through the copy on
+   * compatibility devices adds `136 B` gz (#7358; `188,011 B` before, `188,147 B` after; the
+   * shader rewrite and the copy pass load only on such a device).
    */
-  frame1DefaultPassesGz: 188_100,
+  frame1DefaultPassesGz: 188_200,
 } as const;
 
 /** Maximum initial `<script>` / `<link>` asset references in cold-boot `index.html` (`7` on `29035e80f`). */

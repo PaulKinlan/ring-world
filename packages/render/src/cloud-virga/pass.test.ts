@@ -81,14 +81,14 @@ describe('CloudVirgaPass (Node unit, ?flags=cloud-virga)', () => {
     const nPos = packCloudVirgaInto(ring, viewSeamPos, outB);
     expect(nPos).toBeGreaterThan(4);
 
-    // Real CPU budget < 0.15 ms per frame (10x CI tolerance = 1.5 ms; generous 10 ms shared-CI cap).
+    // Real CPU budget < 0.15 ms per frame; Rule-9 10x cap = 1.5 ms.
     const m = await measureBudget(() => packCloudVirgaInto(ring, viewSeamNeg, outA), {
       rounds: 20,
       warmups: 5,
       pauseMs: 2,
     });
     console.info(`packCloudVirgaInto normalised = ${m.normalisedMs.toFixed(5)} ms/frame`);
-    expect(m.normalisedMs).toBeLessThan(10);
+    expect(m.normalisedMs).toBeLessThan(1.5);
 
     // Regression (#2818): verify full non-collapsed PRNG spread across jitterU, topAltM, and density.
     const fullCount = packCloudVirgaInto(ring, viewSeamNeg, outA, { spawnChance: 0.95 });

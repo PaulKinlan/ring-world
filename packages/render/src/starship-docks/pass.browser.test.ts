@@ -3,7 +3,7 @@
 // illuminated octagonal landing pads & holographic approach funnels, live pulse animation vs
 // exact 0-px `reducedMotion` freeze, underground & wrecked 0-draw fast-skip, O'Neill Option B
 // rendering, reversed-Z foreground depth occlusion (`0` leaked pixels), and real GPU timing
-// (`< 0.8 ms` hardware / `< 25 ms` SwiftShader, zero `isSoftwareWebGpuAdapter` skips).
+// (`< 0.8 ms` hardware, zero `isSoftwareWebGpuAdapter` skips).
 import {
   emptyViewState,
   FRAME_UNIFORMS_BYTES,
@@ -484,7 +484,7 @@ describe('StarshipDocksPass (WebGPU, ?flags=starship-docks)', () => {
           console.log(
             `[starship-docks] gpu.starship-docks 1080p high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, approaching=${pass.stats.lastApproachingCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
-          // Real Metal 3 budget is <= 0.20 ms standalone 1080p high; Rule-9 10x hardware cap = 2.0 ms (SwiftShader cap = 25 ms).
+          // Real Metal 3 budget is <= 0.20 ms standalone 1080p high; Rule-9 10x hardware cap = 2.0 ms.
           assertHardwareGpuTimestampBudget({
             label: 'gpu.starship-docks',
             p50Ms: p50,

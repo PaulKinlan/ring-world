@@ -237,7 +237,7 @@ describe('OneillMirrorGlintPass (WebGPU, ?flags=oneill-mirror-glint)', () => {
         { rounds: 8, warmups: 2, pauseMs: 5 },
       );
 
-      const capMs = isSoftware ? 50.0 : 2.5;
+      const capMs = 2.5;
       console.info(
         `[oneill-mirror-glint] 1080p high warm encode: normalised=${budget.normalisedMs.toFixed(4)} ms, f16=${pass.usingF16}, software=${isSoftware}, cap=${capMs} ms`,
       );
