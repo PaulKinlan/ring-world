@@ -93,6 +93,10 @@ describe('messages', () => {
     type Command = Extract<MainToSim, { type: 'sidekickBuildJob' }>;
     expectTypeOf<Command>().not.toHaveProperty('receipt');
     expectTypeOf<Command['job']>().not.toHaveProperty('receipt');
+    expectTypeOf<Command['refineOf']>().toEqualTypeOf<
+      { readonly jobId: string; readonly partIds: readonly number[] } | undefined
+    >();
+    expectTypeOf<Command['step']>().not.toHaveProperty('refineOf');
   });
 
   it('carries one ring-scoped solo repair or an explicit clear without a sky mask', () => {
