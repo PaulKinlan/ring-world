@@ -475,6 +475,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   // Facts about this machine or browser profile. Never exported.
   entry(
     'device',
+    'blueprints',
+    `${WEB}/sidekick/library`,
+    'Private building blueprints and the tags you give them',
+    [local('arcward.blueprints.v1')],
+    { holdsText: true },
+  ),
+  entry(
+    'device',
     'quality-preset',
     `${WEB}`,
     'Graphics level chosen or stepped down to on this machine',

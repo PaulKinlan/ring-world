@@ -65,6 +65,13 @@ describe('Phase-3 shared-edits HTTP routes in live workerd + D1', () => {
     // 3. Idempotent retry -> 200 duplicate: true, conflicting payload -> 409 conflict
     const Cookie = cookieFrom(createRes);
     const playerId = Cookie.slice('arcward_id='.length).split('.')[0];
+    const claims = await w.fetch('/_/w/amber-hollow/edits/claims', { headers: { Cookie } });
+    expect(await claims.json()).toEqual({ ringKey: 'amber-hollow', owner: playerId, denied: [] });
+    expect(
+      w.query(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND name='shared_edit_land_guard'",
+      ),
+    ).toHaveLength(1);
     const dupRes = await w.fetch('/_/w/amber-hollow/edits', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie },

@@ -20,6 +20,7 @@ import {
 } from './d1-template.ts';
 import globalSetup, { D1_TEMPLATE_ROOT_ENV } from './global-setup.ts';
 import {
+  checkWorkerHealth,
   closeWebSocketGracefully,
   fetchWithLoopbackRetry,
   isTransientWebSocketHandshakeError,
@@ -293,6 +294,20 @@ describe('D1 migration template & transient retry helper (#5184)', () => {
     expect(collectorVitestConfig.test?.fsModuleCachePath).toBeTruthy();
     expect(collectorVitestConfig.test?.fsModuleCachePath).not.toContain('node_modules');
     expect(typeof collectorVitestConfig.test?.fsModuleCache).toBe('boolean');
+  });
+
+  it('restarts stalled Worker candidates but surfaces unhealthy D1 responses (#7414)', async () => {
+    const base = new URL('http://127.0.0.1:1234');
+    let attempts = 0;
+    const start = () =>
+      checkWorkerHealth(base, async (url, init) => {
+        expect(String(url)).toBe('http://127.0.0.1:1234/_/health?db=1');
+        expect(init?.method).toBe('HEAD');
+        if (++attempts === 1) throw new DOMException('timed out', 'TimeoutError');
+        return new Response(null, { status: 503 });
+      });
+    await expect(runWithTransientRetry(start, { baseDelayMs: 0 })).rejects.toThrow(/503/);
+    expect(attempts).toBe(2);
   });
 
   it('waits for loopback TCP readiness and retries only pre-connection fetch failures (#5726)', async () => {
