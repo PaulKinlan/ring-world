@@ -78,7 +78,7 @@ const MAIN_BOOT_SHELL_GROUP = {
 const EARLY_FLAG_GROUPS = [
   {
     name: 'compat-request',
-    test: /apps[\\/]web[\\/]src[\\/]compat-request[\\/](?:probe|watch)\.ts$/,
+    test: /apps[\\/]web[\\/]src[\\/]compat-request[\\/](?:level|probe|watch)\.ts$/,
   },
   {
     name: 'mobile-quality',

@@ -82,15 +82,13 @@ export function populateAtlasWindowFromNearby(
   ring: RingSpec,
   pos: Readonly<RingPos>,
   winNearby: readonly Feature[],
-  isUsable: (f: Feature | undefined) => f is Feature,
-  isOptionB: (ring: RingSpec, pos: RingPos) => boolean,
   refFor: (ring: RingSpec, f: Feature) => FeatureRef,
 ): void {
   st.windowFeatures.length = 0;
   let hasOversized = false;
   for (let k = 0; k < winNearby.length; k++) {
     const feature = winNearby[k];
-    if (!isUsable(feature) || isOptionB(ring, feature.pos)) continue;
+    if (!isUsableFeature(feature) || isAtlasPosOnOptionBWindow(ring, feature.pos)) continue;
     if (feature.sizeM > ATLAS_QUERY_RADIUS_M) hasOversized = true;
     st.windowFeatures.push({ feature, ref: refFor(ring, feature) });
   }
