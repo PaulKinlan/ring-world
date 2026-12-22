@@ -19,6 +19,7 @@ import {
   needsGpuHelp,
   type RenderFatalCategory,
 } from '../gpu-help/classify.ts';
+import { browserCompatLevelOffer, type CompatLevelOffer } from './level.ts';
 import { type CompatProbeResult, probeCompatibility } from './probe.ts';
 
 /**
@@ -31,6 +32,9 @@ export const COMPAT_ONLY_METRIC = 'web.gpu.compat_only';
 export const COMPAT_EVENT = 'web.gpu.compat';
 export const COMPAT_NOTE_TEXT =
   'Your machine can run a simpler kind of WebGPU. We do not support it yet.';
+/** The line when the page already ran at the compatibility level and still failed. */
+export const COMPAT_LEVEL_FAILED_TEXT =
+  'Your machine can run a simpler kind of WebGPU, but the simpler picture did not start either.';
 /** Marks the line this adds to the help panel. */
 export const COMPAT_NOTE_ATTR = 'data-aw-compat-note';
 
@@ -69,6 +73,12 @@ export interface CompatWatchDeps {
    * can only arrive as a `fatal` message, so the page is no longer watched for the panel.
    */
   readonly drawn?: Promise<unknown> | undefined;
+  /**
+   * The compatibility level (#7360). Default: read from the page's own address. With the
+   * offer on and the level not yet tried, a compatibility-only adapter restarts the game at
+   * the level instead of adding the "not yet" line.
+   */
+  readonly level?: CompatLevelOffer | undefined;
 }
 
 const DETAIL_PREFIX = 'What the browser said: ';
@@ -114,6 +124,8 @@ export function watchCompat(deps: CompatWatchDeps): () => void {
   const { obs } = deps;
   const doc = deps.doc ?? browserCompatDoc();
   const probe = deps.probe ?? (() => probeCompatibility());
+  const level = 'level' in deps ? deps.level : browserCompatLevelOffer();
+  let noteText = COMPAT_NOTE_TEXT;
   let stopped = false;
   let asked = false;
   let wantNote = false;
@@ -142,6 +154,14 @@ export function watchCompat(deps: CompatWatchDeps): () => void {
       return;
     }
     obs.count(COMPAT_ONLY_METRIC, 1);
+    if (level?.offer) {
+      if (!level.already) {
+        unobserve();
+        level.restart();
+        return;
+      }
+      noteText = COMPAT_LEVEL_FAILED_TEXT;
+    }
     // The panel is loaded a moment after the failure, and a later failure replaces it, so
     // the page stays watched and the line is added to whichever panel is up.
     wantNote = true;
@@ -182,7 +202,7 @@ export function watchCompat(deps: CompatWatchDeps): () => void {
       const category = classifyRenderFatal(panel.reason);
       onFailure(needsGpuHelp(category) ? category : asCategory(panel.category));
     }
-    if (wantNote && !panel.hasNote()) panel.addNote(COMPAT_NOTE_TEXT, COMPAT_NOTE_ATTR);
+    if (wantNote && !panel.hasNote()) panel.addNote(noteText, COMPAT_NOTE_ATTR);
   }
 
   const off = deps.render?.on('fatal', (m) => {
