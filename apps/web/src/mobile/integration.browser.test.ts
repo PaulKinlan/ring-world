@@ -138,7 +138,7 @@ let nextPointerId = 10;
 
 /**
  * This test is about controls, not the picture. Where this browser has no WebGPU adapter
- * (GitHub's runners) or loses the software GPU device under load, the phone shows its
+ * (GitHub's runners) or loses its software GPU device, the phone shows its
  * full-screen "cannot run Arcward" message (mobile-quality-tier) over everything, as it
  * should; the test notes that and sets the message aside so the controls under it can
  * still be checked. Sim and input do not need the GPU.
@@ -509,8 +509,8 @@ function overlayLayout(): Record<string, string> {
 /** True while any overlay panel still has a running finite CSS transition or animation (#4838). */
 function hasFinitePanelAnimation(): boolean {
   for (const el of document.querySelectorAll<HTMLElement>('#arcward-ui [data-panel]')) {
-    if (typeof el.getAnimations !== 'function') continue;
-    for (const anim of el.getAnimations()) {
+    // A child such as the craft instruments can still be transitioning inside a static panel.
+    for (const anim of el.getAnimations({ subtree: true })) {
       if (anim.playState !== 'running') continue;
       const timing = anim.effect?.getComputedTiming?.();
       if (timing && timing.iterations === Number.POSITIVE_INFINITY) continue;
@@ -518,6 +518,21 @@ function hasFinitePanelAnimation(): boolean {
     }
   }
   return false;
+}
+
+/** Require two matching 300 ms intervals, starting with an animation-free capture. */
+async function settledOverlayLayout(search: string): Promise<Record<string, string>> {
+  let previous: string | undefined;
+  let matches = 0;
+  for (let i = 0; i <= 24; i++) {
+    if (i > 0) await sleep(300);
+    const layout = overlayLayout();
+    const sample = hasFinitePanelAnimation() ? undefined : JSON.stringify(layout);
+    matches = sample !== undefined && sample === previous ? matches + 1 : 0;
+    if (matches === 2) return layout;
+    previous = sample;
+  }
+  throw new Error(`Laptop overlay did not settle for ${search}: ${previous ?? 'still animating'}`);
 }
 
 /** Whether this browser can present WebGPU frames to a canvas (not on GitHub's runners). */
@@ -623,20 +638,7 @@ async function laptopPage(search: string) {
   }
   const frame = await Promise.race([p.sk.app.firstFrame, sleep(20_000).then(() => -1)]);
   await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-  // Panels arrive lazily and animate over 220 ms CSS transitions (`contextual-hud`), so read the
-  // layout only once all finite panel animations have finished and two consecutive captures 300 ms
-  // apart match (#4838, #5050).
-  let layout = overlayLayout();
-  let stableRuns = 0;
-  for (let i = 0; i < 24; i++) {
-    await sleep(300);
-    const next = overlayLayout();
-    const animating = hasFinitePanelAnimation();
-    const same = !animating && JSON.stringify(next) === JSON.stringify(layout);
-    layout = next;
-    stableRuns = same ? stableRuns + 1 : 0;
-    if (stableRuns >= 2) break;
-  }
+  const layout = await settledOverlayLayout(search);
   const phone = document.querySelector('#arcward-ui .aw-phone') !== null;
   const startStep = document.querySelector('.aw-mobile-start') !== null;
   // Verify `audio-captions` keeps identical laptop CSS anchoring regardless of async cue arrival (#5386).
@@ -665,6 +667,25 @@ async function laptopPage(search: string) {
 }
 
 describe('a laptop is unchanged (1280x720, mouse)', () => {
+  it('waits for a panel child changing the panel size but not a looping indicator', () => {
+    const root = document.createElement('div');
+    root.id = 'arcward-ui';
+    const panel = document.createElement('div');
+    panel.dataset.panel = 'craft';
+    const instruments = document.createElement('div');
+    panel.append(instruments);
+    root.append(panel);
+    document.body.append(root);
+    instruments.animate({ opacity: [0, 1] }, { duration: 500, iterations: Infinity });
+    const expand = instruments.animate(
+      { height: ['0px', '64px'] },
+      { duration: 220, fill: 'both' },
+    );
+    expect(hasFinitePanelAnimation()).toBe(true);
+    expand.finish();
+    expect(hasFinitePanelAnimation()).toBe(false);
+  });
+
   it('has the same overlay and first frame as with the phone flags off', async () => {
     await page.viewport(LAPTOP.width, LAPTOP.height);
     expect(matchMedia('(pointer: coarse)').matches).toBe(false);
@@ -679,7 +700,11 @@ describe('a laptop is unchanged (1280x720, mouse)', () => {
     if (present) {
       for (const run of [now, main]) {
         expect(run.errorsText).not.toMatch(/GPU device lost|Invalid Texture/i);
-        expect(run.result.drew).toBe(true);
+        const boot = run === now ? 'defaults' : 'phone flags off';
+        expect(
+          run.result.drew,
+          `${boot}: no first frame; errors: ${run.errorsText || 'none'}`,
+        ).toBe(true);
         expect(run.result.size).toBe('1280x720');
         expect(run.result.backing).toMatchObject({ width: 320, height: 180 });
       }
