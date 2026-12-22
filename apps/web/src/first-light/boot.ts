@@ -366,7 +366,7 @@ export function attachFirstLight(
     // On a fresh start (no explicit ?t=, sector, or ?look= in URL), time arrival to an upcoming
     // dawn/eclipse and gently aim toward the scenic landmark + rising ring arch without moving the
     // player's spot.
-    const link = openedLink(win, app.address);
+    const link = openedLink(app);
     explicitArrivalView = link.place || link.look;
     const allowArrival = applyArrivalFraming && !arrivalFramingBlocked();
     const wantsArrivalFrame = allowArrival && !link.place && !link.look && Boolean(app.sim);

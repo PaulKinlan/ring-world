@@ -14,3 +14,6 @@ Tasks `web-quiet-arrival`, `render-ring-pulse`, `web-ring-pulse`. Signed `[claud
 - A pulse sent before its render pass had loaded was lost. The bridge now keeps it, with its age.
 - By day the light vanished in the haze, because light added to white is still white. It now takes
   some of the haze away first.
+- The first version read the opened link from the browser's navigation entry. A page started with
+  another location then lost its own view (`instant-class-switch.browser.test.ts` caught it), so the
+  app now keeps `openedAddress`.

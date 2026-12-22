@@ -186,6 +186,8 @@ export interface App {
   readonly ringRealTime?: boolean;
   /** The address the page was opened at, corrected; then the latest written one. */
   readonly address: WorldAddress;
+  /** The address the page was opened at, corrected, and never rewritten. */
+  readonly openedAddress?: WorldAddress | undefined;
   readonly spec: RingSpec | undefined;
   readonly flags: readonly string[];
   /** Active render quality tier (`'low'` or `'high'`). */
@@ -566,6 +568,7 @@ export function startApp(opts: AppOptions): App {
     dev,
     ringRealTime: opts.ringRealTime === true,
     address: { ring: '', overrides: {}, flags: [] } as WorldAddress,
+    openedAddress: undefined as WorldAddress | undefined,
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
     quality: initialQuality.quality as Quality,
@@ -818,11 +821,7 @@ export function startApp(opts: AppOptions): App {
       /^[a-z][a-z0-9-]*$/i.test(address.gen)
         ? address.gen.toLowerCase()
         : undefined;
-    const isFresh =
-      typeof loc.pathname !== 'string' ||
-      loc.pathname === '/' ||
-      loc.pathname === '' ||
-      error !== undefined;
+    const isFresh = error !== undefined || !loc.pathname || loc.pathname === '/';
     keptTerrainVersion =
       explicitTerrainVersion ?? (address.shared ? undefined : isFresh ? 2 : undefined);
     const { spec, corrected } = buildRing(
@@ -848,6 +847,7 @@ export function startApp(opts: AppOptions): App {
     }
     app.spec = spec;
     app.address = a;
+    app.openedAddress = a;
     app.flags = resolvedFlags;
     lastView = {
       pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },

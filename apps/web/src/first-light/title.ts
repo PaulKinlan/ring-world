@@ -118,13 +118,13 @@ function showArrivalTitle(doc: Document, spec: RingSpec): ArrivalTitle {
  * there is one), unless the player has already acted or the link asked for a place.
  */
 export function attachArrivalTitle(
-  app: Pick<App, 'spec' | 'address' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'address' | 'openedAddress' | 'onRingChange'>,
   startEvent: string,
   hasActed: () => boolean,
   doc = typeof document === 'undefined' ? undefined : document,
 ): ArrivalTitle {
   const win = doc?.defaultView;
-  const link = openedLink(win, app.address);
+  const link = openedLink(app);
   const fresh = !link.time && !link.place && !link.look;
   let title: ArrivalTitle | undefined;
   const start = (): void => {
