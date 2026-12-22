@@ -11,11 +11,6 @@ import type {
 import type { System, World } from '../core/types.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
 import {
-  drainSidekickBuildStates,
-  recallSidekickBuild,
-  stepWorldSidekickBuild,
-} from '../sidekick-build/session.ts';
-import {
   bindSidekickTerraform,
   handleWorldSidekickUndo,
   stepWorldSidekickTerraform,
@@ -42,8 +37,10 @@ interface Drone {
   recalling: boolean;
   status: SidekickState['status'];
 }
+type StepBuild = (motion: Motion, dt: number) => 'idle' | 'running' | 'finished';
 interface Session {
   ownerId: string;
+  stepBuild: StepBuild | null;
   ring: RingSpec;
   resolve: Resolve;
   drone?: Drone;
@@ -62,11 +59,12 @@ export function bindSidekick(
   ownerId: string | null,
   resolve: Resolve = () => null,
   spawnAnchor: RingPos | null = null,
+  stepBuild: StepBuild | null = null,
 ) {
   sessions.delete(world);
   bindSidekickTerraform(world, ownerId ? { ownerId, resolve, spawnAnchor } : null);
   if (world.flags.has('sidekick') && world.ring && ownerId && validId(ownerId)) {
-    sessions.set(world, { ownerId, ring: world.ring, resolve });
+    sessions.set(world, { ownerId, ring: world.ring, resolve, stepBuild });
   }
 }
 
@@ -183,7 +181,6 @@ export function handleSidekick(world: World, message: Command): boolean {
     return ok;
   }
   if (message.type === 'sidekickRecall') {
-    recallSidekickBuild(world);
     drone.terrain = null;
     drone.queue.length = 0;
     drone.motion.stop();
@@ -215,13 +212,10 @@ function advance(world: World, session: Session, drone: Drone, dt: number) {
   }
   // A single motion controller owns the drone. Finish an active terrain stroke before
   // flying to a build, and suspend continuous follow while the job owns the pose.
-  if (!drone.terrain && world.flags.has('sidekick-build')) {
-    const pose = { pos: motion.pos, grounded: motion.mode === 'walk' };
-    const result = stepWorldSidekickBuild(world, dt, pose);
-    if (result.phase !== 'idle') {
-      motion.applyBuildPose(pose.pos, pose.grounded);
-      world.outbox.push(...drainSidekickBuildStates(world));
-      drone.status = result.activeJobId || queue.length ? 'running' : 'idle';
+  if (!drone.terrain && session.stepBuild) {
+    const build = session.stepBuild(motion, dt);
+    if (build !== 'idle') {
+      drone.status = build === 'running' || queue.length ? 'running' : 'idle';
       return;
     }
   }

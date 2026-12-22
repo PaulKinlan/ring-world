@@ -22,6 +22,8 @@ import {
   drainSidekickBuildStates,
   getSidekickBuildInstances,
   handleSidekickBuildMessage,
+  recallSidekickBuild,
+  stepWorldSidekickBuild,
 } from './sidekick-build/session.ts';
 import { createRefResolver, type RefResolverOptions } from './sidekick-refs/resolver.ts';
 
@@ -83,8 +85,7 @@ export function createSidekickWorkerBridge(
       });
       return reply?.refs[0]?.pos ?? null;
     };
-    bindSidekick(world, bound.ownerId, resolve, spawnAnchor);
-    bindSidekickBuild(world, {
+    const building = bindSidekickBuild(world, {
       ...bound,
       resolve,
       spawnAnchor,
@@ -95,6 +96,23 @@ export function createSidekickWorkerBridge(
           }
         : {}),
     });
+    // Keep the build runtime in this lazy worker module, not the shared entity chunk.
+    bindSidekick(
+      world,
+      bound.ownerId,
+      resolve,
+      spawnAnchor,
+      building
+        ? (motion, dt) => {
+            const pose = { pos: motion.pos, grounded: motion.mode === 'walk' };
+            const result = stepWorldSidekickBuild(world, dt, pose);
+            if (result.phase === 'idle') return 'idle';
+            motion.applyBuildPose(pose.pos, pose.grounded);
+            world.outbox.push(...drainSidekickBuildStates(world));
+            return result.activeJobId ? 'running' : 'finished';
+          }
+        : null,
+    );
   }
 
   return {
@@ -140,6 +158,7 @@ export function createSidekickWorkerBridge(
         world.outbox.push(...drainSidekickBuildStates(world));
       } else {
         accepted = handleSidekick(world, message);
+        if (accepted && message.type === 'sidekickRecall') recallSidekickBuild(world);
       }
       if (world.outbox.length > 0) flushOutbox(world);
       return accepted;
