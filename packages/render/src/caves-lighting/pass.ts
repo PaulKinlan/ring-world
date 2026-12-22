@@ -13,17 +13,12 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
-import { featureLevelOf } from '../device/device.ts';
 import {
   applySharedColorViewport,
   type HifiFrameContext,
   READ_ONLY_DEPTH_STENCIL,
 } from '../frame/hifi-hooks.ts';
-import {
-  adaptSceneDepthWgsl,
-  sceneDepthLayoutEntry,
-  sceneDepthView,
-} from '../frame/scene-depth.ts';
+import { sceneDepthLayoutEntry, sceneDepthView } from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
@@ -35,7 +30,11 @@ import {
   SOA_UNIFORM_FLOATS,
   SOA_VEIL_OFFSET,
 } from './gpu-uniforms.ts';
-import { CAVES_LIGHTING_COMPOSITE_SHADER_WGSL, HalfResCompositeState } from './half-res.ts';
+import {
+  adaptCavesShader,
+  CAVES_LIGHTING_COMPOSITE_SHADER_WGSL,
+  HalfResCompositeState,
+} from './half-res.ts';
 import {
   CAVES_LIGHTING_FLAG,
   CAVES_LIGHTING_PASS_ORDER,
@@ -334,10 +333,9 @@ export class CavesLightingPass implements RenderPass {
     ): Promise<{ module: GPUShaderModule; pipeline: GPURenderPipeline }> => {
       const nextModule = device.createShaderModule({
         label: useF16 ? 'caves-lighting.f16' : 'caves-lighting',
-        code: adaptSceneDepthWgsl(
+        code: adaptCavesShader(
+          device,
           useF16 ? CAVES_LIGHTING_SHADER_F16_WGSL : CAVES_LIGHTING_SHADER_WGSL,
-          featureLevelOf(device),
-          ['depthTex'],
         ),
       });
       const pipelineDesc: GPURenderPipelineDescriptor = {

@@ -10,6 +10,7 @@ import {
   MAX_RG11B10_FLOAT,
   selectHdrRgbStorageFormat,
 } from '../device/capabilities.ts';
+import { featureLevelOf } from '../device/device.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
 import { ringAirThicknessM } from '../sky/geometry.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
@@ -281,6 +282,8 @@ export class ReflectionProbe {
   #lastSkyViewRevision = -1;
   readonly #filterBindGroups: GPUBindGroup[] = [];
   readonly #mipViews: GPUTextureView[] = [];
+  #oddMips: GPUTexture | null = null;
+  #copyPending = false;
   readonly #scratch = new Float32Array(PROBE_PARAMS_FLOATS);
   readonly #lastSunDir: [number, number, number] = [0, 0, 1];
   readonly #lastSunColor: [number, number, number] = [1, 1, 1];
@@ -297,6 +300,7 @@ export class ReflectionProbe {
       typeof GPUBufferUsage !== 'undefined'
         ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
         : 0x0040 | 0x0008;
+    const compat = featureLevelOf(device) === 'compatibility';
     const probeTexUsage =
       typeof GPUTextureUsage !== 'undefined'
         ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING
@@ -350,7 +354,7 @@ export class ReflectionProbe {
           size: { width: PROBE_SIZE, height: PROBE_SIZE },
           mipLevelCount: PROBE_MIPS,
           format: fmt,
-          usage: probeTexUsage,
+          usage: probeTexUsage | (compat ? GPUTextureUsage.COPY_DST : 0),
         });
         const allView = tex.createView({
           label: 'reflections.probe.all',
@@ -427,8 +431,23 @@ export class ReflectionProbe {
       this.format = activeFormat;
       this.texture = alloc.tex;
       this.view = alloc.allView;
+      // Compatibility dispatches cannot bind two different views of one texture.
+      // Alternate textures so each filter still reads exactly the preceding level.
+      if (compat) {
+        this.#oddMips = device.createTexture({
+          label: 'reflections.probe.odd',
+          size: [PROBE_SIZE >> 1, PROBE_SIZE >> 1],
+          mipLevelCount: PROBE_MIPS - 1,
+          format: activeFormat,
+          usage: probeTexUsage | GPUTextureUsage.COPY_SRC,
+        });
+      }
       for (let m = 0; m < alloc.mipViews.length; m++) {
-        this.#mipViews.push(alloc.mipViews[m] as GPUTextureView);
+        this.#mipViews.push(
+          this.#oddMips && m % 2 === 1
+            ? this.#oddMips.createView({ baseMipLevel: m - 1, mipLevelCount: 1 })
+            : (alloc.mipViews[m] as GPUTextureView),
+        );
       }
       const { filterLayout, bakePipeline, filterPipeline } = builtPipes;
       this.#sharedLayout = filterLayout;
@@ -452,6 +471,7 @@ export class ReflectionProbe {
         );
       }
     } catch (err) {
+      this.#oddMips?.destroy();
       dummySkyTex?.destroy();
       for (const u of this.#uniforms) u.destroy();
       this.#uniforms.length = 0;
@@ -560,6 +580,7 @@ export class ReflectionProbe {
     if (this.#destroyed || !this.#pendingDispatch || !this.#bakeBindGroup || !pass) return;
     this.#pendingDispatch = false;
     this.#rebuildCount++;
+    this.#copyPending = this.#oddMips !== null;
     const wg0 = Math.ceil(PROBE_SIZE / PROBE_WG_SIZE);
     pass.setPipeline(this.#bakePipeline);
     pass.setBindGroup(0, this.#bakeBindGroup);
@@ -574,8 +595,24 @@ export class ReflectionProbe {
     }
   }
 
+  /** Complete a compatibility bake after the compute pass ends, before SSR samples the chain. */
+  finishBake(encoder: GPUCommandEncoder): void {
+    if (!this.#copyPending || !this.#oddMips) return;
+    for (let m = 1; m < PROBE_MIPS; m += 2) {
+      const size = PROBE_SIZE >> m;
+      encoder.copyTextureToTexture(
+        { texture: this.#oddMips, mipLevel: m - 1 },
+        { texture: this.texture, mipLevel: m },
+        [size, size],
+      );
+    }
+    this.#copyPending = false;
+  }
+
   destroy(): void {
     if (this.#destroyed) return;
+    this.#oddMips?.destroy();
+    this.#oddMips = null;
     this.#destroyed = true;
     this.#pendingDispatch = false;
     this.#lastLight = null;

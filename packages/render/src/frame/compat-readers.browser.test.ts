@@ -15,6 +15,7 @@ const readers = [
   'clouds',
   'contact-shadows',
   'ecology',
+  'hero-landmarks',
   'inscriptions',
   'micro-life',
   'noctilucent-clouds',
@@ -77,6 +78,7 @@ it('builds depth readers and dispatches the probe on a compatibility device', as
   const compute = encoder.beginComputePass();
   probe.encodeIntoPass(compute);
   compute.end();
+  probe.finishBake(encoder);
   d.queue.submit([encoder.finish()]);
   probe.destroy();
   expect((await d.popErrorScope())?.message).toBeUndefined();

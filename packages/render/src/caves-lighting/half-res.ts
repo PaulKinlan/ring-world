@@ -13,6 +13,14 @@ const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_TEXTURE_BINDING = 0x04;
 const GPU_USAGE_RENDER_ATTACHMENT = 0x10;
 
+/** Both the lighting and composite stages use depth derivatives for edge rejection. */
+export function adaptCavesShader(device: GPUDevice, code: string): string {
+  const level = featureLevelOf(device);
+  // Compatibility supports the default derivative precision, not explicit fine derivatives.
+  if (level === 'compatibility') code = code.replace(/\b(dpdx|dpdy)Fine\(/g, '$1(');
+  return adaptSceneDepthWgsl(code, level, ['depthTex']);
+}
+
 /** Minimum target pixel area above which standalone `CavesLightingPass` renders half-res (`> 720p`). */
 const HALF_RES_AREA_THRESHOLD = 1280 * 720;
 
@@ -187,9 +195,7 @@ export class HalfResCompositeState {
         this.#compModule ??
         device.createShaderModule({
           label: 'caves-lighting-composite',
-          code: adaptSceneDepthWgsl(CAVES_LIGHTING_COMPOSITE_SHADER_WGSL, featureLevelOf(device), [
-            'depthTex',
-          ]),
+          code: adaptCavesShader(device, CAVES_LIGHTING_COMPOSITE_SHADER_WGSL),
         });
       const compPipeline = device.createRenderPipeline({
         label: 'caves-lighting-composite',
