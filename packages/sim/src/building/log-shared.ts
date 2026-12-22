@@ -82,10 +82,11 @@ export function clonePartRecord(p: BuildingPartRecord): BuildingPartRecord {
 }
 
 export function serializePartRecord(p: BuildingPartRecord): BuildingSerializedPart {
-  return {
+  // Populate optional metadata directly, without a temporary object per field.
+  const part: { -readonly [K in keyof BuildingSerializedPart]: BuildingSerializedPart[K] } = {
     id: p.id,
     kind: p.kind,
-    ...(p.mat !== undefined ? { mat: p.mat } : {}),
+    ...(p.mat !== undefined ? { mat: p.mat } : null),
     pos: { ts0: p.pos.ts0, s: p.pos.s, u: p.pos.u, h: p.pos.h },
     yawRad: p.yawRad,
     scaleX: p.scaleX,
@@ -94,10 +95,11 @@ export function serializePartRecord(p: BuildingPartRecord): BuildingSerializedPa
     patina: p.patina,
     seed: p.seed,
     createdTick: p.createdTick,
-    ...(p.author !== undefined ? { author: p.author } : {}),
-    ...(p.authorKind !== undefined ? { authorKind: p.authorKind } : {}),
-    ...(p.seq !== undefined ? { seq: p.seq } : {}),
   };
+  if (p.author !== undefined) part.author = p.author;
+  if (p.authorKind !== undefined) part.authorKind = p.authorKind;
+  if (p.seq !== undefined) part.seq = p.seq;
+  return part;
 }
 
 export function cloneBuildingOp(op: BuildingOp): BuildingOp {

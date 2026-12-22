@@ -261,7 +261,7 @@ export class RingBuildingLog {
     const record: BuildingPartRecord = {
       id: this.nextId++,
       kind: req.kind,
-      ...(req.mat !== undefined ? { mat: req.mat } : {}),
+      ...(req.mat !== undefined ? { mat: req.mat } : null),
       kindId: spec.kindId,
       pos: snapped,
       yawRad,
