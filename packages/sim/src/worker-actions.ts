@@ -212,6 +212,7 @@ export function loadWorkerOptionalModules(
       if (sidekickMod) {
         const bridge = sidekickMod.createSidekickWorkerBridge();
         currentRun.sidekickBridge = bridge;
+        if (currentRun.world.ring) bridge.onRingChanged(currentRun.world);
         const pendingSession = getPendingSidekickSession();
         if (pendingSession) bridge.setSession(currentRun.world, pendingSession);
       }

@@ -577,11 +577,12 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     const handle = startSimWorker(scope);
     handles.push(handle);
     deliver(makeInit(['sidekick', 'sidekick-build', 'building', ...extraFlags]));
-    await waitForReady(posted);
+    // setRing can precede the lazy bridge: the protected spawn is still s=120.
     const { spec } = ringSpecFromName('selected-ring-a', presets.small);
     const h = heightAt(ringContextForSpec(spec), 0, 2, 0);
     const site = { ts0: 0, s: 10, u: 0, h };
     deliver({ v: 1, type: 'setRing', spec, spawn: { ...site, s: 120 }, look: [0, 0] });
+    await waitForReady(posted);
     const world = handle.world;
     if (!world) throw new Error('worker did not initialise');
     const ground = createHeightFieldGround(() => h, spec.circumferenceM);
