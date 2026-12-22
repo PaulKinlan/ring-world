@@ -92,24 +92,27 @@ pnpm -s logs slow --remote --since 48h --automation human --json
 pnpm -s logs errors --remote --since 24h --automation agent --json
 ```
 
-These rows (including slow histograms) carry `automation`, `browser` (family/major),
+These rows (including slow histograms) carry `automation` plus `browser` (family/major),
 `platform`, `webdriver` (1/0) and `hardwareConcurrency` from the first `obs.start`.
-`agent` means WebDriver or HeadlessChrome; `human` means an explicit negative
-marker, **not proof of a person**. Missing or expired markers yield nulls and are
-included only by `all`. Older markers may lack browser details. New clients split
+Any retained automated boot, Android probe or software GPU marker (as for `players=1` below) makes
+the session `agent`, even without a boot or with `webdriver: 0`. Otherwise `human`
+requires an explicit negative automation flag at first boot, **not proof of a person**.
+Unknown sessions appear only in `all`. Older markers may lack browser details. New clients split
 error fingerprints by automation status; browser details describe the latest sample,
 not every occurrence. Historical counts may mix both cohorts.
 
 Before comparing with the [field budgets](../design/08-performance-and-observability.md),
 check the session's GPU as well. `gpu: "unknown"` is not evidence of a player
-budget breach or proof of automation. To exclude software GPUs too, combine
-`automation=human&players=1` on the API. An empty digest is not a pass.
+budget breach or proof of automation. An empty digest is not a pass.
 
 **Real players only (`players=1`).** Agents test against production in headless
 Chromium, so their sessions land in the same tables as players'. `players=1` leaves out
 sessions that ran under automation (`obs.start` carries `automated: true` when
-`navigator.webdriver` is set) or on a software GPU (`perf.device` arch SwiftShader or
-llvmpipe, or `render.adapter` `isFallbackAdapter`); the software-GPU rule also catches
+`navigator.webdriver` is set), likely probes (`obs.start` reports `platform: "Android"`
+and numeric `hardwareConcurrency >= 64` even with WebDriver off), or sessions
+on a software GPU (`isSoftware` on `gpu` or
+`perf.device`, `perf.device` arch SwiftShader or llvmpipe, or `render.adapter`
+`isFallbackAdapter`); the software-GPU rule also catches
 sessions from before the `automated` flag shipped (#5921). It works on the list
 endpoints, `/sessions`, `/frames`, `/slow` and `/summary` (not `perf?groupBy=`,
 `/perf/center` or `/capabilities`). Analytics Engine rows have no session, so

@@ -227,10 +227,9 @@ describe('HeroLandmarksPass (WebGPU, ?flags=hero-landmarks)', () => {
       [along, 80, 54.37, -77, 5.37, 0.096],
       [6.5, 0, 2.02, 0, 2.02, 1.08],
     ] as const;
-    const shots = async (completed: boolean) => {
+    const shots = async (completed: boolean, check: (i: number, pixels: Uint8Array) => void) => {
       pass.setWaterHouseSite({ faultId: 'ls-8', pos, completed });
-      const frames: Uint8Array[] = [];
-      for (const [ds, du, h, y, target, fovRad] of marks) {
+      for (const [i, [ds, du, h, y, target, fovRad]] of marks.entries()) {
         view.set(
           {
             ...pos,
@@ -243,30 +242,37 @@ describe('HeroLandmarksPass (WebGPU, ?flags=hero-landmarks)', () => {
           },
           true,
         );
-        await vi.waitFor(async () => {
+        const pixels = await vi.waitFor(async () => {
           const frame = await captureFrame(renderer);
           expect(pass.stats.lastDrawCalls).toBe(2);
-          frames.push(frame.rgba.slice());
+          return frame.rgba;
         });
+        check(i, pixels);
       }
-      return frames;
     };
-    const bare = (await captureFrame(renderer)).rgba.slice();
-    const dry = await shots(false);
-    const wet = await shots(true);
-    pass.setWaterHouseSite(null);
-    expect(diffPixels(bare, (await captureFrame(renderer)).rgba)).toBe(0);
-    const replay = await shots(true);
-    for (const [i, before] of dry.entries()) {
-      const after = wet[i] as Uint8Array;
+    // captureFrame owns a fresh array and awaits GPU readback. Compare one view per
+    // readback turn, replacing each dry reference as soon as it has been checked.
+    const bare = (await captureFrame(renderer)).rgba;
+    const references: Uint8Array[] = [];
+    await shots(false, (i, pixels) => {
+      references[i] = pixels;
+    });
+    await shots(true, (i, after) => {
+      const before = references[i] as Uint8Array;
+      const intact = diffPixels(bare, before);
       const changed = diffPixels(before, after);
       console.log(
-        `[water-house] ${i}: intact ${diffPixels(bare, before)}, repaired ${diffPixels(bare, after)}, changed ${changed}`,
+        `[water-house] ${i}: intact ${intact}, repaired ${diffPixels(bare, after)}, changed ${changed}`,
       );
-      expect(diffPixels(bare, before)).toBeGreaterThan(50);
+      expect(intact).toBeGreaterThan(50);
       expect(changed).toBeGreaterThan(0);
-      expect(diffPixels(after, replay[i] as Uint8Array)).toBe(0);
-    }
+      references[i] = after;
+    });
+    pass.setWaterHouseSite(null);
+    expect(diffPixels(bare, (await captureFrame(renderer)).rgba)).toBe(0);
+    await shots(true, (i, replay) => {
+      expect(diffPixels(references[i] as Uint8Array, replay)).toBe(0);
+    });
     expect(fatal).toEqual([]);
   });
 
@@ -618,6 +624,8 @@ describe('HeroLandmarksPass (WebGPU, ?flags=hero-landmarks)', () => {
     const fatalErrors: string[] = [];
     const terrainPass = new TerrainPass({
       initialQuality: 'high',
+      // Only the 6 × 6 fixture below needs resident CPU and GPU layers.
+      cacheConfig: { capacity: 36 },
       ringKey: 'hero-terrain-live-test',
     });
     const hlPass = new HeroLandmarksPass();
@@ -651,6 +659,8 @@ describe('HeroLandmarksPass (WebGPU, ?flags=hero-landmarks)', () => {
     const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(targetGroundH);
     const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2);
     for (let ts = -2; ts <= 3; ts++) {
+      // Bound synchronous slope generation and queued uploads to one row.
+      if (ts > -2) await r.device?.queue.onSubmittedWorkDone();
       for (let tu = -3; tu <= 2; tu++) {
         terrainPass.preloadTile({
           key: { level, ts: wrapTs(ts, level, ring.circumferenceM), tu },
@@ -664,6 +674,8 @@ describe('HeroLandmarksPass (WebGPU, ?flags=hero-landmarks)', () => {
     }
 
     await captureFrame(r);
+    expect(terrainPass.stats.residentTiles).toBe(36);
+    expect(terrainPass.stats.cacheCapacity).toBe(36);
     expect(terrainPass.sampleResidentHeight(0, 60, 0)).toBeCloseTo(targetGroundH, 4);
     expect(hlPass.stats.lastVisibleCount).toBeGreaterThan(0);
     expect(hlPass.stats.lastDrawCalls).toBeGreaterThan(0);
