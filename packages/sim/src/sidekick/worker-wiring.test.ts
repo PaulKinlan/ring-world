@@ -731,6 +731,58 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     });
     expect('instanceId' in (workerReply?.refs[0] ?? {})).toBe(false);
 
+    const select = {
+      __arcwardSidekickSelect: true,
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      ringKey: ringKey(specA),
+      op: 'select',
+    };
+    const readSelection = (id: number) => {
+      deliver({
+        v: 1,
+        type: 'resolveRefs',
+        ownerId: 'alice',
+        sidekick: 'alice:1',
+        id,
+        refs: ['@selected'],
+      });
+      return posted.find(
+        (m): m is Extract<SimToMain, { type: 'refsResolved' }> =>
+          (m as { id?: number } | null)?.id === id,
+      )?.refs;
+    };
+    const stale = [
+      { ownerId: 'bob', sidekick: 'bob:1' },
+      { sidekick: 'alice:2' },
+      { sidekick: undefined },
+      { ringKey: ringKey(specB) },
+    ];
+    for (const address of stale) deliver({ ...select, ...address });
+    const flags = world.flags;
+    for (const missing of ['sidekick', 'sidekick-build']) {
+      world.flags = new Set([...flags].filter((flag) => flag !== missing));
+      deliver(select);
+    }
+    world.flags = flags;
+    teleport(world, viewPos, [Math.PI, 0]);
+    expect(readSelection(503)).toEqual([]);
+    teleport(world, viewPos, [0, 0]);
+    deliver(select);
+    teleport(world, viewPos, [Math.PI, 0]);
+    for (const address of stale) deliver({ ...select, ...address, op: 'clear' });
+    deliver({ ...select, op: 'unknown' });
+    expect(readSelection(504)).toEqual(workerReply?.refs);
+    deliver({ ...select, op: 'clear' });
+    expect(readSelection(505)).toEqual([]);
+
+    // Selecting empty space must not resolve the old pin, even with a supplied part ID.
+    teleport(world, viewPos, [0, 0]);
+    deliver(select);
+    teleport(world, viewPos, [Math.PI, 0]);
+    deliver({ ...select, partId: placed.part.id });
+    expect(readSelection(506)).toEqual([]);
+
     // Cross-owner resolveRefs is rejected
     deliver({
       v: 1,
