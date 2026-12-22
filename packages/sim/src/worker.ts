@@ -62,6 +62,7 @@ import {
   isSidekickSessionSimMessage,
   normalizeTrustedSidekickSession,
   type SidekickPlaceSimMessage,
+  type SidekickSelectSimMessage,
   type SidekickSessionSimMessage,
   sanitizeDigSimPayload,
   type TrustedSidekickSession,
