@@ -440,7 +440,7 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
       simTick: 1,
       rs: 0,
       ru: 0,
-      sRegionM: 1000,
+      sRegionM: 864,
       uRegionM: 1024,
       h: 10,
       yaw: 0,
