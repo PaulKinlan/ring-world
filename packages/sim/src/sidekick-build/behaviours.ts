@@ -7,11 +7,9 @@ import {
   type SidekickBuildJobMessage,
   type SidekickJobStateMessage,
   type SidekickJobStopMessage,
-  type SidekickPlacementReceipt,
 } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import { checkSite, type SiteOptions, validateBlueprint } from '../blueprints/index.ts';
-import { getBuildingPartSpec } from '../building/catalog.ts';
 import { isPosFinite, snapBuildingGridPos } from '../building/log-shared.ts';
 import {
   buildingEnabled,
@@ -50,6 +48,7 @@ import {
   executeBuildJobUndo,
   type JobUndoRecord,
 } from './undo.ts';
+import { type CommitDelta, committedSphere, jobStateMessage, stepResult } from './updates.ts';
 
 interface QueuedBuildJob {
   readonly id: string;
@@ -74,32 +73,8 @@ interface QueuedBuildJob {
   nextBlueprint?: Blueprint;
 }
 
-type CommitDelta = Pick<SidekickPlacementReceipt, 'ringKey' | 'parts' | 'removedPartIds'>;
-
-/** Catalogue boxes start at the committed base. Yaw preserves the half-diagonal. */
-function committedSphere(part: BuildingPartRecord): CommitDelta['parts'][number] {
-  const spec = getBuildingPartSpec(part.kind);
-  const halfHeight = (spec.heightM * part.scaleZ) / 2;
-  return {
-    ...part.pos,
-    h: part.pos.h + halfHeight,
-    partId: part.id,
-    radius: Math.hypot((spec.sizeS * part.scaleX) / 2, (spec.sizeU * part.scaleY) / 2, halfHeight),
-  };
-}
-
 function isRingPos(value: SidekickRef | RingPos): value is RingPos {
   return typeof value === 'object' && value !== null && isPosFinite(value);
-}
-
-function stepResult(
-  activeJobId: string | null,
-  phase: BuildJobPhase | 'idle',
-  opsThisTick: number,
-  rateLimited: boolean,
-  statesEmitted: readonly SidekickJobStateMessage[],
-): BuildStepOutcome {
-  return { activeJobId, phase, opsThisTick, rateLimited, statesEmitted };
 }
 
 /** Per-sidekick deterministic queue executing `build` and `modify` jobs one at a time. */
@@ -148,22 +123,9 @@ export class SidekickBuildQueue {
     out: SidekickJobStateMessage[],
     delta?: CommitDelta,
   ): void {
-    const { id, taskId, ownerId, sidekick } = job;
-    const identity = { id, taskId, ownerId, sidekick };
-    const msg: SidekickJobStateMessage = {
-      v: 1,
-      type: 'sidekickJobState',
-      ...identity,
-      ...(delta && (delta.parts.length || delta.removedPartIds.length)
-        ? { receipt: { ...identity, ...delta } }
-        : {}),
-      phase: job.phase,
-      partsPlaced: job.partsPlaced,
-      stepsSkipped: job.stepsSkipped,
-      ...(job.reason !== undefined ? { reason: job.reason } : {}),
-    };
+    const msg = jobStateMessage(job, delta);
     // A rejected duplicate command must not replace the accepted job's undo identity.
-    if ('behaviour' in job || !this.#history.has(id)) this.#history.set(id, { ...job });
+    if ('behaviour' in job || !this.#history.has(job.id)) this.#history.set(job.id, { ...job });
     this.#stateOutbox.push(msg);
     out.push(msg);
     this.config.onState?.(msg);
