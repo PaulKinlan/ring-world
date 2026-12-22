@@ -1,6 +1,8 @@
 // GPU pipeline initialization, specialized variant caching, and bind-group management for WaterPass.
 import { QUALITY_LEVEL_OF, type Quality, RENDER_TARGETS, TILE_QUADS } from '@arcward/core';
+import { featureLevelOf } from '../device/device.ts';
 import { createSharedColorPipelines } from '../frame/hifi-hooks.ts';
+import { adaptSceneDepthWgsl } from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import {
   buildTerrainCoarseIndices,
@@ -52,10 +54,14 @@ export async function initWaterGpuResources(
 
   const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
   const waterCode = hasF16 ? WATER_SHADER_F16_WGSL : WATER_SHADER_WGSL;
-  const waterMod = device.createShaderModule({ label: 'water', code: waterCode });
+  const level = featureLevelOf(device);
+  const waterMod = device.createShaderModule({
+    label: 'water',
+    code: adaptSceneDepthWgsl(waterCode, level, ['sceneDepthTex']),
+  });
   const uwMod = device.createShaderModule({
     label: 'water.underwater',
-    code: UNDERWATER_FOG_WGSL,
+    code: adaptSceneDepthWgsl(UNDERWATER_FOG_WGSL, level, ['depthTex']),
   });
   const prepassPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
   const litPipelineLayout = device.createPipelineLayout({
