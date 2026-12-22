@@ -360,11 +360,6 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
 
     const channel = new MessageChannel();
     cleanupPorts.push(channel.port1, channel.port2);
-    scopeBus.dispatchEvent(
-      new MessageEvent('message', {
-        data: { __arcwardGlassHudPort: true, port: channel.port2 },
-      }),
-    );
 
     const optDialog = document.createElement('dialog');
     optDialog.className = 'aw-opt-dialog';
@@ -423,6 +418,17 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
       10_000,
       () => handle.controller.tick(),
     );
+
+    // Exercise controller activation before the render bridge drains the queued uploads.
+    const setPanels = vi.spyOn(pass, 'setPanels');
+    scopeBus.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardGlassHudPort: true, port: channel.port2 },
+      }),
+    );
+
+    await waitUntil(() => setPanels.mock.lastCall?.[0].length === 2);
+    setPanels.mockRestore();
 
     const colorTex = device.createTexture({
       size: [256, 128, 1],
