@@ -47,6 +47,12 @@ describe('arrival record', () => {
     expect(arrivedBeforeThisLoad(storage)).toBe(false);
   });
 
+  it('a shared world never jumps to its own dawn, not even on a first arrival', () => {
+    const storage = memory();
+    expect(skipArrivalTime({ ringRealTime: true, address: {} }, storage)).toBe(false);
+    expect(skipArrivalTime({ ringRealTime: true, address: { shared: true } }, storage)).toBe(true);
+  });
+
   it('blocked storage reads as "been here before": the ring opens at now', () => {
     expect(arrivedBeforeThisLoad(null)).toBe(true);
     resetArrivalForTests();

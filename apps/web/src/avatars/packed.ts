@@ -2,6 +2,7 @@
 // and AI-Agent avatars (`net` Web Worker -> Render Worker `ExplorerAvatarsPass`).
 // Eliminates per-frame structured-clone JS object arrays across worker boundaries while keeping
 // exact `AvatarBridgeItem` fidelity for both live-presence numeric ids and custom test/preview ids.
+import { decodeGesture, encodeGesture } from './gesture.ts';
 import type { AvatarActorKind, AvatarBridgeItem, AvatarForm } from './render-bridge.ts';
 
 /** Maximum remote avatars packed into a single bridge frame (matches `EXPLORER_AVATARS_MAX_BRIDGE_COUNT`). */
@@ -34,6 +35,8 @@ const ITEM_FLAG_AGENT = 1 << 0;
 const ITEM_FLAG_FORM_SHIFT = 1;
 const ITEM_FLAG_FORM_MASK = 0x3;
 const ITEM_FLAG_HAS_ACCENT = 1 << 3;
+const ITEM_FLAG_GESTURE_SHIFT = 4;
+const ITEM_FLAG_GESTURE_MASK = 0x3;
 
 const NUMERIC_ID_RE = /^(human|agent):([1-9]\d{0,4})$/;
 
@@ -147,7 +150,8 @@ export function packAvatarsToFloat32(
     const flags =
       (actorKind === 'agent' ? ITEM_FLAG_AGENT : 0) |
       (encodeForm(form) << ITEM_FLAG_FORM_SHIFT) |
-      (hasAccent ? ITEM_FLAG_HAS_ACCENT : 0);
+      (hasAccent ? ITEM_FLAG_HAS_ACCENT : 0) |
+      (encodeGesture(item.gesture) << ITEM_FLAG_GESTURE_SHIFT);
 
     data[base + 0] = unzero(pos.ts0);
     data[base + 1] = unzero(pos.s);
@@ -241,6 +245,7 @@ export function unpackAvatarsFromFloat32(
       velU: clampFinite(data[base + 7], -2e5, 2e5, 0),
       velH: clampFinite(data[base + 8], -2e5, 2e5, 0),
       ...(hasAccent ? { accentHue: clampFinite(data[base + 10], 0, 1, 0.5) } : {}),
+      ...decodeGesture((flags >> ITEM_FLAG_GESTURE_SHIFT) & ITEM_FLAG_GESTURE_MASK),
     });
   }
   return out;

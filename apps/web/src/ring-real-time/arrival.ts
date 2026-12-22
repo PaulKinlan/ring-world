@@ -62,13 +62,18 @@ export function markArrived(
 
 /**
  * For first light: true when the arrival time (a jump to the nearest spectacle) should be
- * skipped, because the ring keeps real time and this is not the first arrival.
+ * skipped, because the ring keeps real time and this is not the first arrival. In a shared
+ * world it always is: other people are under the same sky.
  */
 export function skipArrivalTime(
-  app: { readonly ringRealTime?: boolean } | null | undefined,
+  app:
+    | { readonly ringRealTime?: boolean; readonly address?: { readonly shared?: boolean } }
+    | null
+    | undefined,
   storage: ArrivalStorage | null = defaultStorage(),
 ): boolean {
-  return app?.ringRealTime === true && arrivedBeforeThisLoad(storage);
+  if (app?.ringRealTime !== true) return false;
+  return app.address?.shared === true || arrivedBeforeThisLoad(storage);
 }
 
 /** Tests only: forget what this page load read. */
