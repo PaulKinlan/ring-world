@@ -5,7 +5,7 @@
 // drag that walks, a right thumb drag that turns the view, the Menu sheet opening and
 // closing and handing input back, and nothing but the touch controls in the thumb zones. On the laptop: the same overlay and first frame as with the two phone
 // flags switched off (what main did before this task).
-import type { SimToMain } from '@arcward/core';
+import { LOOK_RAD_PER_PX, type SimToMain } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cdp, page } from 'vitest/browser';
@@ -119,7 +119,7 @@ function boot(search = '', dpr = 0.5): Page {
   return { sk, canvas, views };
 }
 
-/** Waits for a `view` message sent after this call (sim sends two a second). */
+/** Waits for a `view` message received after this call (sim sends two a second). */
 async function nextView(p: Page): Promise<View> {
   const n = p.views.length;
   return until(() => p.views[n], 20_000, 'a view message');
@@ -293,6 +293,13 @@ describe('mobile first slice on an emulated phone (844x390, touch, dpr 3)', () =
       'the tap-to-start button',
     );
     expect(start.textContent).toBe('Tap to start');
+    // WORKAROUND(#7515): remove the pre-tap wait once delayed First Light framing
+    // respects earlier thumb input. Render failure skips the post-paint flags.
+    await until(
+      () => document.querySelector('.aw-first-light') ?? document.getElementById(UNSUPPORTED_ID),
+      20_000,
+      'arrival guide or unsupported screen',
+    );
     await tapOn(start);
     await until(() => !start.isConnected, 5_000, 'tap to start to go');
 
@@ -317,8 +324,23 @@ describe('mobile first slice on an emulated phone (844x390, touch, dpr 3)', () =
 
     // Right thumb: a sideways drag in the right half turns the view.
     const preLook = await nextView(p);
-    expect(await touchDrag({ x: 560, y: 180 }, { x: 680, y: 180 }, 150)).toBe(p.canvas);
-    const looked = await nextView(p);
+    const from = { x: 560, y: 180 };
+    const to = { x: 680, y: 180 };
+    expect(await touchDrag(from, to, 150)).toBe(p.canvas);
+    // A queued view can predate the last pointermove. In both snapshot modes,
+    // wait for the yaw from all six moves at the default touch scale (1.4).
+    const expectedYaw = preLook.look[0] + (to.x - from.x) * 1.4 * LOOK_RAD_PER_PX;
+    const first = p.views.length;
+    const looked = await until(
+      () =>
+        p.views.find((view, index) => {
+          if (index < first) return false;
+          const delta = view.look[0] - expectedYaw;
+          return Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta))) < 0.001;
+        }),
+      20_000,
+      'sim yaw after the full right-thumb drag',
+    );
     expect(turned(looked, preLook)).toBeGreaterThan(0.05);
 
     // Menu opens the sheet and closes it again; input works again afterwards.
