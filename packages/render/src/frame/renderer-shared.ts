@@ -21,8 +21,10 @@ import {
   type ViewState,
 } from '@arcward/core';
 import { type Hist, obs } from '@arcward/obs';
+import { compatDepthCopyEntry } from '../compat-level/list.ts';
 import { defaultCraftTelemetry, type MutableCraftTelemetry } from '../craft/telemetry.ts';
 import { type Gpu, NoWebGpuError } from '../device/device.ts';
+import type { FeatureLevel } from '../device/feature-level.ts';
 import type { GpuTimer } from '../device/gpu-timer.ts';
 import { type PassSlot, Stage2BootScheduler } from './boot-stages.ts';
 import { ColorPassCoalescer } from './coalesce.ts';
@@ -90,6 +92,11 @@ export interface RendererOptions extends NextGenRendererOptions {
   outputRange?: OutputRange;
   /** For tests: a GPU object other than navigator.gpu. */
   gpu?: GPU;
+  /**
+   * Default `core`. `compatibility` makes the device in WebGPU compatibility mode and runs
+   * the compatibility level's cut-down pass list (`compat-level/`, #7359), in one boot stage.
+   */
+  featureLevel?: FeatureLevel;
   view?: SnapshotSource | null;
   input?: SnapshotSource | null;
   /** The device was lost more than MAX_RECOVERIES times, or never came up. */
@@ -248,7 +255,8 @@ export function createRendererState(
   hifiTargets: HifiTargets,
   view: ViewState,
 ): RendererState {
-  const twoStageBoot = opts.twoStageBoot ?? !opts.passes;
+  const twoStageBoot =
+    opts.featureLevel === 'compatibility' ? false : (opts.twoStageBoot ?? !opts.passes);
   const rawW = opts.size?.width ?? 640;
   const rawH = opts.size?.height ?? 360;
   const artDials: [number, number, number, number] = [...ART_DIAL_DEFAULTS];
@@ -272,7 +280,12 @@ export function createRendererState(
           load: null,
           loadPromise: null,
         }))
-      : (opts.lazyPasses?.map(lazySlot) ?? null),
+      : opts.lazyPasses
+        ? [
+            ...opts.lazyPasses.map(lazySlot),
+            ...(opts.featureLevel === 'compatibility' ? [lazySlot(compatDepthCopyEntry())] : []),
+          ]
+        : null,
     mountedSlots: new Map<RenderPass, PassSlot>(),
     droppedSlots: new Set<PassSlot>(),
     targets: new SceneTargets(),
