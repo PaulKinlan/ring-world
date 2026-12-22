@@ -95,6 +95,18 @@ describe('sidekick build contracts', () => {
     expectTypeOf<SidekickJobStopMessage['jobId']>().toEqualTypeOf<BuildJob['id']>();
   });
 
+  it.each([
+    ['taller', 21],
+    ['shorter', 21],
+    ['wider', 32],
+  ] as const)('bounds %s by whole cells along its axis', (op, max) => {
+    const step = { kind: 'modify', target: '@selected', op };
+    expect(isBuildStep({ ...step, cells: max })).toBe(true);
+    for (const cells of [0, 1.5, max + 1, 1_000_000_000]) {
+      expect(isBuildStep({ ...step, cells })).toBe(false);
+    }
+  });
+
   it('checks streamed steps by discriminant', () => {
     const steps: BuildStep[] = [
       { kind: 'place', blueprint, at: '@target' },
