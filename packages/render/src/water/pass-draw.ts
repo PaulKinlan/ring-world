@@ -88,14 +88,16 @@ export function ensureWaterDepthBindGroup(
   res: WaterGpuResources,
   depthView: GPUTextureView,
 ): void {
-  if (res.depthBindGroup && res.boundLitDepth === depthView) return;
+  // Keyed on the view actually bound: the depth copy on a compatibility device (#7359).
+  const view = sceneDepthView(device, depthView);
+  if (res.depthBindGroup && res.boundLitDepth === view) return;
   if (!res.depthLayout) return;
   res.depthBindGroup = device.createBindGroup({
     label: 'water.depth',
     layout: res.depthLayout,
-    entries: [{ binding: 0, resource: sceneDepthView(device, depthView) }],
+    entries: [{ binding: 0, resource: view }],
   });
-  res.boundLitDepth = depthView;
+  res.boundLitDepth = view;
 }
 
 /** Ensures the cached underwater fullscreen bind group matches `depthView`. */
@@ -104,17 +106,18 @@ export function ensureWaterUnderwaterBindGroup(
   res: WaterGpuResources,
   depthView: GPUTextureView,
 ): void {
-  if (res.uwBindGroup && res.boundUwDepth === depthView) return;
+  const view = sceneDepthView(device, depthView);
+  if (res.uwBindGroup && res.boundUwDepth === view) return;
   if (!res.underwaterLayout || !res.underwaterBuffer) return;
   res.uwBindGroup = device.createBindGroup({
     label: 'water.underwater',
     layout: res.underwaterLayout,
     entries: [
       { binding: 0, resource: { buffer: res.underwaterBuffer } },
-      { binding: 1, resource: sceneDepthView(device, depthView) },
+      { binding: 1, resource: view },
     ],
   });
-  res.boundUwDepth = depthView;
+  res.boundUwDepth = view;
 }
 
 /** Computes camera submersion depth below the local water surface, accounting for O'Neill glass bays. */
