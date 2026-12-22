@@ -34,7 +34,7 @@ export interface PlannedLanding {
 }
 
 export type LandmarkQuery = NearQuery | LandQuery;
-export type LandmarkAnswer = readonly Feature[] | PlannedLanding;
+type LandmarkAnswer = readonly Feature[] | PlannedLanding;
 
 let latest: { readonly key: string; readonly ctx: RingContext } | undefined;
 
@@ -45,7 +45,7 @@ function contextFor(spec: RingSpec): RingContext {
   return latest.ctx;
 }
 
-export async function answerLandmarkQuery(q: LandmarkQuery): Promise<LandmarkAnswer> {
+async function answerLandmarkQuery(q: LandmarkQuery): Promise<LandmarkAnswer> {
   if (needsWorldGeneratorLoad(q.spec)) await ensureGeneratorForSpec(q.spec);
   const ctx = contextFor(q.spec);
   if (q.ask === 'near') return featuresNear(ctx, q.pos, q.radiusM);

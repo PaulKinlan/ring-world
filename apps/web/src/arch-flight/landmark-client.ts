@@ -3,7 +3,7 @@ import type { Feature } from '@arcward/core';
 import type { LandmarkQuery, LandQuery, NearQuery, PlannedLanding } from './landmark-service.ts';
 
 /** `done` gets null when the search failed. It is not called after `stop`. */
-export interface LandmarkFinder {
+interface LandmarkFinder {
   near(query: Omit<NearQuery, 'ask'>, done: (found: readonly Feature[] | null) => void): void;
   land(query: Omit<LandQuery, 'ask'>, done: (planned: PlannedLanding | null) => void): void;
   stop(): void;

@@ -300,26 +300,9 @@ function requestAtlasWindow(
       rt.hasCell = false;
       return;
     }
-    fillAtlasWindow(rt, ring, origin, features ?? EMPTY_FEATURES);
+    populateAtlasWindowFromNearby(rt, ring, origin, features ?? EMPTY_FEATURES, featureRefFor);
     rt.hasCell = false;
   });
-}
-
-function fillAtlasWindow(
-  rt: AtlasRuntime,
-  ring: RingSpec,
-  origin: Readonly<RingPos>,
-  features: readonly Feature[],
-): void {
-  populateAtlasWindowFromNearby(
-    rt,
-    ring,
-    origin,
-    features,
-    isUsableFeature,
-    isAtlasPosOnOptionBWindow,
-    featureRefFor,
-  );
 }
 
 function pushOutbox(world: World, msg: Extract<SimToMain, { type: 'discovery' | 'atlas' }>): void {
@@ -546,7 +529,7 @@ export function stepAtlas(world: World): void {
             wrappedPos,
             ATLAS_WINDOW_QUERY_RADIUS_M,
           );
-          fillAtlasWindow(rt, ring, wrappedPos, nearby);
+          populateAtlasWindowFromNearby(rt, ring, wrappedPos, nearby, featureRefFor);
         }
       }
       if (rt.windowNeedsPerCellFilter) {
