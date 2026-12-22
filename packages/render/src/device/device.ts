@@ -327,6 +327,11 @@ export async function createGpu(
     for (const k of RECORDED_LIMITS) limits[k] = String(device.limits?.[k] ?? '');
     const featureLevel = deviceFeatureLevel(requestedLevel, device.features, device.limits);
     registerDeviceFeatureLevel(device, featureLevel);
+    // Shader helpers for reading scene depth on a compatibility device (#7358), loaded before
+    // any pass builds a shader and never on a full device.
+    if (featureLevel === 'compatibility') {
+      (await import('../frame/scene-depth-compat.ts')).registerSceneDepthCompat();
+    }
     if (featureLevel === 'compatibility') {
       const dl = device.limits as unknown as Record<string, number | undefined> | undefined;
       for (const k of COMPAT_RECORDED_LIMITS) limits[k] = String(dl?.[k] ?? '');
