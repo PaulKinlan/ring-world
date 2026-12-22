@@ -6,7 +6,7 @@
 
 ## Context
 
-The front page opened a random ring on every visit, so a fire or grove was never seen again. [Design 79](../design/79-come-back-tomorrow.md) gives returning players a reason to come back.
+The front page opened a random ring on every visit, so a fire or grove was never seen again. [Design 79](../design/81-come-back-tomorrow.md) gives returning players a reason to come back.
 
 ## Options
 

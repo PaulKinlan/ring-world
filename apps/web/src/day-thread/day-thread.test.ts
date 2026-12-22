@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { COLD_FIRE_HOME_MS, DAY_THREAD_STORAGE_KEY, homeFromFrontPage } from './home.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { COLD_FIRE_HOME_MS, DAY_THREAD_STORAGE_KEY, goHome, homeFromFrontPage } from './home.ts';
 import { buildReturnNote, formatMoment, type ReturnNoteInput } from './note.ts';
 import { OFFER_AFTER_PLAY_MS, OfferTiming } from './offer.ts';
 import {
@@ -89,6 +89,25 @@ describe('where the front page leads', () => {
     }
     expect(homeFromFrontPage('/', '', '{nope', NOW)).toBeUndefined();
     expect(home('/', '?class=great', rec({ fire }))).toBeUndefined();
+  });
+
+  it('moves the address before the game reads it, unless the flag is off', () => {
+    const lit = { ...fire, endsMs: Date.now() + 1000 };
+    vi.stubGlobal('localStorage', storageOf(JSON.stringify(rec({ fire: lit }))));
+    const visit = (search: string): string[] => {
+      const seen: string[] = [];
+      goHome(
+        { pathname: '/', search } as Location,
+        {
+          state: null,
+          replaceState: (_s: unknown, _t: string, url: string) => seen.push(url),
+        } as unknown as History,
+      );
+      return seen;
+    };
+    expect(visit('?flags=no-day-thread')).toEqual([]);
+    expect(visit('')).toEqual([fire.path]);
+    vi.unstubAllGlobals();
   });
 
   it('forgets a fire a week after it went out, but not a grove', () => {

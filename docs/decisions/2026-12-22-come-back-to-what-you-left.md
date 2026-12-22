@@ -13,4 +13,4 @@ The front page opens beside the player's most recent fire or grove. A player who
 
 - The `day-thread` flag is on by default on solo rings, and the default-on ceiling goes from 73 to 74.
 - `signal-fires`, `seed-carrying` and `ring-of-the-day` stay off as flags; the day thread loads them when there is something to show or the player asks.
-- The rest of the behaviour (one offer in 20 hours, the note's lines, the one-week limit on a cold fire) is described in [design 79](../design/79-come-back-tomorrow.md) and can change without a new decision.
+- The rest of the behaviour (one offer in 20 hours, the note's lines, the one-week limit on a cold fire) is described in [design 81](../design/81-come-back-tomorrow.md) and can change without a new decision.

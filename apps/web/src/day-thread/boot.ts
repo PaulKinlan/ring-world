@@ -1,4 +1,4 @@
-// The day thread on the page (task web-day-thread, design 79): draws the fires and groves this player left on the ring, greets them with what changed since last time, and offers a fire to leave burning. Solo rings only; everything stays in this browser.
+// The day thread on the page (task web-day-thread, design 81): draws the fires and groves this player left on the ring, greets them with what changed since last time, and offers a fire to leave burning. Solo rings only; everything stays in this browser.
 import { dayOf, ringOfTheDay } from '@arcward/address';
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';

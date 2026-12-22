@@ -9,7 +9,7 @@ owns:
 depends_on: [web-signal-fires, web-seed-carrying, web-ring-of-the-day]
 critical_path: false
 size: M
-design: [79-come-back-tomorrow.md, 52-signal-fires.md, 56-seed-carrying.md, 51-ring-of-the-day.md]
+design: [81-come-back-tomorrow.md, 52-signal-fires.md, 56-seed-carrying.md, 51-ring-of-the-day.md]
 ---
 
 ## Goal

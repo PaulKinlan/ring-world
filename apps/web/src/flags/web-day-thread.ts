@@ -1,4 +1,4 @@
-// The day thread (task web-day-thread, design 79, decision 2026-12-22-come-back-to-what-you-left): what a player leaves on a ring draws them back to it. On by default on solo rings; `?flags=no-day-thread` switches it off. The front page's way home is in `main.ts`.
+// The day thread (task web-day-thread, design 81, decision 2026-12-22-come-back-to-what-you-left): what a player leaves on a ring draws them back to it. On by default on solo rings; `?flags=no-day-thread` switches it off. The front page's way home is in `main.ts`.
 import { obs } from '@arcward/obs';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
