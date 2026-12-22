@@ -79,6 +79,18 @@ it('queues two requests, stops one and undoes the other by id without stealing f
   expect(onUndo).toHaveBeenCalledExactlyOnceWith('a');
 });
 
+it('announces refinement as literal text beside Done and clears it when omitted', () => {
+  const { jobs, panel } = mount();
+  jobs.enqueue(job('a'));
+  const done = { ...job('a'), phase: 'done' as const, partsPlaced: 2 };
+  jobs.update({ ...done, refinement: 'Fixed 2 things <img>' });
+  const status = panel.querySelector('li [aria-live="polite"]');
+  expect(status?.textContent).toBe('Done · Fixed 2 things <img>');
+  expect(panel.querySelector('li img')).toBeNull();
+  jobs.update(done);
+  expect(status?.textContent).toBe('Done');
+});
+
 it('only renders local requests as literal text and ignores foreign or unknown progress', () => {
   const { jobs, panel, onUndo } = mount();
   jobs.enqueue({ ...job('a', 'secret'), ownerId: 'other' });
@@ -176,12 +188,15 @@ it('shows a job that finished while waiting off-list before dropping it', () => 
   expect(texts().some((t) => t.includes('Job 0') && t.includes('3 parts placed'))).toBe(true);
   vi.advanceTimersByTime(6400);
   // Job 0 made room for job 6, whose failure is now on screen; job 7 still waits.
+  jobs.update({ ...job('7'), phase: 'done', partsPlaced: 1, refinement: 'Fixed 1 thing' });
+  expect(panel.textContent).not.toContain('Fixed 1 thing');
   expect(texts().some((t) => t.includes('Job 6') && t.includes('Failed'))).toBe(true);
   expect(panel.textContent).not.toContain('Job 7');
   expect(panel.querySelectorAll('li')).toHaveLength(6);
   vi.advanceTimersByTime(6400);
   expect(panel.textContent).not.toContain('Job 6');
   expect(panel.textContent).toContain('Job 7');
+  expect(panel.textContent).toContain('Done · Fixed 1 thing · 1 part placed.');
 });
 
 it('keeps a focused finished card while jobs wait, then frees it on blur; dispose clears timers', () => {
