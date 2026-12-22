@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Edited rock · Density patch</title>
+    <style>
+      body { margin: 2vw; color: #edf1eb; background: #111919; font: 1rem system-ui; }
+      h1 { font-size: 1.4rem; }
+      label, button { margin-right: 1em; }
+      select, button { font: inherit; padding: 0.3em; }
+      main { display: flex; gap: 1vw; }
+      figure { margin: 1em 0; flex: 1; min-width: 0; }
+      canvas { width: 100%; display: block; margin-top: 0.6em; }
+      pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    </style>
+  </head>
+  <body>
+    <h1>Edited rock · Orbital / 32³</h1>
+    <form>
+      <label>Camera <select id="view"><option>near</option><option>grazing</option><option>far</option></select></label>
+      <label>Channel <select id="mode"><option>colour</option><option>depth</option><option>shadow</option></select></label>
+      <label><input type="checkbox" checked id="cut" />Tunnel cut</label>
+      <label>Pan <input id="pan" type="range" min="-4" max="4" step="0.1" value="0" /></label>
+      <button type="button" disabled>Benchmark</button>
+    </form>
+    <main>
+      <figure>
+        <figcaption>Surface Nets</figcaption>
+        <canvas id="mesh" aria-label="Connected rock mesh"></canvas>
+      </figure>
+      <figure hidden id="comparison">
+        <figcaption>Opaque Gaussian splats</figcaption>
+        <canvas id="splat" aria-label="Oriented rock splats"></canvas>
+      </figure>
+    </main>
+    <output>Preparing mesh…</output>
+    <pre></pre>
+    <script type="module" src="../../../../../packages/render/workbench/density-patch/density-patch.ts"></script>
+  </body>
+</html>
