@@ -14,6 +14,7 @@ export {
   type TrustedSidekickSession,
   VIEW_MESSAGE_EVERY,
 } from '../worker.ts';
+export { setLandPermissions } from './land-permissions.ts';
 export {
   applyLook,
   clampPitch,

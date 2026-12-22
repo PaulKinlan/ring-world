@@ -16,6 +16,11 @@ import type { Quality } from './ids.ts';
 import type { ObsRecord } from './obs.ts';
 import type { PlantJob, PlantJobResult } from './plants.ts';
 import type { OutputRange, QualityPreset } from './quality.ts';
+import type {
+  ActiveRenderBackend,
+  RenderBackendPreference,
+  RenderFallbackReason,
+} from './render-backend/index.ts';
 import type { RingFaultId } from './ring-faults.ts';
 import type { RingKey, RingSpec } from './ring-spec.ts';
 import type {
@@ -56,6 +61,8 @@ export type RenderInit = M<
     outputRange?: OutputRange;
     /** The player's HDR strength, 1..4 (`clampHdrHeadroom`). Absent: 1, off. */
     hdrHeadroom?: number;
+    /** Requested renderer backend (`78-non-webgpu-mobile-fallback.md`). Absent defaults to `'webgpu'`. */
+    backend?: RenderBackendPreference;
     flags: string[];
     dpr: number;
     snapshots: SnapshotBuffers;
@@ -181,7 +188,17 @@ export type MainToRender =
 
 // render -> main
 export type RenderToMain =
-  | M<'ready', { adapter: Record<string, string>; features: string[] }>
+  | M<
+      'ready',
+      {
+        adapter: Record<string, string>;
+        features: string[];
+        /** Active renderer backend (`78-non-webgpu-mobile-fallback.md`). Absent: `'webgpu'`. */
+        backend?: ActiveRenderBackend;
+        /** Closed-vocabulary reason when a fallback or override selected the backend. */
+        fallbackReason?: RenderFallbackReason;
+      }
+    >
   | M<'firstFrame', { ms: number }>
   | M<'fatal', { reason: string }>
   /** Result of the latest `probeShaderDebug` readback (#265). */

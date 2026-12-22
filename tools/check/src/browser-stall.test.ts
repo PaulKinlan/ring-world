@@ -21,6 +21,7 @@ function fixture(browser = true) {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.spyOn(process, 'kill').mockReturnValue(true);
+  vi.spyOn(childProcess, 'execFileSync').mockReturnValue('');
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -57,6 +58,28 @@ it.skipIf(process.platform === 'win32')(
     expect(process.kill).toHaveBeenCalledWith(-child.pid, 'SIGKILL');
     child.emit('close', null);
     await expect(result).rejects.toThrow(/aborted/i);
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'kills the detached Playwright group on silence, not a sibling browser or the check parent',
+  async () => {
+    // pid, ppid, pgid. Browser 42 runs under a pnpm wrapper; 44 is shared.
+    vi.mocked(childProcess.execFileSync).mockReturnValue(`
+      43 42 42
+      42 41 42
+      41 12345 12345
+      12345 40 12345
+      44 40 44
+      40 1 40
+    `);
+    const { result } = fixture();
+    vi.advanceTimersByTime(limit);
+    await expect(result).rejects.toThrow(/no output/);
+    expect(vi.mocked(process.kill).mock.calls).toEqual([
+      [-42, 'SIGKILL'],
+      [-12345, 'SIGKILL'],
+    ]);
   },
 );
 
