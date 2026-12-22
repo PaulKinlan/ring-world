@@ -23,7 +23,10 @@ afterEach(() => {
   for (const dispose of cleanup.splice(0)) dispose();
 });
 
-function mount(flags = ['sidekick', 'sidekick-build']) {
+function mount(
+  flags = ['sidekick', 'sidekick-build'],
+  renderCost?: Parameters<typeof mountSidekickJobs>[0]['renderCost'],
+) {
   const rail = document.createElement('div');
   const opener = document.createElement('button');
   rail.append(opener);
@@ -44,7 +47,7 @@ function mount(flags = ['sidekick', 'sidekick-build']) {
   assert(panel?.open);
   const onStop = vi.fn();
   const onUndo = vi.fn();
-  const jobs = mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onUndo });
+  const jobs = mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onUndo, renderCost });
   cleanup.push(jobs.dispose, hud.dispose, () => rail.remove());
   return { jobs, panel, onStop, onUndo };
 }
@@ -100,6 +103,28 @@ it('only renders local requests as literal text and ignores foreign or unknown p
   expect(panel.textContent).toContain('1 part placed');
   panel.querySelector<HTMLButtonElement>('li button')?.click();
   expect(onUndo).toHaveBeenCalledExactlyOnceWith('a');
+});
+
+it('mounts cost once per visible job even for identical requests and promoted cards', () => {
+  vi.useFakeTimers();
+  const rendered: string[] = [];
+  const { jobs, panel } = mount(undefined, ({ id, taskId }) => {
+    rendered.push(id);
+    if (id === '2') return undefined;
+    const cost = document.createElement('small');
+    cost.textContent = taskId;
+    return cost;
+  });
+  for (let i = 0; i < 7; i++) jobs.enqueue(job(String(i), 'Build a tower'));
+  const costs = () =>
+    [...panel.querySelectorAll('li > div')].map((details) => details.querySelector('small')?.textContent);
+  expect(costs()).toEqual(['task-0', 'task-1', undefined, 'task-3', 'task-4', 'task-5']);
+  expect(panel.textContent).not.toContain('undefined');
+  expect(rendered).toHaveLength(6);
+  jobs.update({ ...job('0'), phase: 'done' });
+  vi.advanceTimersByTime(6400);
+  expect(costs()).toEqual(['task-1', undefined, 'task-3', 'task-4', 'task-5', 'task-6']);
+  expect(rendered).toEqual(['0', '1', '2', '3', '4', '5', '6']);
 });
 
 it('caps the list at six, preferring live jobs over history, and cleans up on dispose', () => {
