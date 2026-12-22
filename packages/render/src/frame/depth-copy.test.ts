@@ -202,6 +202,14 @@ describe('adaptSceneDepthWgsl', () => {
     expect(adaptSceneDepthWgsl(src, 'core', ['depthTex'])).toBe(src);
   });
 
+  it('adapts scene depth parameters in composed functions as well as globals', () => {
+    const fn =
+      'fn read(depthTex: texture_depth_2d) -> f32 { return textureLoad(depthTex, vec2i(0), 0); }';
+    const out = adaptSceneDepthWgsl(fn, 'compatibility', ['depthTex']);
+    expect(out).toContain('fn read(depthTex: SceneDepthTexture)');
+    expect(out).toContain('return sceneDepthLoad(depthTex, vec2i(0))');
+  });
+
   it('keeps shader directives before the helper declarations', () => {
     const code = `enable f16;\nenable subgroups;\n${src}`;
     expect(adaptSceneDepthWgsl(code, 'compatibility', ['depthTex'])).toMatch(

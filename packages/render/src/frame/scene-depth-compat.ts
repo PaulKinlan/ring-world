@@ -65,8 +65,9 @@ function rewriteCalls(code: string, fn: string, name: string, rewrite: (args: st
 function adaptCompat(code: string, names: readonly string[]): string {
   let out = code;
   for (const name of names) {
+    // Composed shaders also pass depth to helpers such as upsampleAmbientR8.
     out = out.replace(
-      new RegExp(`(var\\s+${name}\\s*:\\s*)texture_depth_2d\\b`, 'g'),
+      new RegExp(`(\\b${name}\\s*:\\s*)texture_depth_2d\\b`, 'g'),
       '$1SceneDepthTexture',
     );
     out = rewriteCalls(out, 'textureLoad', name, (a) => `sceneDepthLoad(${a[0]}, ${a[1]})`);

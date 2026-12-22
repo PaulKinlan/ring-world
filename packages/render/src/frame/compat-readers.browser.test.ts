@@ -61,8 +61,8 @@ it('builds depth readers and dispatches the probe on a compatibility device', as
       if ('warmupGpu' in pass && typeof pass.warmupGpu === 'function') await pass.warmupGpu();
     } finally {
       pass.destroy();
+      expect((await d.popErrorScope())?.message, id).toBeUndefined();
     }
-    expect((await d.popErrorScope())?.message, id).toBeUndefined();
   }
   d.pushErrorScope('validation');
   const shadows = ShadowResources.acquire(d);
