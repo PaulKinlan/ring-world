@@ -41,7 +41,7 @@ function fakeScope() {
   return {
     scope,
     posted,
-    deliver(data: MainToSim) {
+    deliver(data: MainToSim | { __arcwardServerOffsetMs: number }) {
       for (const fn of listeners) fn({ data } as MessageEvent);
     },
     lastView(): ViewMsg | undefined {
@@ -241,7 +241,7 @@ describe('sim worker ring time', () => {
     s.deliver({ v: 1, type: 'setTime', timeS: ringNowS(world.clock) + 500 });
     const preview = world.clock.timeS;
     const offset = -60_000;
-    handle?.setServerOffsetMs(offset);
+    s.deliver({ __arcwardServerOffsetMs: offset });
     expect(world.clock.timeS).toBe(preview);
     await vi.advanceTimersByTimeAsync(100);
     expect(ringNowS(world.clock)).toBeCloseTo(ringTimeS(spec, Date.now() + offset), 0);
@@ -251,7 +251,7 @@ describe('sim worker ring time', () => {
     expect(ringNowS(world.clock)).toBeCloseTo(ringTimeS(spec, Date.now() + offset), 0);
     const next = setRing(s, 'shared-b');
     expect(ringNowS(world.clock)).toBe(ringTimeS(next, Date.now() + offset));
-    handle?.setServerOffsetMs(0);
+    s.deliver({ __arcwardServerOffsetMs: 0 });
     expect(ringNowS(world.clock)).toBe(ringTimeS(next, Date.now()));
   });
 
