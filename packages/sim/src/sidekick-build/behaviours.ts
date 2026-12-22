@@ -1,13 +1,12 @@
 // Deterministic `build(blueprint, at)` and `modify(instance, step)` sidekick queue (#7194, design 77 §3).
 import type { RingPos, SidekickRef } from '@arcward/core';
 import {
-  type Blueprint,
-  type BuildJobPhase,
   isBuildStep,
   type SidekickBuildJobMessage,
   type SidekickJobStateMessage,
   type SidekickJobStopMessage,
 } from '@arcward/core';
+import { ringKey } from '@arcward/ringspec';
 import { checkSite, type SiteOptions, validateBlueprint } from '../blueprints/index.ts';
 import { isPosFinite, snapBuildingGridPos } from '../building/log-shared.ts';
 import {
@@ -21,6 +20,7 @@ import type { BuildingPartRecord, BuildingPlaceRequest } from '../building/types
 import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { isValidSidekickIdentifier } from '../sidekick-terraform/undo.ts';
+import { type QueuedBuildJob, type Refinement, resolveRefinement, waitingJob } from './jobs.ts';
 import { planModifyOps } from './modify.ts';
 import {
   type BuildEnqueueRequest,
@@ -37,7 +37,6 @@ import {
   SIDEKICK_BUILD_MAX_QUEUE,
   SIDEKICK_SHARED_AGENT_BURST_PARTS,
   SIDEKICK_SHARED_AGENT_PARTS_PER_MINUTE,
-  type SidekickBuildBehaviour,
   type SidekickBuildDronePose,
   type SidekickBuildSessionConfig,
 } from './types.ts';
@@ -47,49 +46,17 @@ import {
   executeBuildJobUndo,
   type JobUndoRecord,
 } from './undo.ts';
-
-interface QueuedBuildJob {
-  readonly id: string;
-  readonly taskId: string;
-  readonly ownerId: string;
-  readonly sidekick: string;
-  readonly author: string;
-  readonly behaviour: SidekickBuildBehaviour;
-  readonly anchor: RingPos;
-  phase: BuildJobPhase;
-  partsPlaced: number;
-  stepsSkipped: number;
-  reason?: string;
-  instanceId?: number;
-  preflightDone: boolean;
-  removeQueue: number[];
-  removeIndex: number;
-  placeQueue: BuildingPlaceRequest[];
-  placeIndex: number;
-  placedPartIds: number[];
-  retainedPartIds: number[];
-  nextBlueprint?: Blueprint;
-}
+import { type CommitDelta, committedSphere, jobStateMessage, stepResult } from './updates.ts';
 
 function isRingPos(value: SidekickRef | RingPos): value is RingPos {
   return typeof value === 'object' && value !== null && isPosFinite(value);
-}
-
-function stepResult(
-  activeJobId: string | null,
-  phase: BuildJobPhase | 'idle',
-  opsThisTick: number,
-  rateLimited: boolean,
-  statesEmitted: readonly SidekickJobStateMessage[],
-): BuildStepOutcome {
-  return { activeJobId, phase, opsThisTick, rateLimited, statesEmitted };
 }
 
 /** Per-sidekick deterministic queue executing `build` and `modify` jobs one at a time. */
 export class SidekickBuildQueue {
   readonly config: SidekickBuildSessionConfig;
   readonly #pending: QueuedBuildJob[] = [];
-  readonly #history = new Map<string, BuildJobStatus>();
+  readonly #history = new Map<string, BuildJobStatus | QueuedBuildJob>();
   /** Every accepted modify job and its instance, so undoing a build can take them all down. */
   readonly #modifyAuthors = new Map<string, { instanceId: number; author: string }>();
   readonly #instances = new Map<number, BuildInstance>();
@@ -126,20 +93,14 @@ export class SidekickBuildQueue {
     };
   }
 
-  #emitState(job: BuildJobStatus, out: SidekickJobStateMessage[]): void {
-    this.#history.set(job.id, { ...job });
-    const msg: SidekickJobStateMessage = {
-      v: 1,
-      type: 'sidekickJobState',
-      id: job.id,
-      taskId: job.taskId,
-      ownerId: job.ownerId,
-      sidekick: job.sidekick,
-      phase: job.phase,
-      partsPlaced: job.partsPlaced,
-      stepsSkipped: job.stepsSkipped,
-      ...(job.reason !== undefined ? { reason: job.reason } : {}),
-    };
+  #emitState(
+    job: BuildJobStatus | QueuedBuildJob,
+    out: SidekickJobStateMessage[],
+    delta?: CommitDelta,
+  ): void {
+    const msg = jobStateMessage(job, delta);
+    // A rejected duplicate command must not replace the accepted job's undo identity.
+    if ('behaviour' in job || !this.#history.has(job.id)) this.#history.set(job.id, { ...job });
     this.#stateOutbox.push(msg);
     out.push(msg);
     this.config.onState?.(msg);
@@ -190,7 +151,9 @@ export class SidekickBuildQueue {
     if (!isValidSidekickIdentifier(req.taskId)) return { ok: false, reason: 'missing-task-id' };
     const author = formatSidekickBuildAuthor(req.ownerId, req.id);
     if (!author) return { ok: false, reason: 'invalid-author' };
-    if (this.#active?.id === req.id || this.#pending.some((j) => j.id === req.id)) {
+    // Accepted jobs own their rollback author for the session. Immediate rejections have no behaviour.
+    const previous = this.#history.get(req.id);
+    if (previous && 'behaviour' in previous) {
       return { ok: false, reason: 'duplicate-job' };
     }
     if (this.#pending.length >= SIDEKICK_BUILD_MAX_QUEUE) {
@@ -215,30 +178,40 @@ export class SidekickBuildQueue {
     if (!resolved || !isPosFinite(resolved)) return this.#failImmediate(req, 'unresolved');
 
     const job: QueuedBuildJob = {
-      id: req.id,
-      taskId: req.taskId,
-      ownerId: req.ownerId,
-      sidekick: req.sidekick,
-      author: common.author,
+      ...waitingJob(req, common.author),
       behaviour: { kind: 'build', blueprint: cloneBlueprint(validated.blueprint), at: req.at },
       anchor: snapBuildingGridPos(resolved, ring.circumferenceM),
-      phase: 'waiting',
-      partsPlaced: 0,
-      stepsSkipped: 0,
-      preflightDone: false,
-      removeQueue: [],
-      removeIndex: 0,
-      placeQueue: [],
-      placeIndex: 0,
-      placedPartIds: [],
-      retainedPartIds: [],
     };
     this.#pending.push(job);
     this.#emitState(job, []);
     return { accepted: true };
   }
 
+  #resolveRefinement(
+    world: World,
+    job: SidekickBuildJobMessage['job'],
+    binding: Refinement,
+  ): number | null {
+    if (this.#isSharedWorld(world)) return null;
+    return resolveRefinement(
+      world,
+      job,
+      binding,
+      this.#history.get(binding.jobId),
+      this.#instances,
+      this.#modifyAuthors,
+    );
+  }
+
   enqueueModify(world: World, req: ModifyEnqueueRequest): BuildEnqueueResult {
+    return this.#enqueueModify(world, req);
+  }
+
+  #enqueueModify(
+    world: World,
+    req: ModifyEnqueueRequest,
+    refineOf?: Refinement,
+  ): BuildEnqueueResult {
     const common = this.#validateCommonEnqueue(world, req);
     if (!common.ok) return this.#failImmediate(req, common.reason);
     if (!isBuildStep(req.step) || req.step.kind !== 'modify') {
@@ -249,24 +222,11 @@ export class SidekickBuildQueue {
     if (instance.ownerId !== req.ownerId) return this.#failImmediate(req, 'forbidden-owner');
 
     const job: QueuedBuildJob = {
-      id: req.id,
-      taskId: req.taskId,
-      ownerId: req.ownerId,
-      sidekick: req.sidekick,
-      author: common.author,
+      ...waitingJob(req, common.author),
       behaviour: { kind: 'modify', instanceId: req.instanceId, step: req.step },
+      ...(refineOf ? { refineOf: { jobId: instance.jobId, partIds: [...instance.partIds] } } : {}),
       anchor: { ...instance.anchor },
-      phase: 'waiting',
-      partsPlaced: 0,
-      stepsSkipped: 0,
       instanceId: instance.instanceId,
-      preflightDone: false,
-      removeQueue: [],
-      removeIndex: 0,
-      placeQueue: [],
-      placeIndex: 0,
-      placedPartIds: [],
-      retainedPartIds: [],
     };
     this.#pending.push(job);
     this.#modifyAuthors.set(job.id, { instanceId: instance.instanceId, author: job.author });
@@ -278,6 +238,15 @@ export class SidekickBuildQueue {
     if (msg?.v !== 1) return false;
     if (msg.type === 'sidekickJobStop') return this.stopJob(msg.ownerId, msg.sidekick, msg.jobId);
     if (msg.type !== 'sidekickBuildJob' || !msg.job || !msg.step) return false;
+    if ('refineOf' in msg) {
+      const instanceId = msg.refineOf && this.#resolveRefinement(world, msg.job, msg.refineOf);
+      if (msg.step.kind !== 'modify' || !instanceId || this.#history.has(msg.job.id)) {
+        this.#failImmediate(msg.job, 'invalid-refinement');
+        return false;
+      }
+      return this.#enqueueModify(world, { ...msg.job, instanceId, step: msg.step }, msg.refineOf)
+        .accepted;
+    }
     if (msg.step.kind === 'place') {
       return this.enqueueBuild(world, {
         ...msg.job,
@@ -321,7 +290,10 @@ export class SidekickBuildQueue {
     }
 
     const instance = this.#instances.get(job.behaviour.instanceId);
-    if (!instance) {
+    if (
+      !instance ||
+      (job.refineOf && this.#resolveRefinement(world, job, job.refineOf) !== instance.instanceId)
+    ) {
       job.phase = 'failed';
       job.reason = 'unknown-instance';
       this.#emitState(job, emitted);
@@ -350,7 +322,11 @@ export class SidekickBuildQueue {
     return true;
   }
 
-  #finalizeCompletedJob(job: QueuedBuildJob, emitted: SidekickJobStateMessage[]): void {
+  #finalizeCompletedJob(
+    job: QueuedBuildJob,
+    emitted: SidekickJobStateMessage[],
+    delta?: CommitDelta,
+  ): void {
     if (job.behaviour.kind === 'build') {
       const instanceId = this.#nextInstanceId++;
       this.#instances.set(instanceId, {
@@ -378,7 +354,7 @@ export class SidekickBuildQueue {
       }
     }
     job.phase = 'done';
-    this.#emitState(job, emitted);
+    this.#emitState(job, emitted, delta);
     this.#active = null;
   }
 
@@ -435,6 +411,9 @@ export class SidekickBuildQueue {
       tickBudget = Math.min(tickBudget, available);
     }
 
+    const removedPartIds: number[] = [];
+    const parts: CommitDelta['parts'][number][] = [];
+    const delta = { ringKey: ringKey(world.ring), parts, removedPartIds };
     let opsThisTick = 0;
     while (opsThisTick < tickBudget) {
       if (job.removeIndex < job.removeQueue.length) {
@@ -448,10 +427,11 @@ export class SidekickBuildQueue {
           job.stepsSkipped++;
           job.reason = 'remove-failed';
           job.phase = job.partsPlaced > 0 || opsThisTick > 0 ? 'partial' : 'failed';
-          this.#emitState(job, emitted);
+          this.#emitState(job, emitted, delta);
           this.#active = null;
           return stepResult(null, job.phase, opsThisTick, false, emitted);
         }
+        removedPartIds.push(partId);
         opsThisTick++;
         if (shared) this.#bucketTokens = Math.max(0, this.#bucketTokens - 1);
         continue;
@@ -464,10 +444,11 @@ export class SidekickBuildQueue {
           job.stepsSkipped++;
           job.reason = placed.reason;
           job.phase = job.partsPlaced > 0 ? 'partial' : 'failed';
-          this.#emitState(job, emitted);
+          this.#emitState(job, emitted, delta);
           this.#active = null;
           return stepResult(null, job.phase, opsThisTick, false, emitted);
         }
+        parts.push(committedSphere(placed.part));
         job.placedPartIds.push(placed.part.id);
         job.partsPlaced++;
         opsThisTick++;
@@ -478,10 +459,10 @@ export class SidekickBuildQueue {
     }
 
     if (job.removeIndex >= job.removeQueue.length && job.placeIndex >= job.placeQueue.length) {
-      this.#finalizeCompletedJob(job, emitted);
+      this.#finalizeCompletedJob(job, emitted, delta);
       return stepResult(null, 'done', opsThisTick, false, emitted);
     }
-    this.#emitState(job, emitted);
+    this.#emitState(job, emitted, delta);
     return stepResult(job.id, job.phase, opsThisTick, false, emitted);
   }
 
@@ -526,7 +507,8 @@ export class SidekickBuildQueue {
   }
 
   undoJob(world: World, ownerId: string, sidekick: string, jobId: string): BuildUndoOutcome {
-    return executeBuildJobUndo(
+    let before: number[] = [];
+    const result = executeBuildJobUndo(
       world,
       this.config.ownerId,
       this.config.sidekick,
@@ -534,6 +516,7 @@ export class SidekickBuildQueue {
       sidekick,
       jobId,
       () => {
+        before = getBuildingLog(world).parts.map((part) => part.id);
         if (this.#active?.id === jobId || this.#pending.some((j) => j.id === jobId)) {
           this.stopJob(ownerId, sidekick, jobId);
         }
@@ -556,6 +539,17 @@ export class SidekickBuildQueue {
       this.#instances,
       this.#undoRecords,
     );
+    // Diff the whole rollback, including cascaded modifies. Restored parts are not
+    // new placements by the undone job and cannot authorize capture for it.
+    const job = this.#history.get(jobId);
+    if (world.ring && before.length && job && 'behaviour' in job) {
+      const live = new Set(getBuildingLog(world).parts.map((part) => part.id));
+      const removedPartIds = before.filter((id) => !live.has(id));
+      if (removedPartIds.length) {
+        this.#emitState(job, [], { ringKey: ringKey(world.ring), parts: [], removedPartIds });
+      }
+    }
+    return result;
   }
 
   drainStates(): SidekickJobStateMessage[] {
@@ -563,7 +557,8 @@ export class SidekickBuildQueue {
   }
 
   getJobState(jobId: string): BuildJobStatus | undefined {
-    return this.#history.get(jobId);
+    const job = this.#history.get(jobId);
+    return job && { ...job };
   }
 
   getInstance(instanceId: number): BuildInstance | undefined {

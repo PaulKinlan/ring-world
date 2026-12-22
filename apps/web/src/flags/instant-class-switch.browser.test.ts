@@ -2,6 +2,7 @@ import { type ObsRecord, PROTOCOL_VERSION } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultWorkers, type WorkerFactory, type WorkerKind } from '../app.ts';
+import { RENDER_PASS_FLAGS } from '../flag-hub/render-pass-flags.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { type Skeleton, startSkeleton } from '../skeleton/wire.ts';
 import { timeForT } from '../world.ts';
@@ -76,10 +77,7 @@ afterEach(async () => {
   }
 });
 
-// Cold first mount (`ui-onboarding-and-privacy` lazy `import('../ui/onboarding-boot.ts')`)
-// and first swap (`instant-class-switch/swap.ts` + `@arcward/worldgen` + ground samplers)
-// both cross Vite's dynamic module pipeline under parallel Chromium load; give every UI,
-// selector, and swap wait generous 15 s headroom instead of 4 s–10 s (#4756, #5465).
+// The first UI mount and the first swap both load modules dynamically through Vite.
 const SWAP_WAIT = { timeout: 15_000, interval: 5 } as const;
 const UI_WAIT = { timeout: 15_000, interval: 5 } as const;
 
@@ -221,8 +219,10 @@ describe('instant-class-switch integration (#179)', () => {
           message,
           location: {
             pathname: '/r/amber-hollow',
+            // Launcher passes are independent of render-hifi; craft also enables models.
             search:
-              '?class=great&look=0,40&t=0.45&flags=no-render-hifi,render-sky,render-atmosphere,render-terrain,ui-onboarding-and-privacy,instant-class-switch&telemetry=off',
+              '?class=great&look=0,40&t=0.45&flags=no-render-hifi,no-craft,no-digging,no-world-markings,' +
+              'render-sky,render-atmosphere,render-terrain,ui-onboarding-and-privacy,instant-class-switch&telemetry=off',
             hash: '',
           },
           history: {
@@ -258,6 +258,9 @@ describe('instant-class-switch integration (#179)', () => {
       expect(await sk.applied).toBe(true);
       expect(await sk.app.firstFrame).toBeGreaterThan(0);
       expect(canvas.getBoundingClientRect()).toMatchObject({ width: 640, height: 360 });
+      const { flags } = sk.app;
+      const passes = RENDER_PASS_FLAGS.filter(([, flag]) => flags.includes(flag));
+      expect(passes.map(([id]) => id)).toEqual(['atmosphere', 'sky', 'terrain']);
 
       const select = await waitForSelector<HTMLSelectElement>('[data-panel="ring-picker"] select');
       expect(select.value).toBe('great');

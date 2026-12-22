@@ -28,6 +28,17 @@ export function bootSimWorker(scope: WorkerScope): SimWorkerHandle {
       return;
     }
     if (
+      data &&
+      Object.hasOwn(data, '__arcwardSimLandmarkPort') &&
+      data.port instanceof MessagePort
+    ) {
+      const port = data.port;
+      void import('../arch-flight/sim-landmarks.ts')
+        .then(({ attachSimLandmarks }) => attachSimLandmarks(port))
+        .catch(() => port.close());
+      return;
+    }
+    if (
       !data ||
       typeof data !== 'object' ||
       Array.isArray(data) ||

@@ -15,8 +15,8 @@ import { featureLevelOf } from '../device/device.ts';
 import type { HifiFrameContext } from './hifi-hooks.ts';
 import { DEPTH_COPY_FORMAT, setSceneDepthCopy } from './scene-depth.ts';
 
-/** Right after the prepass (150) has written depth, before ambient occlusion (160). */
-export const DEPTH_COPY_ORDER = PASS_ORDER.prepass + 5;
+/** After the prepass (150) has written depth, before contact shadows (155). */
+export const DEPTH_COPY_ORDER = PASS_ORDER.prepass + 4;
 
 /** Bytes per row of a buffer copy must be a multiple of this (WebGPU). */
 const ROW_ALIGN = 256;

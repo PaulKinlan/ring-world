@@ -21,6 +21,7 @@ import { createHeightFieldGround } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
 import {
   bindSidekickBuild,
+  drainSidekickBuildStates,
   enqueueSidekickBuild,
   getSidekickBuildInstances,
   getSidekickBuildJobState,
@@ -103,6 +104,65 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     vi.useRealTimers();
     await flushAll();
     stopObs();
+  });
+
+  it('undoes a committed build by job id and refuses a second undo', async () => {
+    const { scope, posted, deliver } = fakeScope();
+    const handle = startSimWorker(scope);
+    handles.push(handle);
+    deliver(makeInit(['sidekick', 'sidekick-build', 'building']));
+    await waitForReady(posted);
+    const { spec } = ringSpecFromName('undo-build', presets.small);
+    const address = { ownerId: 'alice', sidekick: 'alice:1' };
+    const h = heightAt(ringContextForSpec(spec), 0, 2, 0);
+    const spawn = { ts0: 0, s: 2, u: 0, h };
+    deliver({ v: 1, type: 'setRing', spec, spawn, look: [0, 0] });
+    deliver({ __arcwardSidekickSession: true, ...address });
+    deliver({ v: 1, type: 'sidekickSpawn', ...address });
+    const world = handle.world;
+    if (!world) throw new Error('worker did not initialise');
+    teleport(world, spawn, [0, 0]);
+    const ground = createHeightFieldGround(() => h, spec.circumferenceM);
+    setBuildingGround(world, ground);
+    setPlayerGround(world, ground);
+    bindSidekickBuild(world, {
+      ...address,
+      spawnAnchor: { ...spawn, ts0: 40 },
+      featureSource: { featuresNear: () => [] },
+    });
+    const at = { ...spawn, s: 10 };
+    enqueueSidekickBuild(world, {
+      ...address,
+      id: 'tower',
+      taskId: 'task-tower',
+      at,
+      blueprint: {
+        v: 1,
+        parts: [{ kind: 'stone-wall', s: 0, u: 0, h: 0, rot: 0 }],
+        footprintM: [2, 2],
+      },
+    });
+    stepWorldSidekickBuild(world, TICK_S, { pos: at, grounded: true });
+    drainSidekickBuildStates(world);
+    const ids = getBuildingLog(world).parts.map((part) => part.id);
+    expect(ids, JSON.stringify(getSidekickBuildJobState(world, 'tower'))).toHaveLength(1);
+    const undo = { v: 1, type: 'sidekickUndo', ...address, taskId: 'tower' };
+    const event = { type: 'sidekickEvent', ...address, taskId: 'tower', commandId: 'tower' };
+    posted.length = 0;
+    deliver({ ...undo, ownerId: 'bob' });
+    deliver({ ...undo, sidekick: 'alice:2' });
+    expect(posted).toHaveLength(0);
+    expect(getBuildingLog(world).ops).toHaveLength(1);
+    deliver(undo);
+    expect(getBuildingLog(world).ops).toHaveLength(0);
+    expect(getBuildingLog(world).parts).toHaveLength(0);
+    expect(posted).toMatchObject([
+      { type: 'sidekickJobState', receipt: { removedPartIds: ids } },
+      { ...event, event: 'done', reason: 'completed' },
+    ]);
+    posted.length = 0;
+    deliver(undo);
+    expect(posted).toMatchObject([{ ...event, event: 'refused', reason: 'invalid' }]);
   });
 
   it('relays the first sidekick stroke even if it ticks immediately after a cold player edit', async () => {

@@ -30,6 +30,7 @@ import {
   SIM_ATLAS_FLAG,
   withinArrivalHeight,
 } from './atlas.ts';
+import { type AtlasLookup, setAtlasLookup } from './lookup.ts';
 import { snapFeatureOnRay } from './snap.ts';
 import {
   ATLAS_OPTION_B_WINDOW_MARGIN,
@@ -51,6 +52,7 @@ import {
   stepAtlas,
   wrapAtlasAbsS,
 } from './state.ts';
+import { ATLAS_REACH_FLAG, invokeAtlasSurveyHook } from './survey-hook.ts';
 import { system as atlasSystem } from './system.ts';
 
 type AtlasOutMessage = Extract<SimToMain, { type: 'discovery' | 'atlas' }>;
@@ -147,6 +149,79 @@ describe('sim-atlas', () => {
       expect(discoveries[0].entry.atMs).toBe(1_700_000_000_016);
     }
     expect(getWorldAtlas(world)?.sectorsVisited).toBe(1);
+  });
+
+  it('looks nothing up while the player speeds past, and does once they slow down', () => {
+    const ring = makeRing();
+    const peak = makeFeature();
+    const fake = fakeSource([peak]);
+    const world = createWorld([ATLAS_REACH_FLAG]);
+    setWorldFeatureSource(world, fake.source);
+    setRing(world, ring, { ts0: 10_000, s: 0, u: 0, h: 101 }, [0, 0]);
+    setMode(world, 'fly');
+    for (let i = 0; i < 200; i++) {
+      world.view.pos.ts0 = 10_000 - i * 20;
+      stepAtlas(world);
+    }
+    expect(fake.calls).toBeLessThanOrEqual(4);
+    world.view.pos.ts0 = 10;
+    world.view.pos.s = 12;
+    stepAtlas(world);
+    stepAtlas(world);
+    expect(
+      getWorldAtlas(world)
+        ?.snapshot()
+        .entries.map((e) => e.how),
+    ).toEqual(['arrived']);
+  });
+
+  it('looks nothing up in a survey when only `atlas-reach` is on', () => {
+    const ring = makeRing();
+    const peak = makeFeature({ pos: { ts0: 11, s: 0, u: 0, h: 100 } });
+    const eye = { ts0: 10, s: 0, u: 0, h: 100 };
+    const survey = (flag: string) => {
+      const world = createWorld([flag]);
+      setWorldFeatureSource(world, fakeSource([peak]).source);
+      setRing(world, ring, eye, [0, 0]);
+      const view = { pos: eye, yaw: 0, pitch: 0 };
+      return invokeAtlasSurveyHook(world, ring, { kind: 'ground' }, peak.pos, 64, view);
+    };
+    expect(survey(ATLAS_REACH_FLAG)).toBeNull();
+    expect(survey(SIM_ATLAS_FLAG)?.entry.how).toBe('surveyed');
+  });
+
+  afterEach(() => setAtlasLookup(null));
+  it('asks another worker for landmarks one search at a time, and drops an answer for another ring', () => {
+    const asked: { ring: RingSpec; done: Parameters<AtlasLookup>[3] }[] = [];
+    const ring = makeRing();
+    const world = createWorld([ATLAS_REACH_FLAG]);
+    const at = { ts0: 10, s: 12, u: 0, h: 101 };
+    const found = () =>
+      getWorldAtlas(world)
+        ?.snapshot()
+        .entries.map((e) => e.how);
+    setRing(world, ring, at, [0, 0]);
+    setMode(world, 'fly');
+    stepAtlas(world);
+    setAtlasLookup((r, _pos, _radius, done) => asked.push({ ring: r, done }));
+    stepAtlas(world);
+    world.view.pos.ts0 = 11;
+    stepAtlas(world);
+    expect(asked).toHaveLength(1);
+
+    const other = makeRing(8n);
+    setRing(world, other, at, [0, 0]);
+    stepAtlas(world);
+    asked[0]?.done([makeFeature()]);
+    stepAtlas(world);
+    expect(found()).toEqual([]);
+    expect(asked.map((a) => a.ring)).toEqual([ring, other]);
+
+    asked[1]?.done([makeFeature()]);
+    stepAtlas(world);
+    stepAtlas(world);
+    expect(found()).toEqual(['arrived']);
+    expect(asked).toHaveLength(2);
   });
 
   it('does not count flying over a feature at height as arriving', () => {

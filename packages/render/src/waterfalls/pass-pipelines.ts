@@ -1,4 +1,10 @@
 // WebGPU resource allocation, async pipeline triplet specialization, bind group caching, and draw submission.
+import { featureLevelOf } from '../device/device.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { MAX_HERO_MIST_VOLUMES } from './cull.ts';
 import {
@@ -185,11 +191,7 @@ export async function initWaterfallsGpuResources(
           visibility: stageVertex | stageFragment,
           buffer: { type: 'uniform' },
         },
-        {
-          binding: 2,
-          visibility: stageFragment,
-          texture: { sampleType: 'depth' },
-        },
+        sceneDepthLayoutEntry(device, 2, stageFragment),
         {
           binding: 3,
           visibility: stageVertex,
@@ -212,7 +214,11 @@ export async function initWaterfallsGpuResources(
     const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const module = device.createShaderModule({
       label: 'waterfalls',
-      code: useF16 ? WATERFALLS_SHADER_F16_WGSL : WATERFALLS_SHADER_WGSL,
+      code: adaptSceneDepthWgsl(
+        useF16 ? WATERFALLS_SHADER_F16_WGSL : WATERFALLS_SHADER_WGSL,
+        featureLevelOf(device),
+        ['depthTex'],
+      ),
     });
 
     const [ribbonPipeline, volumePipeline, billboardPipeline] = await Promise.all([
@@ -434,7 +440,7 @@ export function ensureWaterfallsBindGroup(
     entries: [
       { binding: 0, resource: { buffer: frameUniforms } },
       { binding: 1, resource: { buffer: params } },
-      { binding: 2, resource: depthView },
+      { binding: 2, resource: sceneDepthView(device, depthView) },
       { binding: 3, resource: { buffer: rBuf } },
       { binding: 4, resource: { buffer: bBuf } },
       { binding: 5, resource: { buffer: vBuf } },

@@ -14,7 +14,7 @@ design: [80-fly-along-the-arch.md]
 
 ## Goal
 
-With `?flags=arch-flight`, a player who looks up at the arch can hold E and fly to the place they are looking at in one unbroken move. On landing the camera turns to show where they started.
+A player who has walked to three landmarks and looks up at the arch can hold E and fly to the place they are looking at in one unbroken move. On landing the camera turns to show where they started.
 
 ## Consumes
 
@@ -24,6 +24,7 @@ With `?flags=arch-flight`, a player who looks up at the arch can hold E and fly 
 
 - `planArchFlight(spec, from, fromLook, to, groundFromM, groundToM)`: the flight as keyframes.
 - `attachArchFlight(app)`: the offer, the flight and the look back.
+- `watchLandmarks(app, onReached)`, `nextLandmark(spec, features, eye, log)`: what earns the flight.
 - Flag file `apps/web/src/flags/web-arch-flight.ts` registering `arch-flight`.
 
 ## Steps

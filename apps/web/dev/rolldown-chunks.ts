@@ -78,7 +78,7 @@ const MAIN_BOOT_SHELL_GROUP = {
 const EARLY_FLAG_GROUPS = [
   {
     name: 'compat-request',
-    test: /apps[\\/]web[\\/]src[\\/]compat-request[\\/](?:probe|watch)\.ts$/,
+    test: /apps[\\/]web[\\/]src[\\/]compat-request[\\/](?:level|probe|watch)\.ts$/,
   },
   {
     name: 'mobile-quality',
@@ -351,7 +351,7 @@ const RENDER_SHARED_GROUP = {
  */
 const SIM_OPTIN_SHARED_GROUP = {
   name: 'sim-optin-shared',
-  test: /packages[\\/]sim[\\/]src[\\/](?:(?:agent-api|artifacts|atlas|autopilot|cairns|coriolis-hops|cylinder-physics|digging|ecology|field-notes|gear|hull-walk|hydro-skimmer|inventory|journal|journeys|lap|maneuvers|presence|pump-basin|rim-ascender|ring-repairs|seeds|sidekick|sidekick-refs|sidekick-terraform|signal-fires|soaring|survival|survival-camps|survival-death|survival-ladder|system-space|thermals|topopolis-sim|transit|vista-hunts|weather-terminator)[\\/]|craft[\\/]chord[\\/])(?!(?:.*[\\/])?(?:boot|ring-key|survey-hook|runtime-core|system-core|worker-port-lazy|excavation)\.ts$)/,
+  test: /packages[\\/]sim[\\/]src[\\/](?:(?:agent-api|artifacts|atlas|autopilot|blueprints|cairns|coriolis-hops|cylinder-physics|digging|ecology|field-notes|gear|hull-walk|hydro-skimmer|inventory|journal|journeys|lap|maneuvers|presence|pump-basin|rim-ascender|ring-repairs|seeds|sidekick|sidekick-build|sidekick-refs|sidekick-terraform|signal-fires|soaring|survival|survival-camps|survival-death|survival-ladder|system-space|thermals|topopolis-sim|transit|vista-hunts|weather-terminator)[\\/]|craft[\\/]chord[\\/])(?!(?:.*[\\/])?(?:boot|ring-key|survey-hook|runtime-core|system-core|worker-port-lazy|excavation)\.ts$)/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,

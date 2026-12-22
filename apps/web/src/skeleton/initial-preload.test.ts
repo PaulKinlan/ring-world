@@ -7,12 +7,6 @@ import { appendKeptQueryExtras as transformAppendKeptQueryExtras } from '../inst
 import { BARE_ROOT_LAZY_WORKER_FLAGS } from './bare-launcher-flags.ts';
 import { BARE_ROOT_LAZY_WORKER_FLAGS as LAUNCHERS_BARE_FLAGS } from './bare-launchers.ts';
 import { DEFAULT_FLAGS_BY_GROUP, defaultEntries, defaultFlagsByGroup } from './default-flags.ts';
-import {
-  bootFlagPlaceholders,
-  needsOptInConfigurePreload,
-  preloadOptInConfigureFlags,
-  resolveActiveLazyFlags,
-} from './flag-manifest.ts';
 import { allFlags } from './flags.ts';
 import { realGen0Host, seedWorkerIfReady } from './lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './query-extras.ts';
@@ -326,6 +320,14 @@ describe('initial HTML preload diet (#5374)', () => {
   });
 
   it('keeps virtual flag manifest 100% consistent with allFlags() and lazily preloads opt-in configure flags (#5374)', async () => {
+    // A fresh module: test files share a process, and the manifest remembers the flags it has loaded.
+    vi.resetModules();
+    const {
+      bootFlagPlaceholders,
+      needsOptInConfigurePreload,
+      preloadOptInConfigureFlags,
+      resolveActiveLazyFlags,
+    } = await import('./flag-manifest.ts');
     const liveFlags = allFlags();
     expect(DEFAULT_FLAGS_BY_GROUP).toEqual(defaultFlagsByGroup(defaultEntries(liveFlags)));
 

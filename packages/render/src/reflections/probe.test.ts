@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { registerDeviceFeatureLevel } from '../device/device.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { octDecode, octEncode } from '../wgsl/octahedral.ts';
 import { REFLECTION_AT_WGSL } from './pass.ts';
@@ -125,9 +126,14 @@ describe('octahedral sky-and-arch reflection probe helpers', () => {
     vi.unstubAllGlobals();
   });
 
-  it('guards malformed prepare inputs, tracks dirty SkyView revisions, and releases GPU resources idempotently on destroy', () => {
+  it.each(['core', 'compatibility'] as const)('bakes only dirty probe mips on %s', (level) => {
     vi.stubGlobal('GPUShaderStage', { COMPUTE: 4 });
-    vi.stubGlobal('GPUTextureUsage', { STORAGE_BINDING: 8, TEXTURE_BINDING: 4, COPY_DST: 2 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_DST: 2,
+      COPY_SRC: 1,
+    });
     vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
 
     const destroyedTextures: boolean[] = [];
@@ -169,6 +175,7 @@ describe('octahedral sky-and-arch reflection probe helpers', () => {
       },
     } as unknown as GPUDevice;
 
+    registerDeviceFeatureLevel(device, level);
     const probe = new ReflectionProbe(device);
     expect(probe.prepare(null as unknown as ProbeLightState, 0, 2)).toBe(false);
     expect(writeBufferCalls).toBe(0);
@@ -190,6 +197,28 @@ describe('octahedral sky-and-arch reflection probe helpers', () => {
     expect(probe.rebuildCount).toBe(1);
     expect(probe.pendingDispatch).toBe(false);
     expect(dispatches).toBe(PROBE_MIPS);
+    const copies: number[][] = [];
+    const encoder = {
+      copyTextureToTexture(
+        src: GPUTexelCopyTextureInfo,
+        dst: GPUTexelCopyTextureInfo,
+        size: number[],
+      ) {
+        expect(src.texture).not.toBe(probe.texture);
+        expect(dst.texture).toBe(probe.texture);
+        copies.push([src.mipLevel ?? 0, dst.mipLevel ?? 0, ...size]);
+      },
+    } as unknown as GPUCommandEncoder;
+    probe.finishBake(encoder);
+    probe.finishBake(encoder);
+    expect(copies).toEqual(
+      level === 'compatibility'
+        ? [
+            [0, 1, 128, 128],
+            [2, 3, 32, 32],
+          ]
+        : [],
+    );
 
     // Steady lighting + same analytic fallback does not re-queue a bake.
     expect(probe.prepare(light, 0, 2)).toBe(false);

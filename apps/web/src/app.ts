@@ -808,8 +808,15 @@ export function startApp(opts: AppOptions): App {
   }
 
   // (3) address and ring.
+  const initialPath = stripBase(loc.pathname);
+  const renderRing = (spec: RingSpec, pathname: string): MainToRender => ({
+    v: 1,
+    type: 'setRing',
+    spec,
+    buildCaptureContext: { solo: !app.address.shared, pathname },
+  });
   const place = step('address', (): Place => {
-    const { address, error } = readAddress(stripBase(loc.pathname), search, random);
+    const { address, error } = readAddress(initialPath, search, random);
     if (error) {
       show(
         opts.message,
@@ -948,7 +955,7 @@ export function startApp(opts: AppOptions): App {
         obs: renderObs,
       };
       render.send(initMsg, [offscreen, ...genPorts, simRender.port2, renderObs]);
-      render.send({ v: 1, type: 'setRing', spec });
+      render.send(renderRing(spec, initialPath));
       let perfChain: Promise<void> = Promise.resolve();
       const qPerf = (fn: (m: typeof import('./skeleton/boot-deferred.ts')) => void): void => {
         perfChain = perfChain
@@ -1039,8 +1046,7 @@ export function startApp(opts: AppOptions): App {
         if (!stopped) obs.event('sim.ready');
       });
       // For the UI and the bench, which add their own listeners through app.sim.
-      sim.on('survey', () => {});
-      sim.on('pathDone', () => {});
+      for (const t of ['survey', 'pathDone', 'atlas', 'discovery'] as const) sim.on(t, () => {});
       const simObs = (obsPorts[1] as MessageChannel).port2;
       sim.send(
         { v: 1, type: 'init', flags, snapshots, snapshotPort: simRender.port1, obs: simObs },
@@ -1078,7 +1084,7 @@ export function startApp(opts: AppOptions): App {
       };
       sendRingUpdate = (next: AppRingUpdate) => {
         if (stopped) return;
-        render.send({ v: 1, type: 'setRing', spec: next.spec });
+        render.send(renderRing(next.spec, stripBase(loc.pathname)));
         const clock = app.ringRealTime ? {} : { timeS: next.timeS };
         sendSimRing(sim, next.spec, next.spawn, next.look, next.altM, clock);
       };
