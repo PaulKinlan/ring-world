@@ -12,7 +12,12 @@ import {
 } from './core/worker-sideband.ts';
 import { isFullRingSpec } from './player/system.ts';
 import { bindSidekick, handleSidekick } from './sidekick/entity.ts';
-import { getSidekickBuildInstances } from './sidekick-build/session.ts';
+import {
+  drainSidekickBuildStates,
+  getSidekickBuildInstances,
+  getSidekickBuildJobState,
+  undoWorldSidekickBuildJob,
+} from './sidekick-build/session.ts';
 import { createRefResolver, type RefResolverOptions } from './sidekick-refs/resolver.ts';
 
 type SidekickCommand = Parameters<typeof handleSidekick>[1];
@@ -43,6 +48,13 @@ interface SidekickWorkerBridge {
   /** Select the tracked build that contains this building part (null clears). */
   selectBuild(world: World, partId: number | null): boolean;
   dispose(world: World): void;
+}
+
+function undoBuild(world: World, ownerId: string, sidekick: string, jobId: string) {
+  if (!getSidekickBuildJobState(world, jobId)) return undefined;
+  const result = undoWorldSidekickBuildJob(world, { ownerId, sidekick, jobId });
+  world.outbox.push(...drainSidekickBuildStates(world));
+  return result.ok;
 }
 
 /** Creates one isolated sidekick + ref-resolver controller bound to a single sim worker run. */
@@ -109,7 +121,7 @@ export function createSidekickWorkerBridge(
       if (address?.ownerId !== trusted.ownerId || address?.sidekick !== trusted.sidekick) {
         return false;
       }
-      const accepted = handleSidekick(world, message);
+      const accepted = handleSidekick(world, message, undoBuild);
       if (world.outbox.length > 0) flushOutbox(world);
       return accepted;
     },
