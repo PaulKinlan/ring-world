@@ -4,7 +4,7 @@
 // pays zero sidekick implementation bytes.
 import { obs } from '@arcward/obs';
 import type { SidekickController } from '../sidekick/boot.ts';
-import { getBootHostMeta } from '../skeleton/boot-host.ts';
+import { getBootHostMeta } from '../skeleton/flag-helpers.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 export const SIDEKICK_FLAG = 'sidekick';
