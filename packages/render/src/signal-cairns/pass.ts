@@ -11,7 +11,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
-import { featureLevelOf } from '../device/device.ts';
+import { featureLevelOf, safeDestroyRenderer as safeDestroy } from '../device/device.ts';
 import { AuthoredVisibility } from '../frame/authored-visibility.ts';
 import {
   applySharedColorViewport,
@@ -95,14 +95,6 @@ const PRIMITIVE_STATE: GPUPrimitiveState = {
 interface SpecPipelinePair {
   depthless: GPURenderPipeline;
   readOnlyDepth: GPURenderPipeline;
-}
-
-function safeDestroy(resource: { destroy(): void } | null | undefined): void {
-  try {
-    resource?.destroy();
-  } catch {
-    // Ignore device-lost / double-destroy errors during teardown.
-  }
 }
 
 export class SignalCairnsPass implements RenderPass {

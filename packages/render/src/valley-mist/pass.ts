@@ -12,7 +12,7 @@ import {
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
 import { computeAtmosWarmth } from '../atmosphere/lut.ts';
-import { featureLevelOf } from '../device/device.ts';
+import { featureLevelOf, safeDestroyRenderer as safeDestroy } from '../device/device.ts';
 import {
   applySharedColorViewport,
   type HifiFrameContext,
@@ -61,14 +61,6 @@ const VM_F16_ALIASES = [
   'alias vmvec2 = vec2<f16>;',
   'alias vmvec3 = vec3<f16>;',
 ].join('\n');
-
-function safeDestroy(resource: { destroy(): void } | null | undefined): void {
-  try {
-    resource?.destroy();
-  } catch {
-    // Ignore device-lost / double-destroy errors during teardown.
-  }
-}
 
 function createPipeline(
   device: GPUDevice,

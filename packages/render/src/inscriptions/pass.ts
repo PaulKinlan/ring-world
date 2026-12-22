@@ -10,7 +10,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
-import { featureLevelOf } from '../device/device.ts';
+import { featureLevelOf, safeDestroyRenderer as safeDestroy } from '../device/device.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   adaptSceneDepthWgsl,
@@ -343,18 +343,10 @@ export class InscriptionPass implements RenderPass {
       });
 
       if (this.#initToken !== token || this.#destroyed) {
-        try {
-          decalBuffer.destroy();
-        } catch {}
-        try {
-          paramsBuffer.destroy();
-        } catch {}
-        try {
-          atlasTex.destroy();
-        } catch {}
-        try {
-          fallbackNrTex.destroy();
-        } catch {}
+        safeDestroy(decalBuffer);
+        safeDestroy(paramsBuffer);
+        safeDestroy(atlasTex);
+        safeDestroy(fallbackNrTex);
         return;
       }
 
@@ -382,18 +374,10 @@ export class InscriptionPass implements RenderPass {
       this.stats.lastUploadedBytes = 0;
       this.usingF16 = useF16;
     } catch (err) {
-      try {
-        decalBuffer?.destroy();
-      } catch {}
-      try {
-        paramsBuffer?.destroy();
-      } catch {}
-      try {
-        atlasTex?.destroy();
-      } catch {}
-      try {
-        fallbackNrTex?.destroy();
-      } catch {}
+      safeDestroy(decalBuffer);
+      safeDestroy(paramsBuffer);
+      safeDestroy(atlasTex);
+      safeDestroy(fallbackNrTex);
       throw err;
     }
   }
@@ -751,18 +735,10 @@ export class InscriptionPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
-    try {
-      this.#decalBuffer?.destroy();
-    } catch {}
-    try {
-      this.#paramsBuffer?.destroy();
-    } catch {}
-    try {
-      this.#atlasTex?.destroy();
-    } catch {}
-    try {
-      this.#fallbackNrTex?.destroy();
-    } catch {}
+    safeDestroy(this.#decalBuffer);
+    safeDestroy(this.#paramsBuffer);
+    safeDestroy(this.#atlasTex);
+    safeDestroy(this.#fallbackNrTex);
     this.#decalBuffer = null;
     this.#paramsBuffer = null;
     this.#atlasTex = null;

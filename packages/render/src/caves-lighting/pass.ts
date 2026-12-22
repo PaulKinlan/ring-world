@@ -13,6 +13,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
+import { safeDestroyRenderer as safeDestroy } from '../device/device.ts';
 import {
   applySharedColorViewport,
   type HifiFrameContext,
@@ -387,21 +388,13 @@ export class CavesLightingPass implements RenderPass {
         usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
     } catch (err) {
-      try {
-        paramsBuffer?.destroy();
-      } catch {
-        // Ignore lost-device cleanup error.
-      }
+      safeDestroy(paramsBuffer);
       this.destroy();
       throw err;
     }
 
     if (gen !== this.#initGen) {
-      try {
-        paramsBuffer.destroy();
-      } catch {
-        // Ignore lost-device cleanup error.
-      }
+      safeDestroy(paramsBuffer);
       return;
     }
 
@@ -769,11 +762,7 @@ export class CavesLightingPass implements RenderPass {
     this.#resolveDestroyWaiter?.();
     this.#resolveDestroyWaiter = null;
     this.#destroyWaiter = null;
-    try {
-      this.#paramsBuffer?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors so remaining handles still clear.
-    }
+    safeDestroy(this.#paramsBuffer);
     this.#halfRes.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;

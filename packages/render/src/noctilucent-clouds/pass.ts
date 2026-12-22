@@ -13,7 +13,7 @@ import type {
   ViewState,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
-import { featureLevelOf } from '../device/device.ts';
+import { featureLevelOf, safeDestroyRenderer as safeDestroy } from '../device/device.ts';
 import {
   applySharedColorViewport,
   type HifiFrameContext,
@@ -64,14 +64,6 @@ export const NOCTILUCENT_CLOUDS_SHADER_WGSL = buildNoctilucentCloudsShaderWgsl(f
 
 /** Full composed `shader-f16` WGSL source exported for unit/static checks. */
 export const NOCTILUCENT_CLOUDS_SHADER_F16_WGSL = buildNoctilucentCloudsShaderWgsl(true);
-
-function safeDestroy(resource: { destroy(): void } | null | undefined): void {
-  try {
-    resource?.destroy();
-  } catch {
-    // Ignore device-lost / double-destroy errors during teardown.
-  }
-}
 
 export interface NoctilucentCloudsPassOptions {
   readonly active?: boolean;

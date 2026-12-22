@@ -10,12 +10,12 @@ import {
   MAX_RG11B10_FLOAT,
   selectHdrRgbStorageFormat,
 } from '../device/capabilities.ts';
-import { featureLevelOf } from '../device/device.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
 import { ringAirThicknessM } from '../sky/geometry.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/octahedral.ts';
 import probeBodyWgsl from './probe.wgsl?raw';
+import { allocateProbeMips } from './probe-mips.ts';
 
 export const PROBE_SIZE = 256;
 export const PROBE_MIPS = 5;
@@ -300,18 +300,13 @@ export class ReflectionProbe {
       typeof GPUBufferUsage !== 'undefined'
         ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
         : 0x0040 | 0x0008;
-    const compat = featureLevelOf(device) === 'compatibility';
-    const probeTexUsage =
-      typeof GPUTextureUsage !== 'undefined'
-        ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING
-        : 0x04 | 0x08;
     const dummySkyUsage =
       typeof GPUTextureUsage !== 'undefined'
         ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
         : 0x04 | 0x02;
     const probeFormat = selectHdrRgbStorageFormat(device);
     let activeFormat: HdrRgbStorageFormat = probeFormat;
-    let texture: GPUTexture | null = null;
+    let alloc: ReturnType<typeof allocateProbeMips> | undefined;
     let dummySkyTex: GPUTexture | null = null;
     try {
       const buildPipelinesForFormat = (fmt: HdrRgbStorageFormat) => {
@@ -348,32 +343,6 @@ export class ReflectionProbe {
         return { filterLayout, bakePipeline, filterPipeline };
       };
 
-      const allocateProbeTexture = (fmt: HdrRgbStorageFormat) => {
-        const tex = device.createTexture({
-          label: 'reflections.probe',
-          size: { width: PROBE_SIZE, height: PROBE_SIZE },
-          mipLevelCount: PROBE_MIPS,
-          format: fmt,
-          usage: probeTexUsage | (compat ? GPUTextureUsage.COPY_DST : 0),
-        });
-        const allView = tex.createView({
-          label: 'reflections.probe.all',
-          baseMipLevel: 0,
-          mipLevelCount: PROBE_MIPS,
-        });
-        const mipViews: GPUTextureView[] = [];
-        for (let m = 0; m < PROBE_MIPS; m++) {
-          mipViews.push(
-            tex.createView({
-              label: `reflections.probe.mip${m}`,
-              baseMipLevel: m,
-              mipLevelCount: 1,
-            }),
-          );
-        }
-        return { tex, allView, mipViews };
-      };
-
       this.sampler = device.createSampler({
         label: 'reflections.probe.sampler',
         magFilter: 'linear',
@@ -408,47 +377,28 @@ export class ReflectionProbe {
       this.#dummySkyView = dummySkyTex.createView();
 
       let builtPipes: ReturnType<typeof buildPipelinesForFormat>;
-      let alloc: ReturnType<typeof allocateProbeTexture>;
       if (probeFormat !== PROBE_FALLBACK_FORMAT) {
         try {
-          alloc = allocateProbeTexture(probeFormat);
-          texture = alloc.tex;
+          alloc = allocateProbeMips(device, probeFormat, PROBE_SIZE, PROBE_MIPS);
           builtPipes = buildPipelinesForFormat(probeFormat);
         } catch {
-          texture?.destroy();
-          texture = null;
+          alloc?.tex.destroy();
+          alloc?.oddMips?.destroy();
+          alloc = undefined;
           activeFormat = PROBE_FALLBACK_FORMAT;
-          alloc = allocateProbeTexture(PROBE_FALLBACK_FORMAT);
-          texture = alloc.tex;
+          alloc = allocateProbeMips(device, PROBE_FALLBACK_FORMAT, PROBE_SIZE, PROBE_MIPS);
           builtPipes = buildPipelinesForFormat(PROBE_FALLBACK_FORMAT);
         }
       } else {
-        alloc = allocateProbeTexture(PROBE_FALLBACK_FORMAT);
-        texture = alloc.tex;
+        alloc = allocateProbeMips(device, PROBE_FALLBACK_FORMAT, PROBE_SIZE, PROBE_MIPS);
         builtPipes = buildPipelinesForFormat(PROBE_FALLBACK_FORMAT);
       }
 
       this.format = activeFormat;
       this.texture = alloc.tex;
       this.view = alloc.allView;
-      // Compatibility dispatches cannot bind two different views of one texture.
-      // Alternate textures so each filter still reads exactly the preceding level.
-      if (compat) {
-        this.#oddMips = device.createTexture({
-          label: 'reflections.probe.odd',
-          size: [PROBE_SIZE >> 1, PROBE_SIZE >> 1],
-          mipLevelCount: PROBE_MIPS - 1,
-          format: activeFormat,
-          usage: probeTexUsage | GPUTextureUsage.COPY_SRC,
-        });
-      }
-      for (let m = 0; m < alloc.mipViews.length; m++) {
-        this.#mipViews.push(
-          this.#oddMips && m % 2 === 1
-            ? this.#oddMips.createView({ baseMipLevel: m - 1, mipLevelCount: 1 })
-            : (alloc.mipViews[m] as GPUTextureView),
-        );
-      }
+      this.#oddMips = alloc.oddMips;
+      this.#mipViews.push(...alloc.mipViews);
       const { filterLayout, bakePipeline, filterPipeline } = builtPipes;
       this.#sharedLayout = filterLayout;
       this.#bakePipeline = bakePipeline;
@@ -471,13 +421,13 @@ export class ReflectionProbe {
         );
       }
     } catch (err) {
-      this.#oddMips?.destroy();
+      alloc?.oddMips?.destroy();
       dummySkyTex?.destroy();
       for (const u of this.#uniforms) u.destroy();
       this.#uniforms.length = 0;
       this.#filterBindGroups.length = 0;
       this.#mipViews.length = 0;
-      texture?.destroy();
+      alloc?.tex.destroy();
       throw err;
     }
   }
