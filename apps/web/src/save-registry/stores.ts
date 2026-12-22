@@ -327,6 +327,13 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'day-thread',
+    `${WEB}/day-thread`,
+    'The last fire lit and grove planted, where they are, and when this browser was last here',
+    [local('arcward.day-thread.v1')],
+  ),
+  entry(
+    'progress',
     'arrived',
     `${WEB}/ring-real-time`,
     'That this browser has opened a ring before (only the first arrival opens on first light)',

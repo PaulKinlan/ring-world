@@ -342,11 +342,13 @@ export class AtmosphereHifiApplyPass implements RenderPass {
       res.froxelMaxDistM > 0 &&
       Math.hypot(2.2 * R, ring.widthM) <= res.froxelMaxDistM * 0.9;
 
+    // The depth view actually bound: the copy on a compatibility device (#7359).
+    const depthBound = sceneDepthView(device, ctx.depthView);
     const sharedInvalid =
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundParamsBuffer !== res.paramsBuffer ||
-      this.#boundDepthView !== ctx.depthView ||
+      this.#boundDepthView !== depthBound ||
       this.#boundSkyView !== res.skyView ||
       this.#boundLutSampler !== res.lutSampler;
 
@@ -374,7 +376,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
           entries: [
             { binding: 0, resource: { buffer: ctx.frameUniforms } },
             { binding: 1, resource: { buffer: res.paramsBuffer } },
-            { binding: 2, resource: sceneDepthView(device, ctx.depthView) },
+            { binding: 2, resource: depthBound },
             { binding: 3, resource: res.froxelView },
             { binding: 4, resource: res.skyView },
             { binding: 5, resource: res.lutSampler },
@@ -382,7 +384,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
         });
         this.#boundFrameUniforms = ctx.frameUniforms;
         this.#boundParamsBuffer = res.paramsBuffer;
-        this.#boundDepthView = ctx.depthView;
+        this.#boundDepthView = depthBound;
         this.#boundFroxelView = res.froxelView;
         this.#boundSkyView = res.skyView;
         this.#boundLutSampler = res.lutSampler;

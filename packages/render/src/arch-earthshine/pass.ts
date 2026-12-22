@@ -5,6 +5,7 @@
 // automatic `shader-f16` + `f32` fallback, strictly open-sky reversed-Z depth gating, 0-draw fast-skips
 // on daylight (un-eclipsed)/closed cylinders/vacuum/wrecked/zero-viewport/disabled,
 // zero per-frame allocations, and exact 0-byte `reducedMotion` freeze.
+
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -12,11 +13,17 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
+import { featureLevelOf } from '../device/device.ts';
 import {
   applySharedColorViewport,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl } from '../wgsl/index.ts';
@@ -180,11 +187,7 @@ export class ArchEarthshinePass implements RenderPass {
             visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          {
-            binding: 2,
-            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
-            texture: { sampleType: 'depth' },
-          },
+          sceneDepthLayoutEntry(device, 2, SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT),
         ],
       });
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -222,7 +225,7 @@ export class ArchEarthshinePass implements RenderPass {
         const code = enableF16 ? ARCH_EARTHSHINE_SHADER_F16_WGSL : ARCH_EARTHSHINE_SHADER_WGSL;
         const module = device.createShaderModule({
           label: enableF16 ? 'arch-earthshine.f16' : 'arch-earthshine',
-          code,
+          code: adaptSceneDepthWgsl(code, featureLevelOf(device), ['depthTex']),
         });
         const depthlessDesc: GPURenderPipelineDescriptor = {
           label: 'arch-earthshine',
@@ -325,11 +328,7 @@ export class ArchEarthshinePass implements RenderPass {
             visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          {
-            binding: 2,
-            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
-            texture: { sampleType: 'depth' },
-          },
+          sceneDepthLayoutEntry(device, 2, SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT),
         ],
       });
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -345,7 +344,11 @@ export class ArchEarthshinePass implements RenderPass {
       const buildSync = (enableF16: boolean) => {
         const module = device.createShaderModule({
           label: enableF16 ? 'arch-earthshine.f16' : 'arch-earthshine',
-          code: enableF16 ? ARCH_EARTHSHINE_SHADER_F16_WGSL : ARCH_EARTHSHINE_SHADER_WGSL,
+          code: adaptSceneDepthWgsl(
+            enableF16 ? ARCH_EARTHSHINE_SHADER_F16_WGSL : ARCH_EARTHSHINE_SHADER_WGSL,
+            featureLevelOf(device),
+            ['depthTex'],
+          ),
         });
         return {
           depthlessPipe: device.createRenderPipeline({
@@ -508,7 +511,7 @@ export class ArchEarthshinePass implements RenderPass {
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
-          { binding: 2, resource: ctx.depthView },
+          { binding: 2, resource: sceneDepthView(device, ctx.depthView) },
         ],
       });
       this.#boundFrameUniforms = ctx.frameUniforms;

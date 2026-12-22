@@ -40,6 +40,8 @@ const NOT_A_SETTING: Readonly<Record<string, string>> = {
     'surface A/B comparison within an active biosphere, not an independent province-mutations flag (#6543)',
   'scenery-high-only':
     'worker-only sentinel `startSkeleton` adds itself; a user never sets it (#5008)',
+  'compat-level-render':
+    'render-only sentinel that starts the renderer at the WebGPU compatibility level (#7359); the page adds it itself when only a compatibility adapter exists, and the setting is the page flag `compat-level` (#7360)',
   'wb-trees-only': 'read only by the trees workbench worker, a developer tool with no page',
   'hiz-cull':
     'staged worker flag (`@arcward/render` `frame/nextgen-hooks.ts`, #5376); follow-up web flag PR removes this entry after #5557/#5560 land',

@@ -1,6 +1,7 @@
 // Pass slot discovery, two-stage concurrent init, ring reconciliation, flag/state sync, and fault guards.
 import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { gpuErrorScope, obs } from '@arcward/obs';
+import { compatDepthCopyEntry, selectCompatSlots } from '../compat-level/index.ts';
 import { isDeviceLossError } from '../device/device.ts';
 import { MAX_SEGMENTS } from '../device/gpu-timer.ts';
 import {
@@ -29,7 +30,12 @@ import { isFrameGatePass, PASS_INIT_CONCURRENCY, type RendererState } from './re
 
 /** Ensures lazy pass slot list has been discovered/populated once. */
 export function ensureRendererSlots(state: RendererState): readonly PassSlot[] {
-  state.slots ??= discoverLazyPasses().map(lazySlot);
+  if (!state.slots) {
+    const slots: PassSlot[] = discoverLazyPasses().map(lazySlot);
+    // A compatibility device copies scene depth for the passes that read it (#7358, #7359).
+    if (state.opts.featureLevel === 'compatibility') slots.push(lazySlot(compatDepthCopyEntry()));
+    state.slots = slots;
+  }
   return state.slots;
 }
 
@@ -37,6 +43,12 @@ export function ensureRendererSlots(state: RendererState): readonly PassSlot[] {
 export function candidateRendererSlots(state: RendererState, ring: RingSpec | null): PassSlot[] {
   const all = ensureRendererSlots(state);
   const flags = state.ecology.flags;
+  // Only a renderer asked for the compatibility level selects its list; a device is a
+  // compatibility device only when that level was asked for, except in the audit harness
+  // (`device/compat-audit.ts`), which runs other passes on one on purpose.
+  if (state.opts.featureLevel === 'compatibility') {
+    return selectCompatSlots(all, flags, ring, state.gpu?.device.limits);
+  }
   return all.filter((s) => s.meta === undefined || isPassEnabled(s.meta, flags, ring));
 }
 

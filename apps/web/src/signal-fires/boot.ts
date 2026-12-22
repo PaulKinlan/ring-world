@@ -5,9 +5,10 @@
 import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
-import type { FireRejectReason } from '@arcward/sim';
+import type { FireOutcome, FireRejectReason } from '@arcward/sim';
 import { heightAt } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { announceFire } from '../day-thread/marks.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { type FireStorage, fireReasonText, formatTimeLeft, SignalFiresModel } from './model.ts';
 import { mountSignalFiresPanel, type SignalFiresPanel } from './panel.ts';
@@ -44,12 +45,20 @@ export interface AttachSignalFiresOptions {
   readonly pollIntervalMs?: number;
   /** Opens the panel disclosure immediately on attach. */
   readonly startOpen?: boolean;
+  /** Draws saved fires without showing the panel until something opens it. */
+  readonly startHidden?: boolean;
+  /** Asked once, when there is first a fire to draw and no `renderPort` was given. */
+  readonly openRenderPort?: () => MessagePort | null;
 }
 
 export interface SignalFiresController {
   /** Runs the once-a-second update now. */
   refresh(): void;
   setOpen(open?: boolean): void;
+  /** Solo only: lights a fire on the ground at a place. */
+  lightAt(pos: RingPos): FireOutcome;
+  /** Solo only: feeds a fire by id. */
+  feed(id: string): FireOutcome;
   /** Polls shared fires from the collector immediately when on a shared world. */
   pollShared(): Promise<boolean>;
   stop(): void;
@@ -79,7 +88,8 @@ export function attachSignalFires(
   const doc = opts.doc ?? globalThis.document;
   const now = opts.now ?? (() => Date.now() / 1000);
   const storage = opts.storage === undefined ? localStorageOrNull() : opts.storage;
-  const sender: SignalFiresSender | null =
+  let portAsked = false;
+  let sender: SignalFiresSender | null =
     opts.renderSender ?? (opts.renderPort ? createSignalFiresSender(opts.renderPort) : null);
 
   let stopped = false;
@@ -164,6 +174,11 @@ export function attachSignalFires(
     const rows = model.rows(here, t);
     panel.update({ atFire: rows[0]?.canFeed === true, rows });
 
+    if (!sender && !portAsked && rows.length > 0 && opts.openRenderPort) {
+      portAsked = true;
+      const port = opts.openRenderPort();
+      if (port) sender = createSignalFiresSender(port);
+    }
     if (!sender) return;
     const moved =
       syncedPos === null ||
@@ -179,6 +194,22 @@ export function attachSignalFires(
   };
   refreshNow = refresh;
 
+  const refuse = (reason: FireRejectReason): FireOutcome => ({ ok: false, reason, fire: null });
+  const lightAt = (pos: RingPos): FireOutcome => {
+    if (stopped || !model || shared.isShared) return refuse('invalid-pos');
+    const out = model.light(groundAt(pos), now());
+    if (out.ok) announceFire(model.ringKey, out.fire);
+    refresh();
+    return out;
+  };
+  const feed = (id: string): FireOutcome => {
+    if (stopped || !model || shared.isShared) return refuse('unknown-fire');
+    const out = model.feed(id, now());
+    if (out.ok) announceFire(model.ringKey, out.fire);
+    refresh();
+    return out;
+  };
+
   const panel: SignalFiresPanel = mountSignalFiresPanel(doc, {
     onLight() {
       const at = pose();
@@ -186,10 +217,9 @@ export function attachSignalFires(
       const targetModel = model;
       const here = groundAt(at);
       if (!shared.isShared) {
-        const out = targetModel.light(here, now());
+        const out = lightAt(at);
         panel.say(out.ok ? 'Fire lit. It burns for 12 hours.' : fireReasonText(out.reason));
         obs.event('signal-fires.light', { ok: out.ok, reason: out.reason ?? 'none' });
-        refresh();
         return;
       }
       if (lighting) return;
@@ -243,6 +273,7 @@ export function attachSignalFires(
       }
       if (!shared.isShared || !targetModel.isSharedFire(fire.id)) {
         const out = targetModel.feed(fire.id, t);
+        if (out.ok && !shared.isShared) announceFire(targetModel.ringKey, out.fire);
         panel.say(
           out.ok && out.fire
             ? `Fed. ${formatTimeLeft(out.fire.burnsOutAtS - t)}.`
@@ -293,8 +324,10 @@ export function attachSignalFires(
 
   useRing(app.spec);
   refresh();
+  if (opts.startHidden) panel.root.hidden = true;
   const setOpen = (open = true): void => {
     if (stopped) return;
+    if (open) panel.root.hidden = false;
     panel.setOpen(open);
   };
   if (opts.startOpen) setOpen(true);
@@ -314,6 +347,8 @@ export function attachSignalFires(
   return {
     refresh,
     setOpen,
+    lightAt,
+    feed,
     pollShared() {
       return shared.pollNow();
     },

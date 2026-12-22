@@ -1,11 +1,25 @@
 // Pooled half-resolution target and bilateral depth-aware composite helper for CavesLightingPass.
+import { featureLevelOf } from '../device/device.ts';
 import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import cavesLightingCompositeWgsl from './composite.wgsl?raw';
 
 const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_TEXTURE_BINDING = 0x04;
 const GPU_USAGE_RENDER_ATTACHMENT = 0x10;
+
+/** Both the lighting and composite stages use depth derivatives for edge rejection. */
+export function adaptCavesShader(device: GPUDevice, code: string): string {
+  const level = featureLevelOf(device);
+  // Compatibility supports the default derivative precision, not explicit fine derivatives.
+  if (level === 'compatibility') code = code.replace(/\b(dpdx|dpdy)Fine\(/g, '$1(');
+  return adaptSceneDepthWgsl(code, level, ['depthTex']);
+}
 
 /** Minimum target pixel area above which standalone `CavesLightingPass` renders half-res (`> 720p`). */
 const HALF_RES_AREA_THRESHOLD = 1280 * 720;
@@ -89,7 +103,7 @@ export class HalfResCompositeState {
         label: 'caves-lighting-composite',
         layout: info.compLayout,
         entries: [
-          { binding: 0, resource: depthView },
+          { binding: 0, resource: sceneDepthView(device, depthView) },
           { binding: 1, resource: info.view },
           { binding: 2, resource: this.#compSampler },
         ],
@@ -161,7 +175,7 @@ export class HalfResCompositeState {
         device.createBindGroupLayout({
           label: 'caves-lighting-composite',
           entries: [
-            { binding: 0, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
+            sceneDepthLayoutEntry(device, 0, GPU_STAGE_FRAGMENT),
             { binding: 1, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'float' } },
             { binding: 2, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
           ],
@@ -181,7 +195,7 @@ export class HalfResCompositeState {
         this.#compModule ??
         device.createShaderModule({
           label: 'caves-lighting-composite',
-          code: CAVES_LIGHTING_COMPOSITE_SHADER_WGSL,
+          code: adaptCavesShader(device, CAVES_LIGHTING_COMPOSITE_SHADER_WGSL),
         });
       const compPipeline = device.createRenderPipeline({
         label: 'caves-lighting-composite',

@@ -24,6 +24,7 @@ import {
 } from '@arcward/core';
 import { flushObs, initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
 import { SnapshotReader } from '@arcward/transport';
+import { COMPAT_LEVEL_FLAG } from './compat-level/list.ts';
 import { NoWebGpuError, safeDestroyRenderer, safeDestroyRendererAsync } from './device/device.ts';
 import { FRAME_INTERVAL_METRIC, FrameIntervalMeter } from './frame/interval.ts';
 import { nextGenOptionsFromFlags } from './frame/nextgen-hooks.ts';
@@ -534,6 +535,8 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         canvas: m.canvas,
         flags,
         ...nextGenOptionsFromFlags(flags),
+        // The compatibility level (#7359): the page asks for it when only a compatibility adapter exists.
+        ...(flags.has(COMPAT_LEVEL_FLAG) ? { featureLevel: 'compatibility' as const } : {}),
         quality: m.quality,
         ...(initPreset ? { preset: initPreset } : {}),
         outputRange: outputRangeFor(m.outputRange, m.quality, initPreset),

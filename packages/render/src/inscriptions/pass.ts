@@ -1,5 +1,6 @@
 // Auto-discovered OBB glyph inscription decal pass (`?flags=lore-decoder`, order 255, #1347).
 // Zero allocations inside `encode()`, TAA dynamic-resolution safe, and zero-draw skip when empty.
+
 import {
   type FrameContext,
   floorMod,
@@ -9,7 +10,13 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
+import { featureLevelOf, safeDestroyRenderer as safeDestroy } from '../device/device.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
 import { buildFallbackGlyphScript, rasterizeGlyphAtlasInto } from './atlas.ts';
@@ -223,7 +230,7 @@ export class InscriptionPass implements RenderPass {
             visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'read-only-storage' },
           },
-          { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
+          sceneDepthLayoutEntry(device, 2, GPU_STAGE_FRAGMENT),
           {
             binding: 3,
             visibility: GPU_STAGE_FRAGMENT,
@@ -245,7 +252,11 @@ export class InscriptionPass implements RenderPass {
       ): Promise<{ mod: GPUShaderModule; pipeline: GPURenderPipeline }> => {
         const mod = device.createShaderModule({
           label: useF16 ? 'inscriptions-f16' : 'inscriptions',
-          code: useF16 ? INSCRIPTIONS_SHADER_F16_WGSL : INSCRIPTIONS_SHADER_WGSL,
+          code: adaptSceneDepthWgsl(
+            useF16 ? INSCRIPTIONS_SHADER_F16_WGSL : INSCRIPTIONS_SHADER_WGSL,
+            featureLevelOf(device),
+            ['depthTex'],
+          ),
         });
         const pipelineDesc: GPURenderPipelineDescriptor = {
           label: useF16 ? 'inscriptions-f16' : 'inscriptions',
@@ -332,18 +343,10 @@ export class InscriptionPass implements RenderPass {
       });
 
       if (this.#initToken !== token || this.#destroyed) {
-        try {
-          decalBuffer.destroy();
-        } catch {}
-        try {
-          paramsBuffer.destroy();
-        } catch {}
-        try {
-          atlasTex.destroy();
-        } catch {}
-        try {
-          fallbackNrTex.destroy();
-        } catch {}
+        safeDestroy(decalBuffer);
+        safeDestroy(paramsBuffer);
+        safeDestroy(atlasTex);
+        safeDestroy(fallbackNrTex);
         return;
       }
 
@@ -371,18 +374,10 @@ export class InscriptionPass implements RenderPass {
       this.stats.lastUploadedBytes = 0;
       this.usingF16 = useF16;
     } catch (err) {
-      try {
-        decalBuffer?.destroy();
-      } catch {}
-      try {
-        paramsBuffer?.destroy();
-      } catch {}
-      try {
-        atlasTex?.destroy();
-      } catch {}
-      try {
-        fallbackNrTex?.destroy();
-      } catch {}
+      safeDestroy(decalBuffer);
+      safeDestroy(paramsBuffer);
+      safeDestroy(atlasTex);
+      safeDestroy(fallbackNrTex);
       throw err;
     }
   }
@@ -619,7 +614,7 @@ export class InscriptionPass implements RenderPass {
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: this.#decalBuffer } },
-          { binding: 2, resource: ctx.depthView },
+          { binding: 2, resource: sceneDepthView(this.#device, ctx.depthView) },
           { binding: 3, resource: activeNrView },
           { binding: 4, resource: this.#atlasView },
           { binding: 5, resource: this.#atlasSampler },
@@ -740,18 +735,10 @@ export class InscriptionPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
-    try {
-      this.#decalBuffer?.destroy();
-    } catch {}
-    try {
-      this.#paramsBuffer?.destroy();
-    } catch {}
-    try {
-      this.#atlasTex?.destroy();
-    } catch {}
-    try {
-      this.#fallbackNrTex?.destroy();
-    } catch {}
+    safeDestroy(this.#decalBuffer);
+    safeDestroy(this.#paramsBuffer);
+    safeDestroy(this.#atlasTex);
+    safeDestroy(this.#fallbackNrTex);
     this.#decalBuffer = null;
     this.#paramsBuffer = null;
     this.#atlasTex = null;

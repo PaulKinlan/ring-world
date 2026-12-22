@@ -180,12 +180,14 @@ export class ShadowResources {
       // count and a level count of zero in the uniforms, `shadowAt` never samples them.
       noCascades = device.createTexture({
         label: 'no cascades',
+        textureBindingViewDimension: '2d-array',
         size: { width: 1, height: 1, depthOrArrayLayers: 1 },
         format: SHADOW_MAP_FORMAT,
         usage: texBindingRender,
       });
       noHf = device.createTexture({
         label: 'no height-field shadow',
+        textureBindingViewDimension: '2d-array',
         size: { width: 1, height: 1, depthOrArrayLayers: 1 },
         format: HF_SHADOW_FORMAT,
         usage: texBindingCopyDst,

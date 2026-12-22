@@ -51,6 +51,7 @@ import {
   stepAtlas,
   wrapAtlasAbsS,
 } from './state.ts';
+import { ATLAS_REACH_FLAG, invokeAtlasSurveyHook } from './survey-hook.ts';
 import { system as atlasSystem } from './system.ts';
 
 type AtlasOutMessage = Extract<SimToMain, { type: 'discovery' | 'atlas' }>;
@@ -147,6 +148,46 @@ describe('sim-atlas', () => {
       expect(discoveries[0].entry.atMs).toBe(1_700_000_000_016);
     }
     expect(getWorldAtlas(world)?.sectorsVisited).toBe(1);
+  });
+
+  it('looks nothing up while the player speeds past, and does once they slow down', () => {
+    const ring = makeRing();
+    const peak = makeFeature();
+    const fake = fakeSource([peak]);
+    const world = createWorld([ATLAS_REACH_FLAG]);
+    setWorldFeatureSource(world, fake.source);
+    setRing(world, ring, { ts0: 10_000, s: 0, u: 0, h: 101 }, [0, 0]);
+    setMode(world, 'fly');
+    for (let i = 0; i < 200; i++) {
+      world.view.pos.ts0 = 10_000 - i * 20;
+      stepAtlas(world);
+    }
+    expect(fake.calls).toBeLessThanOrEqual(4);
+    world.view.pos.ts0 = 10;
+    world.view.pos.s = 12;
+    stepAtlas(world);
+    stepAtlas(world);
+    expect(
+      getWorldAtlas(world)
+        ?.snapshot()
+        .entries.map((e) => e.how),
+    ).toEqual(['arrived']);
+  });
+
+  it('leaves the arch alone in a survey when only `atlas-reach` is on', () => {
+    const ring = makeRing();
+    const peak = makeFeature({ pos: { ts0: 11, s: 0, u: 0, h: 100 } });
+    const eye = { ts0: 10, s: 0, u: 0, h: 100 };
+    const survey = (flag: string, kind: SurveyResult['kind']) => {
+      const world = createWorld([flag]);
+      setWorldFeatureSource(world, fakeSource([peak]).source);
+      setRing(world, ring, eye, [0, 0]);
+      const view = { pos: eye, yaw: 0, pitch: 0 };
+      return invokeAtlasSurveyHook(world, ring, { kind }, peak.pos, 64, view);
+    };
+    expect(survey(ATLAS_REACH_FLAG, 'ground')?.entry.how).toBe('surveyed');
+    expect(survey(ATLAS_REACH_FLAG, 'arch')).toBeNull();
+    expect(survey(SIM_ATLAS_FLAG, 'arch')?.entry.how).toBe('surveyed');
   });
 
   it('does not count flying over a feature at height as arriving', () => {
