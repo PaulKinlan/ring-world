@@ -3,7 +3,6 @@
   "apps/collector/src/test/worker.ts": 1,
   "apps/web/dev/serve.test.ts": 1,
   "apps/web/src/bench/settle.ts": 1,
-  "apps/web/src/flags/instant-class-switch.browser.test.ts": 2,
   "apps/web/src/glass-hud/glass-hud.browser.test.ts": 1,
   "apps/web/src/live-presence/net-worker.browser.test.ts": 1,
   "apps/web/src/mobile/integration.browser.test.ts": 1,

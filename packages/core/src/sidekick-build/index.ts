@@ -94,6 +94,10 @@ export type SidekickBuildJobMessage = {
   type: 'sidekickBuildJob';
   job: Pick<BuildJob, 'id' | 'taskId' | 'ownerId' | 'sidekick'>;
   step: Extract<BuildStep, { kind: 'place' | 'modify' }>;
+  /** Solo modify only. The page echoes the original build id and current live receipt ids
+   * under the same task, with a fresh command id. Sim must match the committed instance
+   * or refuse; never resolve @selected for this command. Not a model-supplied step field. */
+  readonly refineOf?: { readonly jobId: string; readonly partIds: readonly number[] };
 };
 
 /** Design 77 §7. One sim commit delta, with the same identity as its enclosing state.
