@@ -16,18 +16,18 @@ import {
 } from '@arcward/core';
 
 /** Seconds from the ground to the top of the arc. */
-export const CLIMB_S = 9;
+const CLIMB_S = 9;
 /** Seconds spent at the top. */
-export const CRUISE_S = 2;
+const CRUISE_S = 2;
 /** Seconds from the top to the ground: slower than the climb, so the land has time to load. */
-export const DESCENT_S = 12;
+const DESCENT_S = 12;
 /** Seconds standing at the new place before the camera turns back. */
-export const SETTLE_S = 1.8;
+const SETTLE_S = 1.8;
 /** Shortest and longest turn to face the start. */
-export const LOOK_BACK_MIN_S = 2.5;
-export const LOOK_BACK_MAX_S = 7;
+const LOOK_BACK_MIN_S = 2.5;
+const LOOK_BACK_MAX_S = 7;
 /** Seconds between keyframes: the sim draws straight lines between them. */
-export const KEYFRAME_S = 0.1;
+const KEYFRAME_S = 0.1;
 
 /** The flight never goes higher than this part of the radius, so it never meets the star. */
 const MAX_TOP_FRACTION = 0.42;

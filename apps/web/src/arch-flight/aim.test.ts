@@ -69,12 +69,9 @@ describe('landing', () => {
   it('sets the player on dry ground near the place, all round the ring', () => {
     const ctx = ringContext(spec);
     let walked = 0;
-    let slowest = 0;
     for (let i = 0; i < 12; i++) {
       const target = fromAbsS((i / 12) * C, C, ((i % 5) / 5 - 0.4) * spec.widthM, 0);
-      const t = performance.now();
       const land = planLanding(spec, ctx, target, spec.radiusM);
-      slowest = Math.max(slowest, performance.now() - t);
       if (land.mode === 'walk') {
         walked++;
         expect(land.pos.h).toBeGreaterThan(ctx.waterLevelM);
@@ -84,7 +81,6 @@ describe('landing', () => {
       expect(off).toBeLessThan(spec.radiusM * 0.041);
       expect(placeName(spec, ctx, land.pos).length).toBeGreaterThan(0);
     }
-    console.info(`landings on foot: ${walked} of 12, slowest plan ${slowest.toFixed(1)} ms`);
     expect(walked).toBeGreaterThan(10);
   });
 });

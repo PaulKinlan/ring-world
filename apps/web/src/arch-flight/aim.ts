@@ -13,11 +13,11 @@ import { sectorOf } from '../world.ts';
 import { absS, directionTo } from './path.ts';
 
 /** Below this the player is looking at the horizon, not up at the arch. */
-export const MIN_PITCH_RAD = 0.14;
+const MIN_PITCH_RAD = 0.14;
 /** A far part of the arch is a few pixels wide, so an aim this close to it counts. */
-export const SNAP_RAD = 0.07;
+const SNAP_RAD = 0.07;
 /** An aim this close to the place the last flight began means that place. */
-export const HOME_SNAP_RAD = 0.05;
+const HOME_SNAP_RAD = 0.05;
 /** Aim at the edge of the band lands this far in, as a part of the half width. */
 const EDGE_FRACTION = 0.8;
 /** A shore this close to the aim, seen from where the player stands, will do for a landing. */
@@ -158,7 +158,7 @@ export function groundUnder(spec: RingSpec, ctx: RingContext, eye: RingPos): num
   return Math.min(c.heightM, eye.h - 1);
 }
 
-export interface ScreenPoint {
+interface ScreenPoint {
   readonly x: number;
   readonly y: number;
 }

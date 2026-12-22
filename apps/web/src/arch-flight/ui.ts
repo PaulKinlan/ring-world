@@ -3,11 +3,11 @@
 
 const STYLE_ID = 'aw-arch-flight-style';
 
-export const ARCH_FLIGHT_CSS = `
+const ARCH_FLIGHT_CSS = `
 .aw-af { position: fixed; inset: 0; z-index: var(--aw-z-hud-world, 9); pointer-events: none;
   color: #fff; font: 500 14px/1.35 system-ui, -apple-system, sans-serif;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75); }
-.aw-af [hidden] { display: none !important; }
+.aw-af [hidden] { display: none; }
 .aw-af-offer { position: absolute; left: 50%; top: calc(50% + 34px); transform: translateX(-50%);
   display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 32px); padding: 7px 14px 7px 8px;
   border: 0; border-radius: 999px; background: rgba(10, 13, 20, 0.55); color: inherit; font: inherit;
@@ -38,6 +38,7 @@ export const ARCH_FLIGHT_CSS = `
 }
 @media (forced-colors: active) {
   .aw-af-offer, .aw-af-skip { background: ButtonFace; color: ButtonText; border: 1px solid ButtonBorder; }
+  .aw-af-offer:focus-visible, .aw-af-skip:focus-visible { outline-color: Highlight; }
   .aw-af-line { background: Canvas; color: CanvasText; }
   .aw-af-home { border-color: Highlight; box-shadow: none; }
 }
@@ -50,7 +51,7 @@ export interface Offer {
   readonly key: string;
 }
 
-export interface ArchFlightUi {
+interface ArchFlightUi {
   readonly root: HTMLElement;
   setOffer(offer: Offer | null): void;
   /** How far through the hold the player is, 0 to 1. */
