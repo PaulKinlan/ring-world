@@ -1,5 +1,8 @@
 import type { BuildJob } from '@arcward/core';
 
+type CardJob = BuildJob & { refinement?: string };
+type CardUpdate = Omit<CardJob, 'request'>;
+
 interface JobOptions {
   panel: HTMLDialogElement;
   flags: readonly string[];
@@ -56,7 +59,7 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
 
   // Live jobs beyond six cards wait here (latest state kept) and get a card once a slot frees.
   // Live cards are never dropped: each holds its job's Stop and later Undo.
-  const overflow = new Map<string, BuildJob>();
+  const overflow = new Map<string, CardJob>();
   // Each finished card asks for one promote() once it has been on screen for SEEN_MS.
   const timers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -66,7 +69,7 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
     promote();
   }
 
-  function show(job: BuildJob) {
+  function show(job: CardJob) {
     const card = createCard(job);
     card.render(job);
     cards.set(job.id, card);
@@ -128,10 +131,11 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
       seen: false,
       timer: undefined as ReturnType<typeof setTimeout> | undefined,
       phase: 'waiting' as BuildJob['phase'],
-      render({ phase, partsPlaced: placed, stepsSkipped }: Omit<BuildJob, 'request'>) {
+      render({ phase, partsPlaced: placed, stepsSkipped, refinement }: CardUpdate) {
         card.phase = phase;
-        if (status.textContent !== phases[phase]) status.textContent = phases[phase];
         const done = phase === 'done';
+        const summary = done && refinement ? `${phases[phase]} · ${refinement}` : phases[phase];
+        if (status.textContent !== summary) status.textContent = summary;
         const hint = done && placed > 0 ? " Say 'undo that' to take it down." : '';
         const skipped = stepsSkipped
           ? ` ${stepsSkipped} ${stepsSkipped === 1 ? 'step' : 'steps'} skipped.`
@@ -186,7 +190,7 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
       if (overflow.size === 0 && makeRoom()) show(job);
       else overflow.set(id, job);
     },
-    update(job: Omit<BuildJob, 'request'>) {
+    update(job: CardUpdate) {
       if (job.ownerId !== ownerId || job.sidekick !== sidekick) return;
       const waiting = overflow.get(job.id);
       if (waiting) {
