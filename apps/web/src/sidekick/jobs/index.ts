@@ -7,6 +7,7 @@ interface JobOptions {
   sidekick: string;
   onStop(id: string): void;
   onUndo(id: string): void;
+  renderCost?(job: BuildJob): HTMLElement | undefined;
 }
 
 const phases = {
@@ -42,7 +43,15 @@ const css = `
 const SEEN_MS = 6400;
 
 /** One list per owner session. Only enqueue from local input, never from worker progress. */
-export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onUndo }: JobOptions) {
+export function mountSidekickJobs({
+  panel,
+  flags,
+  ownerId,
+  sidekick,
+  onStop,
+  onUndo,
+  renderCost,
+}: JobOptions) {
   const doc = panel.ownerDocument;
   const style = doc.createElement('style');
   style.textContent = css;
@@ -98,7 +107,8 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
     }
   }
 
-  function createCard({ id, taskId, request }: BuildJob) {
+  function createCard(job: BuildJob) {
+    const { id, taskId, request } = job;
     const row = doc.createElement('li');
     const details = doc.createElement('div');
     const words = doc.createElement('p');
@@ -108,6 +118,8 @@ export function mountSidekickJobs({ panel, flags, ownerId, sidekick, onStop, onU
     status.setAttribute('aria-live', 'polite');
     const count = doc.createElement('span');
     details.append(words, status, count);
+    const cost = renderCost?.(job);
+    if (cost) details.append(cost);
     const action = doc.createElement('button');
     action.type = 'button';
     row.append(details);

@@ -117,7 +117,9 @@ it('mounts cost once per visible job even for identical requests and promoted ca
   });
   for (let i = 0; i < 7; i++) jobs.enqueue(job(String(i), 'Build a tower'));
   const costs = () =>
-    [...panel.querySelectorAll('li > div')].map((details) => details.querySelector('small')?.textContent);
+    [...panel.querySelectorAll('li > div')].map(
+      (details) => details.querySelector('small')?.textContent,
+    );
   expect(costs()).toEqual(['task-0', 'task-1', undefined, 'task-3', 'task-4', 'task-5']);
   expect(panel.textContent).not.toContain('undefined');
   expect(rendered).toHaveLength(6);
