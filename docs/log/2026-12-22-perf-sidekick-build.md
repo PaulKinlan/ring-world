@@ -5,8 +5,13 @@ No boot import, network model call, player edits or change to the budgets.
 
 ## Run and read
 
-With the Vite game open at `/?flags=sidekick,sidekick-build`, wait for first frame, keep the
-page visible and run in DevTools:
+From the repo root run `node apps/web/src/sidekick/build-perf/run.mjs`. This builds the
+benchmark and module worker in a temporary directory and runs the paired windows in Chromium
+with both flags. It exits nonzero on a budget miss and cleans up the server, browser and build.
+
+For measurements with game telemetry, open the Vite game at `/?flags=sidekick,sidekick-build`,
+wait for first frame, keep the page visible and run in DevTools (use the standalone command
+if the dev server cannot serve the linked QuickJS Wasm asset, #7506):
 
 ```js
 await (await import('/src/sidekick/build-perf/index.ts')).runBuildBench()
@@ -23,10 +28,9 @@ Playwright Chromium 159.0.8154.6, headless Linux shared VM, 640×360, isolated p
 localhost (COOP same-origin, COEP require-corp). Built `index.ts` as the Vite 8 production
 entry with `root: 'apps/web'`, `configFile: false`, `preserveEntrySignatures: 'strict'`,
 assets under `/assets/` and invoked `runBuildBench()` with both flags. Results on 3cb7ce28e.
-For a standalone production build, supply the bundled worker from the external harness as
-`{ createWorker: () => createTrustedModuleWorker(workerUrl, 'sidekick-layout-sandbox') }`.
-The game dev page uses the sandbox's own worker factory; the benchmark does not register a
-new production worker.
+The standalone runner supplies its separately built layout worker via the sandbox's
+`createWorker` option. The game dev page uses the sandbox's own factory; the benchmark does
+not register a new production game worker.
 
 | Work | ms | Result |
 | --- | ---: | --- |
