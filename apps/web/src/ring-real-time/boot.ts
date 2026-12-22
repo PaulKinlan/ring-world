@@ -44,7 +44,7 @@ const CSS = `
   cursor:pointer;background:#fbbf24;border:1px solid #fbbf24;border-radius:999px;white-space:nowrap}
 .aw-ring-time button:hover{background:#fcd34d}
 .aw-ring-time button:focus-visible{outline:2px solid #fff;outline-offset:2px}
-html.aw-clean .aw-ring-time,body.aw-clean .aw-ring-time,body:has(.aw-ui.aw-clean) .aw-ring-time{display:none}
+html.aw-clean .aw-ring-time,.aw-clean .aw-ring-time,body.aw-clean .aw-ring-time,body:has(.aw-ui.aw-clean) .aw-ring-time{display:none}
 @media (max-height:420px){.aw-ring-time{top:calc(env(safe-area-inset-top, 0px) + 52px)}}
 @media (forced-colors: active){.aw-ring-time button:focus-visible{outline:2px solid Highlight}}
 `;

@@ -577,3 +577,19 @@ describe('shared-worlds umbrella flag (#5907)', () => {
     expect(isSharedWorldPath('/ring-world/w/amber-hollow')).toBe(false);
   });
 });
+
+describe('one sky in a shared world (design 79)', () => {
+  const realTimeAt = (pathname: string, search = ''): boolean => {
+    const opts = { location: { pathname, search } } as unknown as AppOptions;
+    sharedWorldsFlag.configure?.(opts);
+    return opts.ringRealTime === true;
+  };
+
+  it('keeps ring time on /w/ only, and not when shared worlds are off', () => {
+    expect(realTimeAt('/w/amber-hollow')).toBe(true);
+    expect(realTimeAt('/w/amber-hollow', '?t=0.4')).toBe(true);
+    expect(realTimeAt('/r/amber-hollow')).toBe(false);
+    expect(realTimeAt('/')).toBe(false);
+    expect(realTimeAt('/w/amber-hollow', '?flags=no-shared-worlds')).toBe(false);
+  });
+});

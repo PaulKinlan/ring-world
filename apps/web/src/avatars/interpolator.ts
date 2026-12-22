@@ -2,6 +2,7 @@
 // Handles circumferential `s = 0` wrap seams via `deltaPosS`, snaps teleports, prunes stale
 // peers, and enforces client-side `hideAgents` filtering.
 import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { type AvatarGesture, gestureField } from './gesture.ts';
 import {
   type AvatarActorKind,
   type AvatarBridgeItem,
@@ -94,6 +95,7 @@ interface InterpolatedTrack {
   velU: number;
   velH: number;
   accentHue?: number;
+  gesture: { readonly gesture?: AvatarGesture };
   prevTimeS: number;
   targetTimeS: number;
   lastSeenS: number;
@@ -194,6 +196,7 @@ export class WebAvatarInterpolator {
         typeof rawAccentHue === 'number' && Number.isFinite(rawAccentHue)
           ? clamp(rawAccentHue, 0, 1)
           : undefined;
+      const gesture = gestureField(own(rawItem, 'gesture'));
       const existing = this.#tracks.get(id);
       if (!existing) {
         if (this.#tracks.size >= this.#maxTracks) continue;
@@ -211,6 +214,7 @@ export class WebAvatarInterpolator {
           velU,
           velH,
           ...(accentHue !== undefined ? { accentHue } : {}),
+          gesture,
           prevTimeS: nowS,
           targetTimeS: nowS,
           lastSeenS: nowS,
@@ -230,6 +234,7 @@ export class WebAvatarInterpolator {
       existing.velU = velU;
       existing.velH = velH;
       if (accentHue !== undefined) existing.accentHue = accentHue;
+      existing.gesture = gesture;
       existing.lastSeenS = nowS;
 
       if (!Number.isFinite(jumpDist) || jumpDist > this.#teleportSnapM) {
@@ -298,6 +303,7 @@ export class WebAvatarInterpolator {
         velU: track.velU,
         velH: track.velH,
         ...(track.accentHue !== undefined ? { accentHue: track.accentHue } : {}),
+        ...track.gesture,
       });
       if (out.length >= this.#maxTracks) break;
     }

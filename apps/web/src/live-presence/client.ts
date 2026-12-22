@@ -479,6 +479,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
   let ringHumans = 0;
   let ringAgents = 0;
   let lastPoseSentMs = -1;
+  let lastPoseEmote: PresenceEmote = 'none';
   let lastHeartbeatSentMs = -1;
   let lastPingSentMs = -1;
   let pendingHeartbeatSentMs: number | null = null;
@@ -1100,11 +1101,9 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     const mode: PresenceMoveMode = sample.mode ?? 'walk';
     const moving = detectMovement(sample, now);
     idling = !moving;
-    const intervalMs = poseSendIntervalMs(mode, moving);
-    if (!forceImmediatePose) {
-      if (!Number.isFinite(intervalMs)) return;
-      if (lastPoseSentMs >= 0 && now - lastPoseSentMs < intervalMs) return;
-    }
+    const emote = sample.emote ?? 'none';
+    const due = now - lastPoseSentMs >= poseSendIntervalMs(mode, moving);
+    if (!forceImmediatePose && lastPoseSentMs >= 0 && emote === lastPoseEmote && !due) return;
     if (!activeRegion) return;
     const conn = shards.get(regionKey(activeRegion));
     if (!conn || conn.readOnly || !conn.socket.isOpen()) return;
@@ -1119,7 +1118,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
         {
           actorKind: 'human',
           mode,
-          emote: sample.emote ?? 'none',
+          emote,
           entityId: localEntityId,
           simTick,
           rs: local.rs,
@@ -1140,6 +1139,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     }
     conn.socket.sendBinary(poseScratch);
     lastPoseSentMs = now;
+    lastPoseEmote = emote;
     forceImmediatePose = false;
   };
 

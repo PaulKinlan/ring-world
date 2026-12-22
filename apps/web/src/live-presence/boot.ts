@@ -17,6 +17,7 @@ import {
   TRANSIT_RELAY_REPAIRED_EVENT,
   TRANSIT_RIDE_EVENT,
 } from './activity.ts';
+import { avatarItemsFromActors } from './avatar-items.ts';
 import { createLivePresenceDom } from './boot/dom.ts';
 import {
   type AttachLivePresenceOptions,
@@ -44,6 +45,7 @@ import {
   createLivePresenceClient,
   type ExplorerAvatarsPayload,
   type LivePresenceStatus,
+  type LocalExplorerSample,
 } from './client.ts';
 import {
   buildAgentCliJoinCommand,
@@ -64,6 +66,7 @@ import {
   type LivePresenceHealthDisplay,
   type LivePresenceHealthTone,
 } from './health.ts';
+import { LocalPose } from './local-pose.ts';
 
 export {
   type AttachLivePresenceOptions,
@@ -122,8 +125,12 @@ export function attachLivePresence(
       return Date.now();
     }
   };
-  const readSampleFn =
-    typeof safeOpts.readSample === 'function' ? safeOpts.readSample : () => readAppSample(app);
+  const localPose = new LocalPose();
+  const readSampleFn = (): LocalExplorerSample | null => {
+    if (typeof safeOpts.readSample === 'function') return safeOpts.readSample() ?? null;
+    const eye = readAppSample(app);
+    return eye && localPose.sample(eye, nowFn(), currentCircumferenceM);
+  };
 
   let pillVisible = sharedMode || Boolean(safeOpts.startVisible);
   let rosterOpen = false;
@@ -157,7 +164,8 @@ export function attachLivePresence(
   const getInviteUrl = (): string | null =>
     buildSharedWorldInviteUrl({
       origin: resolveOrigin(safeOpts.origin, win),
-      pathname,
+      // The address bar follows the player: a friend opens the link and lands beside them.
+      pathname: resolvePathname(safeOpts.pathname),
       search: resolveSearch(safeOpts.search, win),
       hash: resolveHash(safeOpts.hash, win),
       ringKey: currentRingSlug || app?.spec?.name || null,
@@ -270,17 +278,7 @@ export function attachLivePresence(
       // When the dedicated `net` Web Worker already fed poses directly to `ExplorerAvatarsPass`,
       // skip the redundant main-thread DOM CustomEvent + object-mapping hop.
       if (!payload.fedDirectToRender) {
-        const avatars = payload.actors.map((a) => ({
-          id: `${a.actorKind}:${a.entityId}`,
-          actorKind: a.actorKind,
-          form: a.mode === 'flycycle' || a.mode === 'ship' ? a.mode : 'explorer',
-          pos: a.pos,
-          yawRad: a.yaw,
-          pitchRad: a.pitch,
-          velS: a.vx,
-          velU: a.vy,
-          velH: a.vz,
-        }));
+        const avatars = avatarItemsFromActors(payload.actors);
         dispatchCustom(EXPLORER_AVATARS_EVENT, {
           ringKey: payload.ringKey,
           hideAgents: payload.hideAgents,
@@ -485,6 +483,7 @@ export function attachLivePresence(
     status: () => client.status(),
     setVisibility: (v) => client.setVisibility(v),
     setHideAgents: (h) => client.setHideAgents(h),
+    setEmote: (emote, durationMs) => localPose.setEmote(emote, nowFn() + durationMs),
     isRosterOpen: () => rosterOpen,
     toggleRoster,
     getModeToggleUrl,

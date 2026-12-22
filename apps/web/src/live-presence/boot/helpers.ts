@@ -11,7 +11,7 @@ import type {
   LocalExplorerSample,
 } from '../client.ts';
 import type { CoExplorerRosterEntry, PresenceStripClassification } from '../coexplore.ts';
-import type { PresenceMoveMode } from '../wire.ts';
+import type { PresenceEmote, PresenceMoveMode } from '../wire.ts';
 import { LIVE_PRESENCE_HOTKEY_CODE } from './styles.ts';
 
 export interface AttachLivePresenceOptions
@@ -43,6 +43,8 @@ export interface LivePresenceController {
   status(): LivePresenceStatus;
   setVisibility(visibility: LivePresenceVisibility): void;
   setHideAgents(hide: boolean): void;
+  /** Show a gesture to others for `durationMs`, then stop. */
+  setEmote(emote: PresenceEmote, durationMs: number): void;
   isRosterOpen(): boolean;
   toggleRoster(): boolean;
   getModeToggleUrl(): string | null;
