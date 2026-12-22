@@ -104,7 +104,7 @@ export interface StreamApplyMetrics {
 }
 
 /** Skips kept in `StreamApplyResult.skipped`; `skippedSteps` counts all of them. */
-export const MAX_SKIPPED_KEPT = 64;
+const MAX_SKIPPED_KEPT = 64;
 
 function cancelSource(source: NdjsonSource): void {
   try {
