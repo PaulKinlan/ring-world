@@ -361,7 +361,6 @@ export function attachArchTelescope(
     return live && Array.isArray(live.look) ? { pos: live.pos, look: live.look } : null;
   };
 
-  /** The time that counts: the ring's own when it keeps real time, else the sim's clock. */
   const ringTime = (spec: RingSpec): number => {
     if (app.ringRealTime) {
       try {
