@@ -123,11 +123,11 @@ describe('public-export deterministic snapshot builder & checked-in artifact', (
     expect(first.gzipBytes).toBeLessThanOrEqual(MAX_PUBLIC_SNAPSHOT_GZIP_BYTES);
   });
 
-  it('covers all 19 packages + apps/web + apps/collector without software adapters', () => {
+  it('covers all 20 packages + apps/web + apps/collector without software adapters', () => {
     const snapshot = sharedSnapshot;
 
     expect(snapshot.v).toBe(PUBLIC_BENCHMARKS_SNAPSHOT_VERSION);
-    expect(snapshot.coverage.totalPackages).toBe(19);
+    expect(snapshot.coverage.totalPackages).toBe(20);
     expect(snapshot.coverage.benchmarkedPackages).toBeGreaterThanOrEqual(16);
     expect(snapshot.coverage.pct).toBe(
       Number(

@@ -31,6 +31,16 @@ describe('features-probe-kernel SIMD & idle disposal (#6803)', () => {
     execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
   });
 
+  it('checks committed kernels without wat2wasm but still requires it to regenerate them', () => {
+    const build = join(wasmDir, 'build.ts');
+    const env = { ...process.env, ARCWARD_WAT2WASM: join(wasmDir, 'missing-wat2wasm') };
+    const output = execFileSync(process.execPath, [build, '--check'], { env, encoding: 'utf8' });
+    expect(output).toContain('wat2wasm absent');
+    expect(() => execFileSync(process.execPath, [build], { env, stdio: 'pipe' })).toThrow(
+      /wat2wasm not found/,
+    );
+  });
+
   it('releases and re-instantiates probe WASM instance after 1,000 ms idle while preserving bit-exact output', () => {
     const ctx = ringContext(ringSpecFromName('features-probe-idle', presets.small).spec);
     vi.useFakeTimers();

@@ -1,0 +1,32 @@
+{
+  "name": "@arcward/render-webgl2",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Scoped lazy-loaded raw WebGL2 mobile fallback renderer (layer 6; zero optional extensions).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 6
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "node ../../tools/check/src/run-vitest.ts run --passWithNoTests",
+    "test:node": "node ../../tools/check/src/run-vitest.ts run --project node --passWithNoTests",
+    "test:browser": "node ../../tools/check/src/run-vitest.ts run --project chromium-isolated --passWithNoTests"
+  },
+  "dependencies": {
+    "@arcward/content": "workspace:*",
+    "@arcward/core": "workspace:*",
+    "@arcward/light": "workspace:*",
+    "@arcward/obs": "workspace:*",
+    "@arcward/ringspec": "workspace:*",
+    "@arcward/transport": "workspace:*"
+  },
+  "devDependencies": {
+    "@arcward/testkit": "workspace:*"
+  }
+}
