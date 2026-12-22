@@ -54,6 +54,26 @@ export {
 } from './log-shared.ts';
 export { replayBuildingOps } from './log-snapshot.ts';
 
+function occupied(
+  parts: readonly BuildingPartRecord[],
+  pos: RingPos,
+  circumferenceM: number,
+): boolean {
+  // Reject other layers and rows before computing the wrapped ring distance.
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (
+      part &&
+      Math.abs(part.pos.h - pos.h) < 0.75 &&
+      Math.abs(part.pos.u - pos.u) < 0.75 &&
+      Math.abs(deltaPosS(part.pos, pos, circumferenceM)) < 0.75
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export class RingBuildingLog {
   readonly parts: BuildingPartRecord[] = [];
   readonly #ops: BuildingOp[] = [];
@@ -175,19 +195,7 @@ export class RingBuildingLog {
       return { placed: false, reason: 'out-of-reach' };
     }
 
-    // Collision / duplicate cell guard.
-    for (let i = 0; i < this.parts.length; i++) {
-      const ex = this.parts[i];
-      if (!ex) continue;
-      // Reject other layers and rows before computing the wrapped ring distance.
-      if (
-        Math.abs(ex.pos.h - snapped.h) < 0.75 &&
-        Math.abs(ex.pos.u - snapped.u) < 0.75 &&
-        Math.abs(deltaPosS(ex.pos, snapped, C)) < 0.75
-      ) {
-        return { placed: false, reason: 'occupied' };
-      }
-    }
+    if (occupied(this.parts, snapped, C)) return { placed: false, reason: 'occupied' };
 
     // Structural support & slope validation.
     const finiteGround = ground ? safeGroundHeightAt(ground, snapped.ts0, snapped.s, snapped.u) : 0;
