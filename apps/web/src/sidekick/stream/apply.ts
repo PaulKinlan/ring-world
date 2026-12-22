@@ -394,6 +394,8 @@ export async function applyBuildStepStream(
       if (typeof addedParts === 'number' && Number.isSafeInteger(addedParts) && addedParts > 0) {
         partsPlaced += addedParts;
         placements.add(addedParts, outcome.committed);
+      } else if (outcome.committed) {
+        placements.add(0, outcome.committed);
       }
       if (signal?.aborted) break;
 

@@ -330,6 +330,30 @@ describe('applyBuildStepStream', () => {
     expect(result.captureFor({ ...checking, phase: 'stopped' }, 'ring')).toBeNull();
   });
 
+  it('drops removed parts without rewriting cumulative progress', async () => {
+    const result = await applyBuildStepStream(lines(3), {
+      enabled: true,
+      job: BASE_JOB,
+      ringKey: 'ring',
+      applyStep: (_, { lineNumber }) =>
+        lineNumber === 3
+          ? { ok: true, committed: { ...receipt, parts: [], removedPartIds: [7] } }
+          : {
+              ok: true,
+              partsPlaced: 1,
+              committed: {
+                ...receipt,
+                parts: [{ ...sphere, partId: lineNumber + 6, s: lineNumber }],
+              },
+            },
+    });
+    expect(result.job.partsPlaced).toBe(2);
+    expect(result.captureFor(result.job, 'ring')).toMatchObject({
+      job: { partsPlaced: 1 },
+      parts: [{ ...sphere, s: 2 }],
+    });
+  });
+
   it('denies stale, incomplete, duplicate and cancelled receipts', async () => {
     for (const committed of [
       undefined,

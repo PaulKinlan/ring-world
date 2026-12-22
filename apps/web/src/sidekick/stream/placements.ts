@@ -12,6 +12,7 @@ type Sphere = SidekickBuildCaptureRequest['parts'][number];
 export interface PlacementReceipt extends JobIdentity {
   readonly ringKey: RingKey;
   readonly parts: readonly (Sphere & { readonly partId: number })[];
+  readonly removedPartIds?: readonly number[];
 }
 
 export type CaptureFor = (
@@ -29,6 +30,7 @@ export function trackPlacements(job: JobIdentity, ringKey?: RingKey, signal?: Ab
     other.taskId === taskId;
   const parts = new Map<number, Sphere>();
   let valid = Boolean(ringKey);
+  let cumulative = 0;
 
   function add(count: number, receipt?: PlacementReceipt) {
     if (!valid) return;
@@ -36,12 +38,17 @@ export function trackPlacements(job: JobIdentity, ringKey?: RingKey, signal?: Ab
       !receipt ||
       receipt.ringKey !== ringKey ||
       !matches(receipt) ||
-      receipt.parts.length !== count ||
-      parts.size + count > BLUEPRINT_MAX_PARTS
+      receipt.parts.length !== count
     ) {
       valid = false;
       return;
     }
+    for (const removed of receipt.removedPartIds ?? []) parts.delete(removed);
+    if (parts.size + count > BLUEPRINT_MAX_PARTS) {
+      valid = false;
+      return;
+    }
+    cumulative += count;
     for (const { partId, ts0, s, u, h, radius } of receipt.parts) {
       if (
         !Number.isSafeInteger(partId) ||
@@ -65,11 +72,12 @@ export function trackPlacements(job: JobIdentity, ringKey?: RingKey, signal?: Ab
       !matches(current) ||
       (current.phase !== 'checking' && current.phase !== 'done') ||
       !parts.size ||
-      parts.size !== current.partsPlaced
+      cumulative !== current.partsPlaced
     )
       return null;
     return {
       ringKey: key,
+      // The card counts all placements; the camera frames only surviving parts.
       job: { id, phase: current.phase, partsPlaced: parts.size },
       parts: Array.from(parts.values(), (part) => ({ ...part })),
     };
