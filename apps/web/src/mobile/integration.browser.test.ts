@@ -665,6 +665,22 @@ async function laptopPage(search: string) {
 }
 
 describe('a laptop is unchanged (1280x720, mouse)', () => {
+  it('waits for a panel child changing the panel size but not a looping indicator', () => {
+    const root = document.createElement('div');
+    root.id = 'arcward-ui';
+    const panel = document.createElement('div');
+    panel.dataset.panel = 'craft';
+    const instruments = document.createElement('div');
+    panel.append(instruments);
+    root.append(panel);
+    document.body.append(root);
+    instruments.animate({ opacity: [0, 1] }, { duration: 500, iterations: Infinity });
+    const expand = instruments.animate({ height: ['0px', '64px'] }, { duration: 220, fill: 'both' });
+    expect(hasFinitePanelAnimation()).toBe(true);
+    expand.finish();
+    expect(hasFinitePanelAnimation()).toBe(false);
+  });
+
   it('has the same overlay and first frame as with the phone flags off', async () => {
     await page.viewport(LAPTOP.width, LAPTOP.height);
     expect(matchMedia('(pointer: coarse)').matches).toBe(false);
