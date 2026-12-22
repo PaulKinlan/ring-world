@@ -12,7 +12,7 @@ import {
 } from '../avatars/render-bridge.ts';
 import { createSharedEditsClient, type SharedEditsClient } from '../shared-edits/client.ts';
 import { createSharedWorldSyncClient, type SharedWorldSyncClient } from '../shared-world/client.ts';
-import { avatarItemsFromActors } from './avatar-items.ts';
+import { presenceAvatar } from './avatar.ts';
 import {
   createLivePresenceClient,
   type ExplorerAvatarsPayload,
@@ -199,7 +199,7 @@ export function startNetWorker(
     if (avSessions.size === 0) return false;
     let fedAny = false;
     const t = nowS();
-    const bridgeItems = payload.actors.length > 0 ? avatarItemsFromActors(payload.actors) : null;
+    const bridgeItems = payload.actors.length > 0 ? payload.actors.map(presenceAvatar) : null;
     for (const session of avSessions.values()) {
       if (session.ringKey !== payload.ringKey) continue;
       fedAny = true;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avatarItemsFromActors } from '../live-presence/avatar-items.ts';
+import { presenceAvatar } from '../live-presence/avatar.ts';
 import type { RemoteExplorerActor } from '../live-presence/client.ts';
 import { WebAvatarInterpolator } from './interpolator.ts';
 import { packAvatarsToFloat32, unpackAvatarsFromFloat32 } from './packed.ts';
@@ -21,12 +21,9 @@ const actor = (entityId: number, emote: RemoteExplorerActor['emote']): RemoteExp
 
 describe('a gesture on its way from the packet to the render pass', () => {
   it('survives every step, and an emote with no look is no gesture', () => {
-    const items = avatarItemsFromActors([
-      actor(1, 'wave'),
-      actor(2, 'beacon'),
-      actor(3, 'none'),
-      actor(4, 'survey'),
-    ]);
+    const items = [actor(1, 'wave'), actor(2, 'beacon'), actor(3, 'none'), actor(4, 'survey')].map(
+      presenceAvatar,
+    );
     const interp = new WebAvatarInterpolator();
     const ring = { circumferenceM: 30_000 };
     interp.ingest(items, 10, ring);
@@ -40,13 +37,13 @@ describe('a gesture on its way from the packet to the render pass', () => {
   it('ends when the next pose has none', () => {
     const interp = new WebAvatarInterpolator();
     const ring = { circumferenceM: 30_000 };
-    interp.ingest(avatarItemsFromActors([actor(1, 'wave')]), 10, ring);
-    interp.ingest(avatarItemsFromActors([actor(1, 'none')]), 11, ring);
+    interp.ingest([actor(1, 'wave')].map(presenceAvatar), 10, ring);
+    interp.ingest([actor(1, 'none')].map(presenceAvatar), 11, ring);
     expect(interp.sample(11, ring)[0]?.gesture).toBeUndefined();
   });
 
   it('drops an unknown gesture', () => {
-    const [item] = avatarItemsFromActors([actor(1, 'none')]);
+    const [item] = [actor(1, 'none')].map(presenceAvatar);
     expect(sanitizeAvatarBridgeItem({ ...item, gesture: 'dance' })).not.toHaveProperty('gesture');
   });
 });

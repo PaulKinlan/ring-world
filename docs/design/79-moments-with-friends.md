@@ -45,8 +45,8 @@ The invite link puts a friend beside you, in the same shared world.
 ## How it works
 
 - `apps/web/src/flags/shared-worlds.ts` turns ring time on for `/w/`.
-- `apps/web/src/live-presence/local-pose.ts` turns the view (an eye, at one moment) into an
-  avatar's pose (feet, speed, gesture).
+- `apps/web/src/live-presence/local-pose.ts` adds a speed and the gesture to the view, for the
+  avatar; `avatar.ts` puts walkers on their feet (#7436).
 - The gesture uses the `emote` field the 44-byte pose packet already has (37). A change of
   gesture is sent at once. Someone standing still now sends one pose every 4 seconds.
 - `packages/render/src/avatars/gesture.ts` eases the arm; `explorer-suit.wgsl` raises it;

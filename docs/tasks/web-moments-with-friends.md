@@ -8,7 +8,6 @@ owns:
   - apps/web/src/shared-moments/**
   - apps/web/src/avatars/gesture.ts
   - apps/web/src/live-presence/local-pose.ts
-  - apps/web/src/live-presence/avatar-items.ts
   - packages/render/src/avatars/**
 depends_on: []
 critical_path: false
@@ -31,7 +30,7 @@ can wave and hold up a light, and are told when dawn is about to reach them both
 - `attachSharedMoments(app, presence, options?)` and the pure `SharedMoments` model.
 - `AvatarGesture` (`'wave' | 'light'`) carried from the pose packet to the avatar pass.
 - `LivePresenceController.setEmote(emote, durationMs)`.
-- `LocalPose`: the player's feet, speed and gesture, as others should see them.
+- `LocalPose`: the player's speed and gesture, as others should see them.
 
 ## Steps
 

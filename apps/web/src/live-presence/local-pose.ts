@@ -1,7 +1,7 @@
-// The player's own pose as others should see it. The view gives where the eye is, at one moment.
-// An avatar stands on its feet and needs a speed to walk with, so both are worked out here.
+// The player's own pose as others should see it. The view gives a place at one moment. An avatar
+// needs a speed to walk with, so it is worked out here, and the gesture is added. The height stays
+// at the eye: the receiver puts walkers on their feet (`avatar.ts`).
 import { deltaPosS, type RingPos } from '@arcward/core';
-import { EYE_HEIGHT_M } from '@arcward/sim';
 import type { LocalExplorerSample } from './client.ts';
 import type { PresenceEmote } from './wire.ts';
 
@@ -23,24 +23,18 @@ export class LocalPose {
     this.#emoteUntilMs = untilMs;
   }
 
-  /**
-   * `eye` is the view's pose, or a mounted craft's own (`readAppSample` has taken off its
-   * cockpit height). Gives back the pose of the avatar.
-   */
-  sample(eye: LocalExplorerSample, nowMs: number, circumferenceM: number): LocalExplorerSample {
-    const inCraft = eye.mode === 'flycycle' || eye.mode === 'ship';
-    const pos = { ...eye.pos, h: eye.pos.h - (inCraft ? 0 : EYE_HEIGHT_M) };
-    this.#step(pos, nowMs, circumferenceM);
+  sample(view: LocalExplorerSample, nowMs: number, circumferenceM: number): LocalExplorerSample {
+    this.#step(view.pos, nowMs, circumferenceM);
     const [vx, vy, vz] = this.#vel;
     const emote = nowMs < this.#emoteUntilMs ? this.#emote : 'none';
-    return { ...eye, pos, vx, vy, vz, emote };
+    return { ...view, vx, vy, vz, emote };
   }
 
   #step(pos: RingPos, nowMs: number, circumferenceM: number): void {
     const before = this.#pos;
     const dtMs = nowMs - this.#atMs;
     if (before && dtMs >= 0 && dtMs < MIN_STEP_MS) return;
-    this.#pos = pos;
+    this.#pos = { ...pos };
     this.#atMs = nowMs;
     this.#vel = [0, 0, 0];
     if (!before || !(dtMs > 0) || dtMs > MAX_STEP_MS || !(circumferenceM > 0)) return;

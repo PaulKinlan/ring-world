@@ -454,7 +454,8 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
       expect(packet.mode).toBe(expected);
       expect(packet.h).toBeCloseTo(h);
       shard.receiveBinary(encodePosePacket({ ...packet, entityId: 43 }));
-      expect(avatars.at(-1)).toMatchObject({ form, pos: { h: packet.h } });
+      const h0 = expected === 'walk' ? packet.h - EYE_HEIGHT_M : packet.h;
+      expect(avatars.at(-1)).toMatchObject({ form, pos: { h: h0 } });
     };
     checkPose(0, 'flycycle', 'flycycle', 100);
     expect(pos.h).toBe(101.35);
@@ -466,12 +467,12 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
     now += 200;
     mode = 'fly';
     ctrl.tickNow();
-    checkPose(2, 'fly', 'explorer', 101.8 - EYE_HEIGHT_M);
+    checkPose(2, 'fly', 'explorer', 101.8);
     now += 200;
     mode = 'walk';
     telemetry({ mounted: false, tier: 'ship' });
     ctrl.tickNow();
-    checkPose(3, 'walk', 'explorer', 101.8 - EYE_HEIGHT_M);
+    checkPose(3, 'walk', 'explorer', 101.8);
     ctrl.setVisibility('stealth');
     now += 200;
     telemetry({ mounted: true, tier: 'ship' });
@@ -540,7 +541,7 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
       simTick: 1,
       rs: 0,
       ru: 0,
-      sRegionM: 1000,
+      sRegionM: 864,
       uRegionM: 1024,
       h: 10,
       yaw: 0,
@@ -554,6 +555,7 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
     const avatarDetail = avatarEvent?.detail as {
       hideAgents?: boolean;
       clear?: boolean;
+      actors: Array<{ pos: { h: number } }>;
       avatars?: Array<{
         id: string;
         actorKind: string;
@@ -568,10 +570,13 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
     expect(avatarDetail.clear).toBe(false);
     expect(avatarDetail.hideAgents).toBe(false);
     expect(avatarDetail.avatars).toHaveLength(1);
+    // The roster keeps eye altitude; the distant billboard starts at the floor.
+    expect(avatarDetail.actors[0]?.pos.h).toBe(10);
     expect(avatarDetail.avatars?.[0]).toMatchObject({
       id: 'agent:501',
       actorKind: 'agent',
       form: 'explorer',
+      pos: { h: 8.35 },
       yawRad: 0,
       pitchRad: 0,
       velS: 0,

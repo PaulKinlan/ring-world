@@ -1,4 +1,3 @@
-import { EYE_HEIGHT_M } from '@arcward/sim';
 import { describe, expect, it } from 'vitest';
 import { LocalPose } from './local-pose.ts';
 
@@ -6,13 +5,8 @@ const C = 31_460;
 const eye = (s: number, u = 0, h = 10) => ({ pos: { ts0: 0, s, u, h }, yaw: 0, pitch: 0 });
 
 describe('the pose others see', () => {
-  it('stands on its feet, not at eye height', () => {
-    expect(new LocalPose().sample(eye(0), 0, C).pos.h).toBeCloseTo(10 - EYE_HEIGHT_M, 6);
-  });
-
-  it('leaves a craft where it is', () => {
-    const craft = { ...eye(0), mode: 'ship' as const };
-    expect(new LocalPose().sample(craft, 0, C).pos.h).toBe(10);
+  it('leaves the place alone', () => {
+    expect(new LocalPose().sample(eye(5), 0, C).pos).toEqual(eye(5).pos);
   });
 
   it('has the speed the player walks at, and none when they stop', () => {

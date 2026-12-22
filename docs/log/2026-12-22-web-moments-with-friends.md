@@ -38,6 +38,7 @@ stored data or default-on flag.
 
 - #7429: someone in a craft was sent as on foot. Fixed on `main` by another agent.
 - #7430: ring time in shared worlds came from each device's clock. Fixed on `main` by another
-  agent. Both are merged in here: a mounted craft keeps its own height, and only people on foot are
-  lowered to their feet (#7436).
+  agent. Merged in here.
+- #7436: avatars at eye height. Another agent's fix (the receiver lowers walkers) landed first; this
+  branch had its own on the sending side, now removed so nobody is lowered twice.
 - #7444: a browser test that fails under load.
