@@ -221,7 +221,7 @@ export function snapBuildingGridPos(
     return { ts0: 0, s: 0, u: 0, h: 0 };
   }
   const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 64;
-  const norm = normaliseBuildingPosSafe({ ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }, safeC);
+  const norm = normaliseBuildingPosSafe(pos, safeC);
   if (!isPosFinite(norm)) {
     if (out) {
       out.ts0 = 0;
@@ -235,8 +235,8 @@ export function snapBuildingGridPos(
   let res: RingPos;
   if (safeC >= TILE_BASE_M && TILE_BASE_M % BUILDING_GRID_M === 0 && safeC % TILE_BASE_M === 0) {
     // Tile-local snap preserves exact Float64 ts0 across arbitrary Great Ring circumferences (#1522).
-    const snappedTileS = Math.round(norm.s / BUILDING_GRID_M) * BUILDING_GRID_M;
-    res = normaliseBuildingPosSafe({ ts0: norm.ts0, s: snappedTileS, u: norm.u, h: norm.h }, safeC);
+    norm.s = Math.round(norm.s / BUILDING_GRID_M) * BUILDING_GRID_M;
+    res = normaliseBuildingPosSafe(norm, safeC);
   } else {
     const totalS = absS(norm);
     const snappedAbsS = floorMod(Math.round(totalS / BUILDING_GRID_M) * BUILDING_GRID_M, safeC);
@@ -254,19 +254,12 @@ export function snapBuildingGridPos(
   }
   const snappedU = Math.round(norm.u / BUILDING_GRID_M) * BUILDING_GRID_M;
   const snappedH = Math.round(norm.h / BUILDING_STEP_H_M) * BUILDING_STEP_H_M;
-  if (out) {
-    out.ts0 = res.ts0;
-    out.s = res.s === 0 ? 0 : res.s;
-    out.u = snappedU === 0 ? 0 : snappedU;
-    out.h = snappedH === 0 ? 0 : snappedH;
-    return out;
-  }
-  return {
-    ts0: res.ts0,
-    s: res.s === 0 ? 0 : res.s,
-    u: snappedU === 0 ? 0 : snappedU,
-    h: snappedH === 0 ? 0 : snappedH,
-  };
+  const target = out ?? res;
+  target.ts0 = res.ts0;
+  target.s = res.s === 0 ? 0 : res.s;
+  target.u = snappedU === 0 ? 0 : snappedU;
+  target.h = snappedH === 0 ? 0 : snappedH;
+  return target;
 }
 
 /** Preallocates a fixed-capacity zero-copy SoA instance buffer for `render-building`. */
