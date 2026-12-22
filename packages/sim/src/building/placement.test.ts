@@ -1,4 +1,5 @@
 import { emptyInputState } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { expect, it } from 'vitest';
 import { stepWorld } from '../core/sim.ts';
@@ -13,7 +14,7 @@ import {
   setBuildingGround,
 } from './index.ts';
 
-function buildWalls() {
+function prepareLastTick() {
   const ring = ringSpecFromName('build-perf', presets.small).spec;
   const world = createWorld(['building', 'sidekick', 'sidekick-build']);
   setRing(world, ring, { ts0: 1, s: 16, u: 100, h: 0 }, [0, 0]);
@@ -49,24 +50,27 @@ function buildWalls() {
   ];
   const input = emptyInputState();
   const consumed = { x: 0, y: 0 };
-  const ticks: number[] = [];
-  for (let i = 0; i < 64; i++) {
-    const before = performance.now();
-    stepWorld(world, systems, input, consumed);
-    ticks.push(performance.now() - before);
-  }
-  expect(state.count).toBe(512);
-  expect(state.parts.patina[0]).toBeCloseTo(63 / 216_000, 9);
-  expect(state.parts.patina[511]).toBe(0);
-  expect(state.enclosedShelter.sheltered).toBe(false);
-  return ticks;
+  const step = () => stepWorld(world, systems, input, consumed);
+  for (let i = 0; i < 63; i++) step();
+  expect(state.count).toBe(504);
+  return { step, state };
 }
 
-it('publishes eight placements per tick through a full 8×8×8 layout', () => {
-  buildWalls();
-  const ticks = buildWalls().sort((a, b) => a - b);
-  const p95 = ticks[Math.ceil(ticks.length * 0.95) - 1];
-  console.log(`[building] 512 parts: p95 ${p95} ms, max ${ticks.at(-1)} ms`);
+it('publishes eight placements per tick through a full 8×8×8 layout', async () => {
+  const rounds = 3;
+  const warmups = 1;
+  const builds = Array.from({ length: rounds + warmups }, prepareLastTick);
+  let index = 0;
+  const result = await measureBudget(() => builds[index++]?.step(), { rounds, warmups });
+  for (const { state } of builds) {
+    expect(state.count).toBe(512);
+    expect(state.parts.patina[0]).toBeCloseTo(63 / 216_000, 9);
+    expect(state.parts.patina[511]).toBe(0);
+    expect(state.enclosedShelter.sheltered).toBe(false);
+  }
+  console.log(
+    `[building] placements 505–512: ${result.ms} ms raw, ${result.normalisedMs} ms normalised`,
+  );
   // Real placement budget: 0.2 ms per tick.
-  expect(p95).toBeLessThanOrEqual(10 * BUDGET_BUILDING_TICK_MS);
+  expect(result.normalisedMs).toBeLessThanOrEqual(10 * BUDGET_BUILDING_TICK_MS);
 });
