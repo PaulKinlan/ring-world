@@ -134,6 +134,7 @@ export async function runBuildBench() {
       if (result.blueprint.parts.length !== 512) throw new Error('Incomplete layout');
       cold.push(result.timing.coldStartMs);
       runs.push(result.timing.runMs);
+      if (document.hidden) throw new Error('Keep the benchmark tab visible');
     } while (frames() < 65);
   });
   const samples = {
@@ -150,11 +151,13 @@ export async function runBuildBench() {
     for (const value of values) hist.add(value);
   }
   const ms = {
-    tick: p95(sim.ticks),
+    tick: Math.max(...sim.ticks),
+    tickP95: p95(sim.ticks),
     validation: sim.validation,
     idle: p95(idle),
     stream: p95(streamed),
     sandbox: p95(sandbox),
+    firstCold: cold[0],
     cold: p95(cold),
     run: p95(runs),
   };
