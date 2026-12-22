@@ -14,11 +14,12 @@ The first time a player looks up at the arch, one line says: "Walk to 3 landmark
 
 The line stays for 8 seconds and comes back at most once a minute, only while the player is looking up. It waits for the ring's name to leave the screen on arrival.
 
-The sim records landmarks in the survey atlas (flag `atlas-reach`), and the page counts the ones stood at in the saved atlases of every ring. The sim looks for landmarks only below 240 m/s, because at speed it would meet a new sector every few ticks at 20 to 70 ms each.
+The sim records landmarks in the survey atlas (flag `atlas-reach`), and the page counts the ones stood at in the saved atlases of every ring. The first look at a sector takes 15 to 120 ms, too long for a frame or a sim tick, so the first worldgen worker does every search: the page and the sim worker each ask it over their own port (`landmark-service.ts`). The sim keeps the landmarks it has until the answer comes, and asks nothing above 240 m/s, where it would meet a new sector every few ticks.
 
 ## How it works
 
 - The page works the whole flight out once and hands it to the sim as one `followPath`. The renderer needed no change: it already draws the ring from any height.
+- The same worldgen worker finds the place to land, which takes 3 to 45 ms.
 - **Height** follows a logarithmic curve, so each doubling of altitude takes the same time. The same 23 seconds feel right on a 20 km cylinder and on a ring a billion kilometres round.
 - **Speed along the ring** is proportional to height, so the land always seems to pass at the same rate, and the player rises before moving along.
 - **The camera** keeps the destination in the middle of the screen until the last seconds, when it levels off to land.
