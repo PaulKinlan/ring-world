@@ -318,7 +318,7 @@ describe('sidekick layout sandbox (#7196, Design 77 §6)', () => {
       const result = validateSandboxBlueprint(input);
       expect(result.ok && isBlueprint(result.blueprint)).toBe(true);
       expect(result.ok && result.blueprint).toStrictEqual(input);
-      Object.assign(parts[parts.length - 1]!, { extra: true });
+      Object.defineProperty(parts.at(-1), 'extra', { value: true, enumerable: true });
       expect(validateSandboxBlueprint(input)).toMatchObject({ ok: false, code: 'invalid_output' });
     });
 
