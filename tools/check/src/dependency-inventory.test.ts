@@ -390,7 +390,7 @@ snapshots:
     const repoRoot = resolve(import.meta.dirname, '../../..');
     const report = buildDependencyInventory(repoRoot);
     expect(report.lockGraph.unresolvedEdgeCount).toBe(0);
-    expect(report.workspacePackageCount).toBe(29);
+    expect(report.workspacePackageCount).toBe(30);
     const vitestBrowser = report.candidates.find((c) => c.id === 'single:@vitest/browser');
     expect(vitestBrowser).toBeDefined();
     expect(vitestBrowser?.estimatedRemovableSnapshots).toBe(0);

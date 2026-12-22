@@ -11,6 +11,7 @@ import {
   type MainToRender,
   type MainToSim,
   PROTOCOL_VERSION,
+  type RenderInit,
   type RenderToMain,
   type ShaderDebugMode,
   type SimToMain,
@@ -408,6 +409,37 @@ describe('messages', () => {
       droppedPack: { pos: { ts0: 5, s: 12, u: -4, h: 18 } },
     };
     expect(isMessage(viewWithPack)).toBe(true);
+  });
+
+  it('supports additive renderer backend fields on RenderInit and RenderToMain ready (#7294)', () => {
+    type Ready = Extract<RenderToMain, { type: 'ready' }>;
+    const legacyReady: Ready = {
+      v: PROTOCOL_VERSION,
+      type: 'ready',
+      adapter: { vendor: 'test' },
+      features: [],
+    };
+    const fallbackReady: Ready = {
+      ...legacyReady,
+      backend: 'webgl2',
+      fallbackReason: 'no-adapter',
+    };
+    expect(isMessage(legacyReady)).toBe(true);
+    expect(isMessage(fallbackReady)).toBe(true);
+    expect(legacyReady.backend).toBeUndefined();
+    expect(fallbackReady.backend).toBe('webgl2');
+    expect(fallbackReady.fallbackReason).toBe('no-adapter');
+
+    // Verify RenderInit.backend accepts omitted and all preference values, rejecting invalid ones.
+    const backendPref: RenderInit['backend'] = 'auto';
+    const omittedPref: RenderInit['backend'] = undefined;
+    expect(backendPref).toBe('auto');
+    expect(omittedPref).toBeUndefined();
+    // @ts-expect-error Invalid backend preference must be rejected at compile time.
+    const invalidPref: RenderInit['backend'] = 'canvas2d';
+    // @ts-expect-error Invalid fallbackReason must be rejected at compile time.
+    const invalidReady: Ready = { ...legacyReady, fallbackReason: 'unknown-reason' };
+    void [invalidPref, invalidReady];
   });
 });
 
