@@ -1,4 +1,4 @@
-// The ring pulse on screen (design 79): one line of caption with no box round it, and a button
+// The ring pulse on screen (design 82): one line of caption with no box round it, and a button
 // that offers the pulse until it has been used once.
 
 const STYLE_ID = 'aw-ring-pulse-style';

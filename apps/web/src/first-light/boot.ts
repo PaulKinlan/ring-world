@@ -367,8 +367,7 @@ export function attachFirstLight(
     const link = openedLink(win, app.address);
     explicitArrivalView = link.place || link.look;
     const allowArrival = applyArrivalFraming && !arrivalFramingBlocked();
-    const wantsArrivalFrame =
-      allowArrival && !link.place && !link.look && Boolean(app.sim);
+    const wantsArrivalFrame = allowArrival && !link.place && !link.look && Boolean(app.sim);
     const awaitingGroundedView = wantsArrivalFrame && hasLiveReader && liveView === null;
     const willFrameNow = wantsArrivalFrame && !awaitingGroundedView && isFinitePos(rawPos);
     const target = willFrameNow ? pickFirstLightTarget(spec, getCtx(spec), pos) : null;

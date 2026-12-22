@@ -1,4 +1,4 @@
-// The ring pulse's sound (design 79): a soft swell as the light leaves, one bell where the halves
+// The ring pulse's sound (design 82): a soft swell as the light leaves, one bell where the halves
 // meet, and a chord when they come home. Honours the page's mute switch. The captions say the same.
 import { RING_PULSE_MEET_AT } from '@arcward/render';
 import { AUDIO_MUTE_STORAGE_KEY } from '../audio/a11y-bridge.ts';

@@ -1,4 +1,4 @@
-// The quiet arrival (design 79): on a fresh arrival the panels stay back for a few seconds while
+// The quiet arrival (design 82): on a fresh arrival the panels stay back for a few seconds while
 // the ring says its own name over the view. Any key, click or scroll ends it at once.
 import type { RingSpec } from '@arcward/core';
 import { dayLengthS } from '@arcward/light';
@@ -102,7 +102,8 @@ export function showArrivalTitle(doc: Document, spec: RingSpec): ArrivalTitle {
     removeTimer = setTimeout(clear, FADE_MS);
   };
   const holdTimer = setTimeout(end, ARRIVAL_HOLD_MS);
-  for (const type of ENDING_INPUT) win?.addEventListener(type, end, { capture: true, passive: true });
+  for (const type of ENDING_INPUT)
+    win?.addEventListener(type, end, { capture: true, passive: true });
 
   return {
     stop() {

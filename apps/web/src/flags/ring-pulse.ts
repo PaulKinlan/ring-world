@@ -1,4 +1,4 @@
-// ?flags=ring-pulse (design 79): press Shift+O to send light both ways round the ring and watch it
+// ?flags=ring-pulse (design 82): press Shift+O to send light both ways round the ring and watch it
 // climb the arch and come home. The same flag name switches on the `ring-pulse` render pass; this
 // file hands the render worker a private MessagePort for it. The page code loads on demand.
 import type { RingPulseController } from '../ring-pulse/boot.ts';

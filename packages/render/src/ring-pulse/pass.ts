@@ -1,4 +1,4 @@
-// The ring pulse (`?flags=ring-pulse`, design 79): a flash of light runs both ways round the ring,
+// The ring pulse (`?flags=ring-pulse`, design 82): a flash of light runs both ways round the ring,
 // up the two sides of the arch, meets on the far side and comes home. One draw call while a pulse
 // is out, and nothing drawn, uploaded or allocated per frame when there is none.
 import {

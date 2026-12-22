@@ -1,4 +1,4 @@
-// `?flags=ring-pulse` on the page (design 79): press Shift+O and light leaves you both ways round
+// `?flags=ring-pulse` on the page (design 82): press Shift+O and light leaves you both ways round
 // the ring, climbs the arch on either side, meets overhead and comes home.
 import { absS, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';

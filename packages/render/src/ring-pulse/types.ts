@@ -1,4 +1,4 @@
-// Limits and inputs for the ring pulse pass (docs/tasks/render-ring-pulse.md, design 79).
+// Limits and inputs for the ring pulse pass (docs/tasks/render-ring-pulse.md, design 82).
 import { PASS_ORDER } from '@arcward/core';
 
 /** Feature flag (`?flags=ring-pulse`). */

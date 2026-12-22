@@ -1,4 +1,4 @@
-// A flash of light that runs both ways round the ring (`?flags=ring-pulse`, design 79).
+// A flash of light that runs both ways round the ring (`?flags=ring-pulse`, design 82).
 // Prepended with FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL and the PULSE_* constants in pass.ts.
 // Each instance is one half of the ring, a strip of the floor from the origin to the far side.
 
