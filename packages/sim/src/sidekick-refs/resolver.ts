@@ -192,6 +192,38 @@ export function createRefResolver(
   const selection = options.selection ?? new BuildSelection();
   const getBuilds = options.builds ?? liveBuildsForWorld;
 
+  function surveyReticle(world: World, ring: RingSpec) {
+    return surveyViewWithHit(
+      sharedRingContext(ring),
+      world.view,
+      waterEnabled(world) ? activeWater(world) : null,
+      getActiveDigVolume(world)?.store,
+      { timeS: world.clock.timeS, repairedMask: getArtificialRepairedMask(world) },
+    );
+  }
+
+  function resolveSelected(
+    world: World,
+    ring: RingSpec,
+    hit: ReturnType<typeof surveyViewWithHit>,
+  ) {
+    const visibleM =
+      hit.hitDistM !== undefined && Number.isFinite(hit.hitDistM)
+        ? Math.max(0, hit.hitDistM)
+        : groundSurveyRangeM(ring);
+    return selection.resolve(world, getBuilds(world), visibleM);
+  }
+
+  function selectReticle(world: World) {
+    const { ring, view } = world;
+    if (!ring || !isFullRingSpec(ring) || !isValidPos(view.pos)) return;
+    if (!Number.isFinite(view.yaw) || !Number.isFinite(view.pitch)) return;
+    // Resolve only the reticle fallback. A miss leaves the old pin cleared.
+    selection.select(world, null);
+    const hit = resolveSelected(world, ring, surveyReticle(world, ring));
+    if (hit) selection.select(world, hit.instanceId);
+  }
+
   function handle(world: World, message: Request): Reply | null {
     const { ring, view } = world;
     // Match the context card's six slots and bound geometry work before any queries.
@@ -218,14 +250,7 @@ export function createRefResolver(
     let candidates: readonly Feature[] | undefined;
     const nearby = () => (candidates ??= source.featuresNear(ring, view.pos, SEARCH_M));
     let surveyHit: ReturnType<typeof surveyViewWithHit> | undefined;
-    const survey = () =>
-      (surveyHit ??= surveyViewWithHit(
-        ctx,
-        view,
-        waterEnabled(world) ? activeWater(world) : null,
-        getActiveDigVolume(world)?.store,
-        { timeS: world.clock.timeS, repairedMask: getArtificialRepairedMask(world) },
-      ));
+    const survey = () => (surveyHit ??= surveyReticle(world, ring));
     const refs: ResolvedSidekickRef[] = [];
     for (const ref of new Set<SidekickRef>(message.refs)) {
       if (typeof ref !== 'string' || ref.length > 64) continue;
@@ -240,14 +265,7 @@ export function createRefResolver(
         material = hit.result.material;
       } else if (ref === '@selected') {
         if (!world.flags.has(SIDEKICK_BUILD_FLAG)) continue;
-        const hit = survey();
-        const visibleM =
-          hit.hitDistM !== undefined && Number.isFinite(hit.hitDistM)
-            ? Math.max(0, hit.hitDistM)
-            : groundSurveyRangeM(ring);
-        const projected = extractSelectedSummary(
-          selection.resolve(world, getBuilds(world), visibleM),
-        );
+        const projected = extractSelectedSummary(resolveSelected(world, ring, survey()));
         if (!projected) continue;
         pos = projected.pos;
         selected = projected.selected;
@@ -273,5 +291,5 @@ export function createRefResolver(
     }
     return { v: 1, type: 'refsResolved', ownerId, sidekick, id: message.id, refs };
   }
-  return { places, selection, handle };
+  return { places, selection, selectReticle, handle };
 }
