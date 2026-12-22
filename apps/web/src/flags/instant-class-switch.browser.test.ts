@@ -219,8 +219,10 @@ describe('instant-class-switch integration (#179)', () => {
           message,
           location: {
             pathname: '/r/amber-hollow',
+            // Launcher passes are independent of render-hifi; craft also enables models.
             search:
-              '?class=great&look=0,40&t=0.45&flags=no-render-hifi,render-sky,render-atmosphere,render-terrain,ui-onboarding-and-privacy,instant-class-switch&telemetry=off',
+              '?class=great&look=0,40&t=0.45&flags=no-render-hifi,no-craft,no-digging,no-world-markings,' +
+              'render-sky,render-atmosphere,render-terrain,ui-onboarding-and-privacy,instant-class-switch&telemetry=off',
             hash: '',
           },
           history: {
@@ -230,8 +232,6 @@ describe('instant-class-switch integration (#179)', () => {
             },
           },
           workers: defaultWorkers,
-          // Keep the ring picker, but don't initialize GPU passes for unrelated HUD launchers.
-          hud: false,
           telemetry: false,
           dev: false,
           reload: null,
