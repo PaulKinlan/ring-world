@@ -7,12 +7,12 @@
 import type { RingKey } from '@arcward/core';
 import { WebAvatarInterpolator } from '../avatars/interpolator.ts';
 import {
-  type AvatarBridgeItem,
   createExplorerAvatarsSender,
   type ExplorerAvatarsSender,
 } from '../avatars/render-bridge.ts';
 import { createSharedEditsClient, type SharedEditsClient } from '../shared-edits/client.ts';
 import { createSharedWorldSyncClient, type SharedWorldSyncClient } from '../shared-world/client.ts';
+import { presenceAvatar } from './avatar.ts';
 import {
   createLivePresenceClient,
   type ExplorerAvatarsPayload,
@@ -132,26 +132,6 @@ function createVirtualEnv(initialOnline = true): VirtualEnv {
   return env;
 }
 
-function mapPresenceActorsToBridgeItems(payload: ExplorerAvatarsPayload): AvatarBridgeItem[] {
-  const out = new Array<AvatarBridgeItem>(payload.actors.length);
-  for (let i = 0; i < payload.actors.length; i++) {
-    const a = payload.actors[i];
-    if (!a) continue;
-    out[i] = {
-      id: `${a.actorKind}:${a.entityId}`,
-      actorKind: a.actorKind,
-      form: a.mode === 'flycycle' || a.mode === 'ship' ? a.mode : 'explorer',
-      pos: a.pos,
-      yawRad: a.yaw,
-      pitchRad: a.pitch,
-      velS: a.vx,
-      velU: a.vy,
-      velH: a.vz,
-    };
-  }
-  return out;
-}
-
 /**
  * Starts the dedicated multiplayer `net` Web Worker message loop on `scope` (defaults to `self`).
  * Returns a `dispose()` cleanup handle for deterministic unit tests over `MessageChannel`.
@@ -219,7 +199,7 @@ export function startNetWorker(
     if (avSessions.size === 0) return false;
     let fedAny = false;
     const t = nowS();
-    const bridgeItems = payload.actors.length > 0 ? mapPresenceActorsToBridgeItems(payload) : null;
+    const bridgeItems = payload.actors.length > 0 ? payload.actors.map(presenceAvatar) : null;
     for (const session of avSessions.values()) {
       if (session.ringKey !== payload.ringKey) continue;
       fedAny = true;
