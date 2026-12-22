@@ -198,6 +198,6 @@ describe('TwilightArchPass (WebGPU, ?flags=twilight-arch)', () => {
       `[twilight-arch] 1080p high warm frame normalised=${m.normalisedMs.toFixed(4)} ms (raw=${m.ms.toFixed(4)} ms, factor=${m.runnerFactor.toFixed(2)}, f16=${passPerf.usingF16}, sw=${isSoftware})`,
     );
     expect(passPerf.lastDrawCalls).toBe(1);
-    expect(m.normalisedMs).toBeLessThan(isSoftware ? 50.0 : 5.0);
+    expect(m.normalisedMs).toBeLessThan(5.0);
   });
 });

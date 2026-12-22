@@ -268,7 +268,7 @@ describe('WindRibbonsPass (WebGPU)', () => {
         console.log(
           `[wind-ribbons] gpu.wind-ribbons 1080p high (f16=${pass.stats.usedF16}, sw=${isSoftware}, drawn=${pass.stats.visibleCount}, calls=${pass.stats.drawCalls}, n=${hist.count}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms`,
         );
-        // Real hardware budget is <= 0.15 ms standalone 1080p (< 0.08 ms coalesced; ~0.089 ms isolated); Rule-9 10x CI cap = 1.5 ms HW / 25.0 ms SwiftShader.
+        // Real hardware budget is <= 0.15 ms standalone 1080p (< 0.08 ms coalesced; ~0.089 ms isolated); Rule-9 10x CI cap = 1.5 ms on hardware GPUs.
         assertHardwareGpuTimestampBudget({
           label: 'gpu.wind-ribbons',
           p50Ms: p50,

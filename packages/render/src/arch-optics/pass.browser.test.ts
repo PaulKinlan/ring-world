@@ -172,7 +172,7 @@ describe('ArchOpticsPass (WebGPU, ?flags=arch-optics)', () => {
     console.log(
       `[arch-optics] warm frame CPU ${frameMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, fullTotal=${fullSums.total}, termRGB=${termSums.r}/${termSums.g}/${termSums.b}, f16=${pass.usingF16}, sw=${isSoftware})`,
     );
-    expect(frameMs).toBeLessThan(isSoftware ? 250 : 50);
+    expect(frameMs).toBeLessThan(50);
 
     // 5. O'Neill Cylinder (Option A & Option B even 6 / odd 3) fast-skips with 0 draw calls and 0 added energy.
     for (const bands of [1, 6, 3]) {
@@ -205,7 +205,7 @@ describe('ArchOpticsPass (WebGPU, ?flags=arch-optics)', () => {
     console.log(
       `[arch-optics 1080p] ms=${benchM.ms.toFixed(4)} normalised=${benchM.normalisedMs.toFixed(4)} factor=${benchM.runnerFactor.toFixed(2)} f16=${benchPass.usingF16} sw=${isSoftware}`,
     );
-    expect(benchM.normalisedMs).toBeLessThan(isSoftware ? 250 : 50);
+    expect(benchM.normalisedMs).toBeLessThan(50);
 
     // 6. Early-Z occlusion: opaque depth = 0.5 blocks ArchOpticsPass completely (`sumRgb === 0`).
     const occPass = createArchOptics() as ArchOpticsPass;

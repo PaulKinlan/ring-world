@@ -324,7 +324,7 @@ describe('SkyTrailsPass (WebGPU, ?flags=sky-trails)', () => {
     expect(sumRgb(landFrame.rgba)).toBeGreaterThan(50);
 
     const m = await measureBudget(() => rCoal.frame(), { rounds: 5, warmups: 1, pauseMs: 10 });
-    const budgetMs = sw ? 80 : 12;
+    const budgetMs = 12;
     console.info(
       `[sky-trails] warm frame CPU=${m.normalisedMs.toFixed(3)}ms (budget=${budgetMs}ms, f16=${coalPass.usingF16}, sw=${sw})`,
     );
