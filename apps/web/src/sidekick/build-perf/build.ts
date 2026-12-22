@@ -59,7 +59,10 @@ export function build(blueprint: Blueprint) {
       name: 'build-perf',
       order: 0,
       tick() {
-        for (const request of requests.slice(cursor, cursor + 8)) {
+        const end = Math.min(cursor + 8, requests.length);
+        while (cursor < end) {
+          const request = requests[cursor];
+          if (!request) throw new Error(`Missing placement ${cursor}`);
           const result = placeWorldBuildingPart(world, request);
           if (!result.placed) throw new Error(`Placement ${cursor}: ${result.reason}`);
           cursor++;
