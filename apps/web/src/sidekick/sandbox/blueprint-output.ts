@@ -10,7 +10,6 @@ import {
   type Blueprint,
   type BlueprintPart,
   type BuildingPartKind,
-  isBlueprint,
 } from '@arcward/core';
 
 /**
@@ -104,25 +103,32 @@ export function validateSandboxBlueprint(value: unknown): SandboxBlueprintValida
   }
 
   const rawFootprint = value.footprintM;
+  let width: unknown;
+  let depth: unknown;
   if (
-    !Array.isArray(rawFootprint) ||
-    rawFootprint.length !== 2 ||
-    !(0 in rawFootprint) ||
-    !(1 in rawFootprint) ||
-    !isFootprintDim(rawFootprint[0]) ||
-    !isFootprintDim(rawFootprint[1])
+    Array.isArray(rawFootprint) &&
+    rawFootprint.length === 2 &&
+    0 in rawFootprint &&
+    1 in rawFootprint
   ) {
+    width = rawFootprint[0];
+    depth = rawFootprint[1];
+  }
+  if (!isFootprintDim(width) || !isFootprintDim(depth)) {
     return {
       ok: false,
       code: 'invalid_output',
       reason: `footprintM must be [w, d] positive multiples of ${BLUEPRINT_GRID_M} m up to ${BLUEPRINT_MAX_FOOTPRINT_M} m`,
     };
   }
-  const footprintM: [number, number] = [rawFootprint[0], rawFootprint[1]];
+  const footprintM: [number, number] = [width, depth];
 
   let clonedTags: string[] | undefined;
-  if (value.tags !== undefined) {
-    if (!Array.isArray(value.tags) || value.tags.length > MAX_TAG_COUNT) {
+  const tags = value.tags;
+  if (tags !== undefined) {
+    const tagsAreArray = Array.isArray(tags);
+    const tagCount = tagsAreArray ? tags.length : undefined;
+    if (!tagsAreArray || !isNonNegativeInt(tagCount) || tagCount > MAX_TAG_COUNT) {
       return {
         ok: false,
         code: 'invalid_output',
@@ -130,11 +136,11 @@ export function validateSandboxBlueprint(value: unknown): SandboxBlueprintValida
       };
     }
     clonedTags = [];
-    for (let i = 0; i < value.tags.length; i++) {
-      if (!(i in value.tags)) {
+    for (let i = 0; i < tagCount; i++) {
+      if (!(i in tags)) {
         return { ok: false, code: 'invalid_output', reason: 'tags array must not be sparse' };
       }
-      const tag = value.tags[i];
+      const tag = tags[i];
       if (typeof tag !== 'string' || tag.length === 0 || tag.length > MAX_TAG_LENGTH) {
         return {
           ok: false,
@@ -147,18 +153,20 @@ export function validateSandboxBlueprint(value: unknown): SandboxBlueprintValida
   }
 
   const rawParts = value.parts;
-  if (!Array.isArray(rawParts) || rawParts.length === 0) {
+  const partsAreArray = Array.isArray(rawParts);
+  const partCount = partsAreArray ? rawParts.length : undefined;
+  if (!partsAreArray || !isNonNegativeInt(partCount) || partCount === 0) {
     return { ok: false, code: 'invalid_output', reason: 'parts must be a non-empty array' };
   }
-  if (rawParts.length > BLUEPRINT_MAX_PARTS) {
+  if (partCount > BLUEPRINT_MAX_PARTS) {
     return {
       ok: false,
       code: 'part_limit',
-      reason: `parts count ${rawParts.length} exceeds cap ${BLUEPRINT_MAX_PARTS}`,
+      reason: `parts count ${partCount} exceeds cap ${BLUEPRINT_MAX_PARTS}`,
     };
   }
 
-  const clonedParts: BlueprintPart[] = [];
+  const clonedParts = new Array<BlueprintPart>(partCount);
   let minS = Infinity;
   let maxS = -Infinity;
   let minU = Infinity;
@@ -166,7 +174,7 @@ export function validateSandboxBlueprint(value: unknown): SandboxBlueprintValida
   let minH = Infinity;
   let maxH = -Infinity;
 
-  for (let i = 0; i < rawParts.length; i++) {
+  for (let i = 0; i < partCount; i++) {
     if (!(i in rawParts)) {
       return { ok: false, code: 'invalid_output', reason: `parts[${i}] is missing (sparse array)` };
     }
@@ -183,34 +191,28 @@ export function validateSandboxBlueprint(value: unknown): SandboxBlueprintValida
         };
       }
     }
-    if (!isBuildingPartKind(part.kind)) {
+    // Check the core fields and sandbox bounds on the same values we copy, in one pass.
+    const { kind, s, u, h, rot, mat } = part;
+    if (!isBuildingPartKind(kind)) {
       return { ok: false, code: 'invalid_output', reason: `parts[${i}] has unknown kind` };
     }
-    if (
-      typeof part.s !== 'number' ||
-      !Number.isSafeInteger(part.s) ||
-      Math.abs(part.s) > MAX_CELL_COORD
-    ) {
+    if (typeof s !== 'number' || !Number.isSafeInteger(s) || Math.abs(s) > MAX_CELL_COORD) {
       return { ok: false, code: 'invalid_output', reason: `parts[${i}].s is out of grid bounds` };
     }
-    if (
-      typeof part.u !== 'number' ||
-      !Number.isSafeInteger(part.u) ||
-      Math.abs(part.u) > MAX_CELL_COORD
-    ) {
+    if (typeof u !== 'number' || !Number.isSafeInteger(u) || Math.abs(u) > MAX_CELL_COORD) {
       return { ok: false, code: 'invalid_output', reason: `parts[${i}].u is out of grid bounds` };
     }
     if (
-      typeof part.h !== 'number' ||
-      !Number.isSafeInteger(part.h) ||
-      Math.abs(part.h) * BLUEPRINT_STEP_H_M > BLUEPRINT_MAX_HEIGHT_M
+      typeof h !== 'number' ||
+      !Number.isSafeInteger(h) ||
+      Math.abs(h) * BLUEPRINT_STEP_H_M > BLUEPRINT_MAX_HEIGHT_M
     ) {
       return { ok: false, code: 'invalid_output', reason: `parts[${i}].h exceeds height cap` };
     }
-    if (!isNonNegativeInt(part.rot) || part.rot > 3) {
+    if (rot !== 0 && rot !== 1 && rot !== 2 && rot !== 3) {
       return { ok: false, code: 'invalid_output', reason: `parts[${i}].rot must be 0, 1, 2, or 3` };
     }
-    if (part.mat !== undefined && !isNonNegativeInt(part.mat)) {
+    if (mat !== undefined && !isNonNegativeInt(mat)) {
       return {
         ok: false,
         code: 'invalid_output',
@@ -218,22 +220,14 @@ export function validateSandboxBlueprint(value: unknown): SandboxBlueprintValida
       };
     }
 
-    if (part.s < minS) minS = part.s;
-    if (part.s > maxS) maxS = part.s;
-    if (part.u < minU) minU = part.u;
-    if (part.u > maxU) maxU = part.u;
-    if (part.h < minH) minH = part.h;
-    if (part.h > maxH) maxH = part.h;
+    if (s < minS) minS = s;
+    if (s > maxS) maxS = s;
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+    if (h < minH) minH = h;
+    if (h > maxH) maxH = h;
 
-    const cleanPart: BlueprintPart = {
-      kind: part.kind,
-      s: part.s,
-      u: part.u,
-      h: part.h,
-      rot: part.rot as 0 | 1 | 2 | 3,
-      ...(part.mat !== undefined ? { mat: part.mat } : {}),
-    };
-    clonedParts.push(cleanPart);
+    clonedParts[i] = mat === undefined ? { kind, s, u, h, rot } : { kind, s, u, h, rot, mat };
   }
 
   const spanSM = (maxS - minS + 1) * BLUEPRINT_GRID_M;
@@ -260,9 +254,5 @@ export function validateSandboxBlueprint(value: unknown): SandboxBlueprintValida
     footprintM,
     ...(clonedTags !== undefined ? { tags: clonedTags } : {}),
   };
-  // The clone must also pass the shared contract guard the sim applies.
-  if (!isBlueprint(blueprint)) {
-    return { ok: false, code: 'invalid_output', reason: 'blueprint fails the core contract' };
-  }
   return { ok: true, blueprint };
 }

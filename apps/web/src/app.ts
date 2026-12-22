@@ -36,7 +36,7 @@ import {
   needsGpuHelp,
   renderFatalReport,
 } from './gpu-help/classify.ts';
-import { attachLazyInput } from './lazy-input.ts';
+import { attachLazyInput, trackPlay } from './lazy-input.ts';
 import {
   type BackingResolution,
   backingCanvasSizeForPreset,
@@ -232,6 +232,8 @@ export interface App {
   onRingChange?(listener: (next: AppRingUpdate) => void): () => void;
   /** The running input capture, once input has started; undefined before and after stop. */
   readonly input?: InputHandle;
+  /** Input history for arrival effects that mount after controls become available. */
+  readonly play?: ReturnType<typeof trackPlay>;
   /** Programmatically releases pointer lock so the next `Tab` can re-lock without Escape cooldown. */
   exitPointerLock(): void;
   stop(): void;
@@ -491,8 +493,6 @@ export function startApp(opts: AppOptions): App {
 
   let stopped = false;
   let emitSize: (() => void) | undefined;
-  let adjustInputSpeed: ((notches: number) => void) | undefined;
-  let exitInputPointerLock: (() => void) | undefined;
   let clearPendingUrlSync: (() => void) | undefined;
   let sendRingUpdate: ((next: AppRingUpdate) => void) | undefined;
   let abortStartView: (() => void) | undefined;
@@ -588,6 +588,7 @@ export function startApp(opts: AppOptions): App {
     render: undefined as Channel<RenderToMain, MainToRender> | undefined,
     sim: undefined as Channel<SimToMain, MainToSim> | undefined,
     input: undefined as InputHandle | undefined,
+    play: undefined as ReturnType<typeof trackPlay> | undefined,
     started: started.promise,
     ringReady: ringReady.promise,
     firstFrame: firstFrame.promise,
@@ -644,7 +645,7 @@ export function startApp(opts: AppOptions): App {
       };
     },
     adjustSpeed(notches: number) {
-      if (!stopped) adjustInputSpeed?.(notches);
+      if (!stopped) app.input?.adjustSpeed?.(notches);
     },
     readLiveView(): LiveViewPose | null {
       if (stopped || !viewReader) return null;
@@ -751,7 +752,7 @@ export function startApp(opts: AppOptions): App {
       };
     },
     exitPointerLock() {
-      if (!stopped) exitInputPointerLock?.();
+      if (!stopped) app.input?.exitPointerLock?.();
     },
     stop() {
       if (stopped) return;
@@ -1138,6 +1139,8 @@ export function startApp(opts: AppOptions): App {
         name: 'input',
         ports: [live[0] as Worker, live[1] as Worker],
       });
+      app.play = trackPlay();
+      stops.push(app.play.stop);
       const lazyInput = attachLazyInput({
         canvas: opts.canvas,
         buffer: activeWiring.input,
@@ -1145,9 +1148,7 @@ export function startApp(opts: AppOptions): App {
         inputOptions: opts.inputOptions,
         isStopped: () => stopped,
         onInput(input) {
-          adjustInputSpeed = input?.adjustSpeed;
           app.input = input;
-          exitInputPointerLock = input?.exitPointerLock;
         },
         onError: (err) => obs.error(err, { kind: 'boot.input' }),
       });
