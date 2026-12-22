@@ -379,6 +379,14 @@ export {
   type RimWallPlumesSkipReason,
 } from './rim-wall-plumes/types.ts';
 export {
+  RING_PULSE_MEET_AT,
+  type RingPulseTiming,
+  ringPulseSeenAt,
+  ringPulseTiming,
+} from './ring-pulse/model.ts';
+export { RING_PULSE_SHADER_WGSL, RingPulsePass } from './ring-pulse/pass.ts';
+export { RING_PULSE_FLAG, RING_PULSE_PASS_ORDER, type RingPulseInput } from './ring-pulse/types.ts';
+export {
   SEASON_DRY_MAX,
   SEASON_LOOK_WGSL,
   SEASON_LUMA,

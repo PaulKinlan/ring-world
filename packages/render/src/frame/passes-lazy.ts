@@ -231,6 +231,7 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'rim-lightning': { flag: 'rim-lightning' },
   'rim-spires': { flag: 'rim-spires' },
   'rim-wall-plumes': { flag: 'rim-wall-plumes' },
+  'ring-pulse': { flag: 'ring-pulse' },
   'river-dragonflies': { flag: 'river-dragonflies' },
   'river-rapids': { flag: 'river-rapids' },
   'salt-mirage': { flag: 'salt-mirage' },
