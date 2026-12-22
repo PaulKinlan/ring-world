@@ -4,8 +4,9 @@ import type { App } from '../app.ts';
 import { createSurvivalSurfaceSampler } from '../survival/surface-sampler.ts';
 import { buildRing } from '../world.ts';
 import { attachDayThread, type DayThreadController } from './boot.ts';
+import { DAY_THREAD_STORAGE_KEY } from './home.ts';
 import { announceFire, announceMark } from './marks.ts';
-import { DAY_THREAD_STORAGE_KEY, loadRecord } from './record.ts';
+import { loadRecord } from './record.ts';
 
 const HOUR = 3_600_000;
 const address = { ring: 'amber-hollow', overrides: { ringClass: 'small' as const }, flags: [] };

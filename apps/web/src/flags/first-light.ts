@@ -2,7 +2,7 @@
 // Activates the reactive first-30s arrival experience behind a lazy dynamic import so bare `/`
 // pays zero startup bundle bytes and zero CPU overhead when disabled.
 
-import { cameHome } from '../day-thread/record.ts';
+import { cameHome } from '../day-thread/home.ts';
 import type { FirstLightController } from '../first-light/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';

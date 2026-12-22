@@ -1,14 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { COLD_FIRE_HOME_MS, DAY_THREAD_STORAGE_KEY, homeFromFrontPage } from './home.ts';
 import { buildReturnNote, formatMoment, type ReturnNoteInput } from './note.ts';
 import { OFFER_AFTER_PLAY_MS, OfferTiming } from './offer.ts';
 import {
-  COLD_FIRE_HOME_MS,
-  DAY_THREAD_STORAGE_KEY,
   type DayThreadRecord,
   EMPTY_RECORD,
   type FireMark,
   type GroveMark,
-  homeFromFrontPage,
   loadRecord,
   saveRecord,
 } from './record.ts';
@@ -73,7 +71,7 @@ describe('the saved record', () => {
 
 describe('where the front page leads', () => {
   const home = (path: string, search: string, r: DayThreadRecord, at = NOW) =>
-    homeFromFrontPage(path, search, r, at);
+    homeFromFrontPage(path, search, JSON.stringify(r), at);
 
   it('goes to the latest mark, with the page switches carried over', () => {
     expect(home('/', '', rec({ fire, grove }))).toBe(fire.path);
@@ -86,6 +84,10 @@ describe('where the front page leads', () => {
   it('opens a new ring for a player who left nothing, or asked for something else', () => {
     expect(home('/', '', rec({}))).toBeUndefined();
     expect(home('/r/other', '', rec({ fire }))).toBeUndefined();
+    for (const bad of ['//evil.example/r/x', 'https://evil.example', '/w/shared', '/admin']) {
+      expect(home('/', '', rec({ fire: { ...fire, path: bad } }))).toBeUndefined();
+    }
+    expect(homeFromFrontPage('/', '', '{nope', NOW)).toBeUndefined();
     expect(home('/', '?class=great', rec({ fire }))).toBeUndefined();
   });
 

@@ -6,7 +6,7 @@ const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
 /** A gap shorter than this is the same sitting. */
-export const AWAY_MS = 4 * HOUR_MS;
+const AWAY_MS = 4 * HOUR_MS;
 /** A cold fire is mentioned for this long. */
 const COLD_FIRE_NEWS_MS = 3 * DAY_MS;
 /** The days a planted grove reaches each stage (design 56). */
@@ -18,13 +18,13 @@ export type NoteAction =
   | { readonly kind: 'way'; readonly label: string; readonly mark: 'fire' | 'grove' }
   | { readonly kind: 'go'; readonly label: string; readonly href: string };
 
-export interface NoteLine {
+interface NoteLine {
   readonly id: 'fire' | 'grove' | 'today' | 'plant';
   readonly text: string;
   readonly action?: NoteAction;
 }
 
-export interface ReturnNote {
+interface ReturnNote {
   readonly title: string;
   readonly lines: readonly NoteLine[];
 }
@@ -48,7 +48,7 @@ export interface ReturnNoteInput {
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** "3 h", "40 min": rounded down, so it never promises more than there is. */
-export function formatSpan(ms: number): string {
+function formatSpan(ms: number): string {
   if (ms >= HOUR_MS) return `${Math.floor(ms / HOUR_MS)} h`;
   return `${Math.max(1, Math.floor(ms / MINUTE_MS))} min`;
 }
@@ -77,7 +77,7 @@ export function formatMoment(
 }
 
 /** The ring's name from a saved address: `/r/amber-hollow/...` is "Amber Hollow". */
-export function ringTitleOfPath(path: string): string {
+function ringTitleOfPath(path: string): string {
   return (path.split(/[/?]/)[2] ?? '')
     .split('-')
     .filter(Boolean)

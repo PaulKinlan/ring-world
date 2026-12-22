@@ -1,14 +1,8 @@
-// The day thread's one saved record: when this browser was last here, and the last fire and grove its player left, on any ring. Runs before boot (`flags/day-thread.ts`), so it stays small and imports nothing heavy.
+// The day thread's one saved record: when this browser was last here, and the last fire and grove its player left, on any ring. The front page reads a part of it before the game starts (`home.ts`).
+import { DAY_THREAD_STORAGE_KEY, SOLO_PATH } from './home.ts';
 import type { MarkPos } from './marks.ts';
 
-/** Registered in `save-registry/stores.ts` as `day-thread`. */
-export const DAY_THREAD_STORAGE_KEY = 'arcward.day-thread.v1';
-
-const DAY_MS = 86_400_000;
-/** How long a burnt-out fire still counts as home. */
-export const COLD_FIRE_HOME_MS = 7 * DAY_MS;
 const MAX_RECORD_CHARS = 4096;
-const SOLO_PATH = /^\/r\/[a-z0-9-]+(?:\/[^?#\s]*)?(?:\?[^#\s]*)?$/;
 const PLAIN_WORDS = /^[A-Za-z][A-Za-z ,'-]{0,59}$/;
 
 interface PlaceMark {
@@ -112,49 +106,4 @@ export function saveRecord(
   } catch {
     // Storage full or blocked: this visit still works, the next one starts fresh.
   }
-}
-
-/** The place a returning player goes home to: their latest mark that still means something. */
-export function homeMark(record: DayThreadRecord, nowMs: number): FireMark | GroveMark | undefined {
-  const fire =
-    record.fire && nowMs < record.fire.endsMs + COLD_FIRE_HOME_MS ? record.fire : undefined;
-  const { grove } = record;
-  if (!fire || !grove) return fire ?? grove;
-  return fire.markedMs >= grove.markedMs ? fire : grove;
-}
-
-/** `path` with the page's own switches (`flags`, `q`, `telemetry`) carried over from `search`. */
-export function withPageSwitches(path: string, search: string): string {
-  const from = new URLSearchParams(search);
-  const kept = ['flags', 'q', 'telemetry']
-    .filter((key) => from.get(key))
-    .map((key) => `${key}=${encodeURIComponent(from.get(key) ?? '').replace(/%2C/gi, ',')}`);
-  if (kept.length === 0) return path;
-  return `${path}${path.includes('?') ? '&' : '?'}${kept.join('&')}`;
-}
-
-const PAGE_SWITCHES: ReadonlySet<string> = new Set(['flags', 'q', 'telemetry']);
-
-/** Where the front page leads for a returning player, or undefined to open a new ring. */
-export function homeFromFrontPage(
-  pathname: string,
-  search: string,
-  record: DayThreadRecord,
-  nowMs: number,
-): string | undefined {
-  if (pathname !== '/' && pathname !== '') return undefined;
-  // `/?class=great` asks for a particular kind of new ring.
-  for (const key of new URLSearchParams(search).keys()) {
-    if (!PAGE_SWITCHES.has(key)) return undefined;
-  }
-  const home = homeMark(record, nowMs);
-  return home && withPageSwitches(home.path, search);
-}
-
-let arrivedHome = false;
-
-/** True when this page load took a returning player home, so it needs no first-steps guide. */
-export const cameHome = (): boolean => arrivedHome;
-export function setCameHome(value: boolean): void {
-  arrivedHome = value;
 }

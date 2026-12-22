@@ -18,7 +18,7 @@ const CSS = `
 .aw-signal-fires ul{list-style:none;margin:6px 0 2px;padding:0;display:grid;gap:6px}
 .aw-signal-fires li{display:flex;gap:8px;align-items:center;justify-content:space-between}
 .aw-signal-fires .aw-signal-fires-empty{margin:6px 0 2px;opacity:.85}
-section.aw-signal-fires[hidden],html.aw-clean .aw-signal-fires,body.aw-clean .aw-signal-fires,body:has(.aw-ui.aw-clean) .aw-signal-fires{display:none}
+section.aw-signal-fires[hidden],.aw-clean .aw-signal-fires,html.aw-clean .aw-signal-fires,body.aw-clean .aw-signal-fires,body:has(.aw-ui.aw-clean) .aw-signal-fires{display:none}
 @media (forced-colors: active){
   .aw-signal-fires button:focus-visible,.aw-signal-fires summary:focus-visible{outline:2px solid Highlight;outline-offset:2px}
 }

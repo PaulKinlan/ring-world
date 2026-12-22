@@ -2,15 +2,15 @@
 
 const DAY_MS = 86_400_000;
 export const OFFER_AFTER_PLAY_MS = 6 * 60_000;
-export const OFFER_STILL_MS = 4_000;
+const OFFER_STILL_MS = 4_000;
 /** Shorter than a day, so an offer at nine one evening does not rule out eight the next. */
-export const OFFER_EVERY_MS = (20 / 24) * DAY_MS;
+const OFFER_EVERY_MS = (20 / 24) * DAY_MS;
 /** Standing within this distance between samples is standing still. */
 const STILL_M = 0.5;
 /** A longer gap between samples (a hidden tab, a sleeping laptop) is not play. */
 const MAX_STEP_MS = 5_000;
 
-export interface OfferSample {
+interface OfferSample {
   readonly nowMs: number;
   /** Metres moved since the previous sample. */
   readonly movedM: number;

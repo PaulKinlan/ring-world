@@ -15,6 +15,7 @@ import { storageKeyFor as firesKeyFor } from '../signal-fires/keys.ts';
 import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 import { createSurvivalSurfaceSampler } from '../survival/surface-sampler.ts';
 import { createDayCard } from './card.ts';
+import { withPageSwitches } from './home.ts';
 import { DAY_MARK_EVENT, type DayMark } from './marks.ts';
 import { buildReturnNote, formatMoment, type NoteAction } from './note.ts';
 import { OfferTiming } from './offer.ts';
@@ -25,7 +26,6 @@ import {
   loadRecord,
   type RecordStorage,
   saveRecord,
-  withPageSwitches,
 } from './record.ts';
 
 const TICK_MS = 1000;
@@ -39,7 +39,7 @@ const OTHER_PROMPTS = '.aw-first-light:not([hidden]), .aw-fl-next:not([hidden])'
 
 type CardAction = NoteAction | { readonly kind: 'light'; readonly label: string };
 
-export interface AttachDayThreadOptions {
+interface AttachDayThreadOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly storage?: RecordStorage | null;

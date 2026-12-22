@@ -54,6 +54,16 @@ const DEFAULT_WORLD_BOOT_RE = new RegExp(
 const MAIN_BOOT_SHELL_RE =
   /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|boot-gate|chunk-reload|default-flags|explicit-flag|flag-helpers|flag-manifest|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|trusted-types|wire|worldgen-pool-spawn)\.ts$|flags[\\/](?:(?:input-touch-and-drag-look|keyboard-look|lighter-graphics-offer|mobile-quality-tier|ui-onboarding-and-privacy|walking-skeleton)\.ts$|ui-onboarding-and-privacy[\\/](?:mount|navigation)\.ts$)|workers[\\/](?:render|sim|worldgen)\.ts\?|(?:app|base-path|world|quality|lazy-input|url-sync)\.ts$|gpu-help[\\/]classify\.ts$|mobile[\\/](?:coarse-pointer|quality[\\/](?:classify-fatal|configure))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$)|packages[\\/](?:content[\\/]src[\\/](?:(?:folder|rings)\.ts$|(?:ring-classes|star-classes)[\\/].+\.json$)|core[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|breadcrumbs|browser-sources|consent|hist|hub|recorder|resource-errors|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|daily[\\/](?:daily|pool)|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|cylinder|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|gamepad)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
 
+/** `main.ts` fetches this alone, before the game starts, for a player with something to come home to. */
+const DAY_HOME_GROUP = {
+  name: 'day-home',
+  test: /apps[\\/]web[\\/]src[\\/]day-thread[\\/]home\.ts$/,
+  minShareCount: 1,
+  minSize: 0,
+  priority: 50,
+  includeDependenciesRecursively: false,
+} as const;
+
 const MAIN_BOOT_SHELL_GROUP = {
   name: 'boot-shell',
   test: MAIN_BOOT_SHELL_RE,
@@ -430,6 +440,7 @@ export function createRolldownChunkConfig(
           WORKER_AUDIO_LIGHT_SHARED_GROUP,
         ]
       : [
+          DAY_HOME_GROUP,
           MAIN_BOOT_SHELL_GROUP,
           ...EARLY_FLAG_GROUPS,
           MAIN_BOOT_FEATURES_GROUP,

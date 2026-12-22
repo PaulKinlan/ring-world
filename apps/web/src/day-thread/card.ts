@@ -1,6 +1,6 @@
 // The day thread's one card, low on the left, clear of what it talks about: the note on return, and the offer of a fire. One at a time, never modal, plain text only.
 
-export const DAY_THREAD_STYLE_ID = 'aw-day-thread-style';
+const DAY_THREAD_STYLE_ID = 'aw-day-thread-style';
 
 const CSS = `
 section.aw-day-thread{position:fixed;left:12px;bottom:64px;
@@ -19,7 +19,7 @@ section.aw-day-thread{position:fixed;left:12px;bottom:64px;
 .aw-day-thread button.aw-day-close:hover{background:rgb(255 190 120 / .16)}
 .aw-day-thread button:focus-visible{outline:2px solid #ffd9a8;outline-offset:2px}
 .aw-day-thread kbd{font:inherit;opacity:.75}
-html.aw-clean .aw-day-thread,body.aw-clean .aw-day-thread,body:has(.aw-ui.aw-clean) .aw-day-thread{display:none}
+.aw-clean .aw-day-thread,html.aw-clean .aw-day-thread,body.aw-clean .aw-day-thread,body:has(.aw-ui.aw-clean) .aw-day-thread{display:none}
 @media (pointer:coarse){section.aw-day-thread{top:12px;bottom:auto;max-width:285px}}
 @media (max-width:640px){section.aw-day-thread{top:300px;bottom:auto;max-width:calc(100dvw - 24px)}}
 @media (pointer:coarse),(max-width:640px){
@@ -37,19 +37,19 @@ html.aw-clean .aw-day-thread,body.aw-clean .aw-day-thread,body:has(.aw-ui.aw-cle
 }
 `;
 
-export interface CardRow<A> {
+interface CardRow<A> {
   readonly text: string;
   readonly action?: A & { readonly label: string };
 }
 
-export interface CardContent<A> {
+interface CardContent<A> {
   readonly title: string;
   readonly rows: readonly CardRow<A>[];
   /** Enter presses the first button while the pointer is locked to the view. */
   readonly enterKey?: boolean;
 }
 
-export interface DayCard<A> {
+interface DayCard<A> {
   readonly shown: boolean;
   show(content: CardContent<A>): void;
   hide(): void;
