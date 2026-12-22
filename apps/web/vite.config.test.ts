@@ -559,6 +559,8 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       '/repo/packages/sim/src/pump-basin/basin.ts',
       '/repo/packages/sim/src/thermals/field.ts',
       '/repo/packages/sim/src/weather-terminator/field.ts',
+      '/repo/packages/sim/src/sidekick-build/session.ts',
+      '/repo/packages/sim/src/blueprints/index.ts',
       '/repo/packages/sim/src/sidekick-terraform/session.ts',
       '/repo/packages/sim/src/agent-api/autopilot.ts',
       '/repo/packages/sim/src/craft/chord/control.ts',
@@ -649,6 +651,8 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       'survival/system.ts',
       'inventory/system.ts',
       'pump-basin/system.ts',
+      'sim/src/sidekick-build/',
+      'sim/src/blueprints/',
       'sidekick-terraform/',
     ];
     for (const chunk of seen) {
