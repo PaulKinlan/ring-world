@@ -30,6 +30,7 @@ import {
   SIM_ATLAS_FLAG,
   withinArrivalHeight,
 } from './atlas.ts';
+import { type AtlasLookup, setAtlasLookup } from './lookup.ts';
 import { snapFeatureOnRay } from './snap.ts';
 import {
   ATLAS_OPTION_B_WINDOW_MARGIN,
@@ -174,20 +175,53 @@ describe('sim-atlas', () => {
     ).toEqual(['arrived']);
   });
 
-  it('leaves the arch alone in a survey when only `atlas-reach` is on', () => {
+  it('looks nothing up in a survey when only `atlas-reach` is on', () => {
     const ring = makeRing();
     const peak = makeFeature({ pos: { ts0: 11, s: 0, u: 0, h: 100 } });
     const eye = { ts0: 10, s: 0, u: 0, h: 100 };
-    const survey = (flag: string, kind: SurveyResult['kind']) => {
+    const survey = (flag: string) => {
       const world = createWorld([flag]);
       setWorldFeatureSource(world, fakeSource([peak]).source);
       setRing(world, ring, eye, [0, 0]);
       const view = { pos: eye, yaw: 0, pitch: 0 };
-      return invokeAtlasSurveyHook(world, ring, { kind }, peak.pos, 64, view);
+      return invokeAtlasSurveyHook(world, ring, { kind: 'ground' }, peak.pos, 64, view);
     };
-    expect(survey(ATLAS_REACH_FLAG, 'ground')?.entry.how).toBe('surveyed');
-    expect(survey(ATLAS_REACH_FLAG, 'arch')).toBeNull();
-    expect(survey(SIM_ATLAS_FLAG, 'arch')?.entry.how).toBe('surveyed');
+    expect(survey(ATLAS_REACH_FLAG)).toBeNull();
+    expect(survey(SIM_ATLAS_FLAG)?.entry.how).toBe('surveyed');
+  });
+
+  afterEach(() => setAtlasLookup(null));
+  it('asks another worker for landmarks one search at a time, and drops an answer for another ring', () => {
+    const asked: { ring: RingSpec; done: Parameters<AtlasLookup>[3] }[] = [];
+    const ring = makeRing();
+    const world = createWorld([ATLAS_REACH_FLAG]);
+    const at = { ts0: 10, s: 12, u: 0, h: 101 };
+    const found = () =>
+      getWorldAtlas(world)
+        ?.snapshot()
+        .entries.map((e) => e.how);
+    setRing(world, ring, at, [0, 0]);
+    setMode(world, 'fly');
+    stepAtlas(world);
+    setAtlasLookup((r, _pos, _radius, done) => asked.push({ ring: r, done }));
+    stepAtlas(world);
+    world.view.pos.ts0 = 11;
+    stepAtlas(world);
+    expect(asked).toHaveLength(1);
+
+    const other = makeRing(8n);
+    setRing(world, other, at, [0, 0]);
+    stepAtlas(world);
+    asked[0]?.done([makeFeature()]);
+    stepAtlas(world);
+    expect(found()).toEqual([]);
+    expect(asked.map((a) => a.ring)).toEqual([ring, other]);
+
+    asked[1]?.done([makeFeature()]);
+    stepAtlas(world);
+    stepAtlas(world);
+    expect(found()).toEqual(['arrived']);
+    expect(asked).toHaveLength(2);
   });
 
   it('does not count flying over a feature at height as arriving', () => {

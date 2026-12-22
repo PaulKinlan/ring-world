@@ -9,7 +9,6 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
-import { featuresNear, type RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { type AtlasStore, createAtlasStore } from '../atlas-store/store.ts';
 import { isFirstLightPosInOptionBWindow } from '../first-light/targets.ts';
@@ -17,7 +16,7 @@ import { isFirstLightPosInOptionBWindow } from '../first-light/targets.ts';
 /** Landmarks to reach, on any ring, before the flight is offered. */
 export const LANDMARKS_TO_EARN = 3;
 /** As far as a landmark is pointed out: about half an hour on foot. */
-const POINT_OUT_M = 1_800;
+export const POINT_OUT_M = 1_800;
 /** Lower than this a landmark may be under water. */
 const DRY_M = 1;
 
@@ -103,15 +102,15 @@ interface NextLandmark {
   readonly distanceM: number;
 }
 
-/** The nearest landmark the player has not stood at yet, or null when none is in walking reach. */
+/** The nearest of `features` the player has not stood at yet, or null when there is none. */
 export function nextLandmark(
   spec: RingSpec,
-  ctx: RingContext,
+  features: readonly Feature[],
   eye: RingPos,
   log: Pick<LandmarkLog, 'has'>,
 ): NextLandmark | null {
   let best: NextLandmark | null = null;
-  for (const f of featuresNear(ctx, eye, POINT_OUT_M)) {
+  for (const f of features) {
     const distanceM = Math.hypot(deltaPosS(eye, f.pos, spec.circumferenceM), f.pos.u - eye.u);
     if (distanceM <= f.sizeM || (best && distanceM >= best.distanceM)) continue;
     if (f.pos.h < DRY_M || isFirstLightPosInOptionBWindow(spec, f.pos) || log.has(spec, f))
