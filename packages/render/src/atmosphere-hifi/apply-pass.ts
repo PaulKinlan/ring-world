@@ -8,7 +8,13 @@ import {
   type RenderPass,
   type RingSpec,
 } from '@arcward/core';
+import { featureLevelOf } from '../device/device.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ATMOS_WGSL } from '../sky/atmosphere.ts';
 import { clampSkyBasinHeightM, ringAirThicknessM } from '../sky/geometry.ts';
@@ -216,7 +222,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
           visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
-        { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
+        sceneDepthLayoutEntry(device, 2, GPU_STAGE_FRAGMENT),
         {
           binding: 3,
           visibility: GPU_STAGE_FRAGMENT,
@@ -235,7 +241,9 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     const compileVariant = async (f16: boolean) => {
       const mod = device.createShaderModule({
         label: 'atmo-hifi apply',
-        code: buildHifiApplyShaderWgsl(f16),
+        code: adaptSceneDepthWgsl(buildHifiApplyShaderWgsl(f16), featureLevelOf(device), [
+          'depthTex',
+        ]),
       });
       const [pipelineGeneral, pipelineInsideAir] = await Promise.all([
         compile(this.#pipelineDesc(mod, pipelineLayout, false)),
@@ -366,7 +374,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
           entries: [
             { binding: 0, resource: { buffer: ctx.frameUniforms } },
             { binding: 1, resource: { buffer: res.paramsBuffer } },
-            { binding: 2, resource: ctx.depthView },
+            { binding: 2, resource: sceneDepthView(device, ctx.depthView) },
             { binding: 3, resource: res.froxelView },
             { binding: 4, resource: res.skyView },
             { binding: 5, resource: res.lutSampler },
