@@ -36,3 +36,20 @@ Node: `packCloudVirgaInto` 0.012 ms (cap 1.5), `packIcebergDriftInto` 0.011 ms (
 - Issue numbers in comments (about 4,600 lines, mostly closed issues) were not swept.
 - `meteor-shower`, `arch-sunbeams`, `arch-optics` cap a whole frame at 50 ms with no stated
   budget; left as they are.
+
+## 2026-12-22: review fixes (thread "Land all open pull requests")
+
+Independent review on 010d84d57 asked for changes:
+- `software-timing-limits` only knew `isSw*`/`isSoftware*` flags. It now also matches `software`,
+  `sw` and a `.software` field (`tier.software`), and only on upper bounds (`toBeLessThan`, cap
+  variables), so a pixel-shift `toBeGreaterThan(tier.software ? 0.75 : 1.0)` in trees is not a
+  timing limit. The eight two-tier caps it then found (snow-squalls, canopy-spores, canyon-shimmer,
+  caldera-glow, water, clouds, sky-delighters, sky-trails) now use their hardware cap on every
+  adapter; all eight files pass on SwiftShader in a cloud container.
+- `comment-hygiene` now fails when an allowlist entry is above its file's count, so stale caps
+  must be lowered or removed and the list can only go down.
+- craft-sonic-cone's header comment named the old two-tier cap; it now describes the timestamp
+  budget helper.
+- endcap-veil and arch-earthshine: their caps went from 0.5 ms to 5.0 ms on hardware on purpose,
+  because those tests time a whole renderer frame (0.5 ms frame budget x 10); `pnpm bench` holds
+  each pass's own 0.05 ms budget.

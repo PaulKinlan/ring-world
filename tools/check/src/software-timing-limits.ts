@@ -8,14 +8,16 @@ import { stripNonCode } from './determinism.ts';
 import { readSnapshotStrippedCode, readSnapshotText } from './snapshot.ts';
 import { GROUPS, listTs } from './workspace.ts';
 
-const SW_FLAG_SRC = String.raw`\bis(?:Sw|Software)[A-Za-z]*\s*\?\s*[\d._]+\s*:\s*[\d._]+`;
+// Flag names: `isSw*`, `isSoftware*`, `software`, `sw` and a `.software` field such as `tier.software`.
+const SW_FLAG_NAME = String.raw`(?:[\w$]+\.)?(?:\bis(?:Sw|Software)[A-Za-z]*|\bsoftware|\bsw)`;
+const SW_FLAG_SRC = String.raw`${SW_FLAG_NAME}\s*\?\s*[\d._]+\s*:\s*[\d._]+`;
 const SW_LIMIT_RES: readonly RegExp[] = [
-  new RegExp(String.raw`toBe(?:Less|Greater)Than(?:OrEqual)?\(\s*${SW_FLAG_SRC}`),
+  new RegExp(String.raw`toBeLessThan(?:OrEqual)?\(\s*${SW_FLAG_SRC}`),
   new RegExp(
     String.raw`\b[\w$]*(?:cap|Cap|budget|Budget|limit|Limit|ceiling|Ceiling)[\w$]*\s*=\s*${SW_FLAG_SRC}`,
   ),
 ];
-const MAYBE_RE = /\bis(?:Sw|Software)[A-Za-z]*\s*\?/;
+const MAYBE_RE = new RegExp(String.raw`${SW_FLAG_NAME}\s*\?`);
 
 /** Checks one test file's code (comments and strings already blanked). */
 export function checkSoftwareTimingLimitsInStripped(rel: string, code: string): string[] {

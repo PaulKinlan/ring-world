@@ -145,6 +145,7 @@ export function checkCommentHygiene(
   allowlist: Readonly<Record<string, number>> = COMMENT_HYGIENE_ALLOWLIST,
 ): string[] {
   const errors: string[] = [];
+  const counts = new Map<string, number>();
   forEachFile(root, (rel, findings) => {
     for (const f of findings) {
       if (f.rule === 'shortcut') {
@@ -158,6 +159,7 @@ export function checkCommentHygiene(
       }
     }
     const excuses = findings.filter((f) => f.rule !== 'shortcut' && f.rule !== 'line ref');
+    counts.set(rel, excuses.length);
     const cap = Object.hasOwn(allowlist, rel) ? (allowlist[rel] as number) : 0;
     if (excuses.length > cap) {
       const where = excuses.map((f) => `${f.line} (${f.rule})`).join(', ');
@@ -166,6 +168,15 @@ export function checkCommentHygiene(
       );
     }
   });
+  // The allowlist only goes down: an entry above its file's count must be lowered (or removed at 0).
+  for (const [rel, cap] of Object.entries(allowlist)) {
+    const count = counts.get(rel) ?? 0;
+    if (count < cap) {
+      errors.push(
+        `comment-hygiene: ${rel} has ${count} excuse comment(s) but the allowlist allows ${cap}; ${count === 0 ? 'remove its entry' : `lower it to ${count}`} in tools/check/src/comment-hygiene-allowlist.json`,
+      );
+    }
+  }
   return errors;
 }
 

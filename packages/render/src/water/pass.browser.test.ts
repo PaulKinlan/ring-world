@@ -619,7 +619,7 @@ describe('WaterPass (WebGPU)', () => {
     console.log(
       `[render-water/flying] warm frame CPU ${frameMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, f16=${water.usingF16}, sw=${software}, shallowRGB=${shallowAvg.r.toFixed(1)}/${shallowAvg.g.toFixed(1)}/${shallowAvg.b.toFixed(1)}, deepRGB=${deepAvg.r.toFixed(1)}/${deepAvg.g.toFixed(1)}/${deepAvg.b.toFixed(1)})`,
     );
-    expect(frameMs).toBeLessThan(software ? 200 : 50);
+    expect(frameMs).toBeLessThan(50);
   });
 
   it('discards water fragments strictly inside O’Neill Option B window strips while keeping land-strip water & Option A intact', async () => {

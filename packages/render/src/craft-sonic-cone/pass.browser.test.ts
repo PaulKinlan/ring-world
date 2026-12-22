@@ -2,8 +2,8 @@
 // Verifies WGSL compilation (`f32` + `shader-f16` when supported), boost shock-cone &
 // afterburner diamond visibility, physical Mach half-angle narrowing, low-speed/ineligible/
 // vacuum 0-draw skips, exact 0-byte `prefers-reduced-motion` freeze, reversed-Z occlusion,
-// depth-attached `sharedColorPass` coalescing, and hardware `timestamp-query` GPU budget
-// (`isSoftware ? 25.0 : 0.8` ms, zero `isSoftwareWebGpuAdapter` skips).
+// depth-attached `sharedColorPass` coalescing, and the `timestamp-query` GPU budget (1.5 ms
+// Rule-9 cap via `assertHardwareGpuTimestampBudget`, which only logs on software adapters).
 import {
   emptyViewState,
   FRAME_UNIFORMS_BYTES,

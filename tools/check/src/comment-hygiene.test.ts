@@ -83,6 +83,19 @@ describe('comment-hygiene', () => {
         expect(checkCommentHygiene(root, { 'packages/a/src/old.ts': 1 })).toContainEqual(
           expect.stringContaining('old.ts has 2 excuse comment(s), allowed 1'),
         );
+        // Stale entries fail so the allowlist can only go down.
+        expect(checkCommentHygiene(root, { 'packages/a/src/old.ts': 3 })).toContainEqual(
+          expect.stringContaining(
+            'old.ts has 2 excuse comment(s) but the allowlist allows 3; lower it to 2',
+          ),
+        );
+        expect(
+          checkCommentHygiene(root, { 'packages/a/src/old.ts': 2, 'packages/a/src/gone.ts': 1 }),
+        ).toContainEqual(
+          expect.stringContaining(
+            'gone.ts has 0 excuse comment(s) but the allowlist allows 1; remove its entry',
+          ),
+        );
       },
     );
   });
