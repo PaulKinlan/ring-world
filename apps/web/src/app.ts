@@ -805,8 +805,9 @@ export function startApp(opts: AppOptions): App {
   }
 
   // (3) address and ring.
+  const initialPath = stripBase(loc.pathname);
   const place = step('address', (): Place => {
-    const { address, error } = readAddress(stripBase(loc.pathname), search, random);
+    const { address, error } = readAddress(initialPath, search, random);
     if (error) {
       show(
         opts.message,
@@ -948,7 +949,12 @@ export function startApp(opts: AppOptions): App {
         obs: renderObs,
       };
       render.send(initMsg, [offscreen, ...genPorts, simRender.port2, renderObs]);
-      render.send({ v: 1, type: 'setRing', spec });
+      render.send({
+        v: 1,
+        type: 'setRing',
+        spec,
+        buildCaptureContext: { solo: !app.address.shared, pathname: initialPath },
+      });
       let perfChain: Promise<void> = Promise.resolve();
       const qPerf = (fn: (m: typeof import('./skeleton/boot-deferred.ts')) => void): void => {
         perfChain = perfChain
@@ -1078,7 +1084,12 @@ export function startApp(opts: AppOptions): App {
       };
       sendRingUpdate = (next: AppRingUpdate) => {
         if (stopped) return;
-        render.send({ v: 1, type: 'setRing', spec: next.spec });
+        render.send({
+          v: 1,
+          type: 'setRing',
+          spec: next.spec,
+          buildCaptureContext: { solo: !next.address.shared, pathname: stripBase(loc.pathname) },
+        });
         const clock = app.ringRealTime ? {} : { timeS: next.timeS };
         sendSimRing(sim, next.spec, next.spawn, next.look, next.altM, clock);
       };
