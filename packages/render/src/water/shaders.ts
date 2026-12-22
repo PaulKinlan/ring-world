@@ -1,6 +1,7 @@
 // Composed WGSL shader strings for WaterPass (lit/prepass surface + underwater overlay).
 import type { WaterLook } from '@arcward/content';
 import { FRAME_UNIFORMS_WGSL, type RenderPass, type TileKey } from '@arcward/core';
+import { sceneDepthLayoutEntry } from '../frame/scene-depth.ts';
 import reflectionSampleWgsl from '../reflections/reflection-sample.wgsl?raw';
 import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
@@ -288,13 +289,13 @@ export function createWaterLayouts(device: GPUDevice): {
   });
   const depthLayout = device.createBindGroupLayout({
     label: 'water.depth',
-    entries: [{ binding: 0, visibility: STAGE_V | STAGE_F, texture: { sampleType: 'depth' } }],
+    entries: [sceneDepthLayoutEntry(device, 0, STAGE_V | STAGE_F)],
   });
   const underwaterLayout = device.createBindGroupLayout({
     label: 'water.underwater',
     entries: [
       { binding: 0, visibility: STAGE_F, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: STAGE_F, texture: { sampleType: 'depth' } },
+      sceneDepthLayoutEntry(device, 1, STAGE_F),
     ],
   });
   return { layout, depthLayout, underwaterLayout };
