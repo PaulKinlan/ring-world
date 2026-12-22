@@ -30,17 +30,28 @@ function keyEvt(type: 'keydown' | 'keyup', code: string, key: string, repeat = f
 describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
   it('sustains forward walk, sprint, strafe, reverse, and jump on curved ring terrain without stalling', async () => {
     const canvas = document.createElement('canvas');
-    canvas.width = 640;
-    canvas.height = 400;
-    canvas.style.cssText = 'width:640px;height:400px;display:block';
+    // Movement is measured from live snapshots, not canvas pixels.
+    canvas.width = 64;
+    canvas.height = 40;
+    canvas.style.cssText = 'width:64px;height:40px;display:block';
     const msg = document.createElement('div');
     document.body.append(canvas, msg);
 
     // Walk the original amber-hollow hills (#4785). Opt out of arrival-mutating flags
     // (sector search #6274, first-light arrival framing #6641) so walk physics is tested
     // deterministically, and avoid writing walkDistanceM to shared storage (#4818).
-    const loc = new URL(
-      'http://localhost/r/amber-hollow?flags=no-app-sector-link-landing,no-expedition-journal,no-first-light',
+    const loc = new URL('http://localhost/r/amber-hollow');
+    loc.searchParams.set(
+      'flags',
+      [
+        'no-app-sector-link-landing',
+        'no-expedition-journal',
+        'no-first-light',
+        // The sim samples generated ground independently of these render passes.
+        'no-render-hifi',
+        'no-render-terrain',
+        'no-render-atmosphere',
+      ].join(','),
     );
     active = startSkeleton({
       canvas,
@@ -53,8 +64,10 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     await active.applied;
     await active.app.ringReady;
 
-    // The first live view can take a while when the full check runs other skeleton boots next to
-    // this one (#5131); fail with a clear message instead of a bare `spec missing`.
+    expect(active.app.flags).toContain('traversal-feel');
+    expect(active.app.flags).not.toContain('render-terrain');
+
+    // Wait for a live snapshot before measuring displacement.
     const deadline = Date.now() + 30_000;
     const readView = active.app.readLiveView;
     let first = readView();
