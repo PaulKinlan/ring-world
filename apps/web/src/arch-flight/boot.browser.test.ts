@@ -1,8 +1,9 @@
-import { fromAbsS, type MainToSim, type RingPos } from '@arcward/core';
+import { type AtlasEntry, fromAbsS, type MainToSim, type RingPos } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
-import { type ArchFlightController, attachArchFlight, HOLD_MS, QUIET_MS } from './boot.ts';
+import { type ArchFlightController, attachArchFlight, HOLD_MS, QUIET_MS, TELL_MS } from './boot.ts';
+import { LANDMARKS_TO_EARN } from './earn.ts';
 import { angleBetween, directionTo, lookAlong } from './path.ts';
 
 const { spec } = ringSpecFromName('amber-hollow');
@@ -18,7 +19,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function start(reducedMotion = false) {
+function start(reducedMotion = false, reached = LANDMARKS_TO_EARN) {
   vi.useFakeTimers({
     toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'performance'],
   });
@@ -35,9 +36,24 @@ function start(reducedMotion = false) {
     sim: { send: (m: MainToSim) => sent.push(m), on: () => () => undefined },
     onRingChange: () => () => undefined,
   } as unknown as App;
-  controller = attachArchFlight(app);
+  const log = { ready: true, reached, has: () => false, stop: () => undefined };
+  let onReached: (entry: AtlasEntry) => void = () => undefined;
+  controller = attachArchFlight(app, (on) => {
+    onReached = on;
+    return log;
+  });
+  const reach = () => {
+    log.reached++;
+    onReached({ kind: 'peak', nameSeed: 7 } as AtlasEntry);
+  };
   const $ = (cls: string) => document.querySelector<HTMLElement>(`.aw-af-${cls}`) as HTMLElement;
-  return { sent, view, $, lookUp: () => (view.look = lookAlong(directionTo(spec, EYE, TARGET))) };
+  return {
+    sent,
+    view,
+    $,
+    reach,
+    lookUp: () => (view.look = lookAlong(directionTo(spec, EYE, TARGET))),
+  };
 }
 
 const key = (type: 'keydown' | 'keyup', code: string) =>
@@ -59,6 +75,37 @@ describe('arch flight on the page', () => {
     expect(t.$('offer').hidden).toBe(true);
   });
 
+  it('says what is left to do until three landmarks are reached, then offers the flight', () => {
+    const t = start(false, 1);
+    t.lookUp();
+    document.documentElement.classList.add('aw-arriving');
+    vi.advanceTimersByTime(600);
+    expect(t.$('line').textContent).toBe('');
+    document.documentElement.classList.remove('aw-arriving');
+    vi.advanceTimersByTime(600);
+    expect(t.$('offer').hidden).toBe(true);
+    expect(t.$('line').textContent).toMatch(/^Walk to 2 landmarks and you can fly up there\./);
+    key('keydown', 'KeyE');
+    vi.advanceTimersByTime(HOLD_MS * 2);
+    key('keyup', 'KeyE');
+    expect(t.sent).toEqual([]);
+    vi.advanceTimersByTime(TELL_MS);
+    expect(t.$('line').dataset.shown).toBe('false');
+
+    t.reach();
+    expect(t.$('line').textContent).toMatch(/^You found .+\. 1 more and you can fly to the arch\./);
+    t.reach();
+    expect(t.$('line').textContent).toMatch(
+      /Now you can fly anywhere on the arch: look up and hold E\.$/,
+    );
+    vi.advanceTimersByTime(600);
+    expect(t.$('offer').hidden).toBe(false);
+
+    vi.advanceTimersByTime(TELL_MS);
+    t.reach();
+    expect(t.$('line').dataset.shown).toBe('false');
+  });
+
   it('keeps a tap for the survey and flies on a hold', () => {
     const t = start();
     t.lookUp();
@@ -77,6 +124,7 @@ describe('arch flight on the page', () => {
     const end = flight.keyframes.at(-1)?.pos as RingPos;
     expect(Math.abs(angleBetween(end, TARGET, C))).toBeLessThan(0.001);
     expect(clean()).toBe(true);
+    expect(t.$('line').checkVisibility()).toBe(true);
   });
 
   it('gives the page back at the end, marks the start and offers the way home', () => {
@@ -98,6 +146,9 @@ describe('arch flight on the page', () => {
     expect(t.sent.filter((m) => m.type === 'setMode').map((m) => m.mode)).toEqual(['fly', 'walk']);
     vi.advanceTimersByTime(QUIET_MS + 600);
     expect(clean()).toBe(false);
+    document.documentElement.classList.add('aw-clean');
+    expect(t.$('line').checkVisibility()).toBe(false);
+    document.documentElement.classList.remove('aw-clean');
     expect(t.$('offer').textContent).toContain('Fly back');
   });
 

@@ -30,6 +30,8 @@ interface SystemModule {
 export interface SystemMeta {
   /** Flag that activates this system in `world.flags`. */
   readonly flag: string;
+  /** A second flag that also activates it. */
+  readonly alsoFlag?: string;
 }
 
 export interface LazySystemEntry {
@@ -47,7 +49,7 @@ export interface LazySystemEntry {
  */
 export const LAZY_SYSTEM_METADATA: Readonly<Record<string, SystemMeta>> = {
   artifacts: { flag: 'physical-artifacts' },
-  atlas: { flag: 'sim-atlas' },
+  atlas: { flag: 'sim-atlas', alsoFlag: 'atlas-reach' },
   building: { flag: 'building' },
   cairns: { flag: 'signal-cairns' },
   'echo-stones': { flag: 'echo-stones' },
@@ -150,7 +152,12 @@ export function enabledLazySystems(
   entries: readonly LazySystemEntry[],
   flags: ReadonlySet<string>,
 ): LazySystemEntry[] {
-  return entries.filter((e) => e.meta === undefined || flags.has(e.meta.flag));
+  return entries.filter(
+    ({ meta }) =>
+      meta === undefined ||
+      flags.has(meta.flag) ||
+      (meta.alsoFlag !== undefined && flags.has(meta.alsoFlag)),
+  );
 }
 
 /**
