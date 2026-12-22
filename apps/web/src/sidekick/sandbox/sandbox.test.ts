@@ -289,6 +289,39 @@ describe('sidekick layout sandbox (#7196, Design 77 §6)', () => {
       expect(userMessageForError('runtime_error')).toContain('failed');
     });
 
+    it('clones exactly the coordinates checked for grid and span bounds', () => {
+      let reads = 0;
+      const part = {
+        kind: 'stone-wall',
+        get s() {
+          return reads++ === 0 ? 0 : 1000;
+        },
+        u: 0,
+        h: 0,
+        rot: 0,
+      };
+      const result = validateSandboxBlueprint({ v: 1, parts: [part], footprintM: [2, 2] });
+      expect(result.ok && result.blueprint.parts[0]?.s).toBe(0);
+      expect(reads).toBe(1);
+    });
+
+    it('returns core-compatible clones across the full catalogue and checks the last part again', () => {
+      const parts = Array.from({ length: BLUEPRINT_MAX_PARTS }, (_, i) => ({
+        kind: BUILDING_PART_KINDS[i % BUILDING_PART_KINDS.length],
+        s: i % 8,
+        u: Math.floor(i / 8) % 8,
+        h: Math.floor(i / 64),
+        rot: i % 4,
+        ...(i % 2 ? { mat: i } : {}),
+      }));
+      const input = { v: 1, parts, footprintM: [16, 16] };
+      const result = validateSandboxBlueprint(input);
+      expect(result.ok && isBlueprint(result.blueprint)).toBe(true);
+      expect(result.ok && result.blueprint).toStrictEqual(input);
+      Object.assign(parts[parts.length - 1]!, { extra: true });
+      expect(validateSandboxBlueprint(input)).toMatchObject({ ok: false, code: 'invalid_output' });
+    });
+
     it('validates and deep-clones good blueprints while rejecting malformed and oversized outputs', () => {
       const part: BlueprintPart = { kind: 'stone-wall', s: -1, u: 0, h: 0, rot: 2, mat: 1 };
       const good: Blueprint = { v: 1, parts: [part], footprintM: [2, 2], tags: ['cottage'] };
