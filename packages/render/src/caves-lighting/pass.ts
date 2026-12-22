@@ -1,5 +1,6 @@
 // Auto-discovered M3-D cave interior skylight shafts, bounce, and torch/suit-lamp lighting pass
 // (`?flags=caves-lighting`, docs/tasks/render-caves-lighting.md, docs/design/16-caves-and-underground.md).
+
 import {
   absS,
   FRAME_UNIFORMS_WGSL,
@@ -12,11 +13,13 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
+import { safeDestroyRenderer as safeDestroy } from '../device/device.ts';
 import {
   applySharedColorViewport,
   type HifiFrameContext,
   READ_ONLY_DEPTH_STENCIL,
 } from '../frame/hifi-hooks.ts';
+import { sceneDepthLayoutEntry, sceneDepthView } from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
@@ -28,7 +31,11 @@ import {
   SOA_UNIFORM_FLOATS,
   SOA_VEIL_OFFSET,
 } from './gpu-uniforms.ts';
-import { CAVES_LIGHTING_COMPOSITE_SHADER_WGSL, HalfResCompositeState } from './half-res.ts';
+import {
+  adaptCavesShader,
+  CAVES_LIGHTING_COMPOSITE_SHADER_WGSL,
+  HalfResCompositeState,
+} from './half-res.ts';
 import {
   CAVES_LIGHTING_FLAG,
   CAVES_LIGHTING_PASS_ORDER,
@@ -317,7 +324,7 @@ export class CavesLightingPass implements RenderPass {
           visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
-        { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
+        sceneDepthLayoutEntry(device, 2, GPU_STAGE_FRAGMENT),
       ],
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -327,7 +334,10 @@ export class CavesLightingPass implements RenderPass {
     ): Promise<{ module: GPUShaderModule; pipeline: GPURenderPipeline }> => {
       const nextModule = device.createShaderModule({
         label: useF16 ? 'caves-lighting.f16' : 'caves-lighting',
-        code: useF16 ? CAVES_LIGHTING_SHADER_F16_WGSL : CAVES_LIGHTING_SHADER_WGSL,
+        code: adaptCavesShader(
+          device,
+          useF16 ? CAVES_LIGHTING_SHADER_F16_WGSL : CAVES_LIGHTING_SHADER_WGSL,
+        ),
       });
       const pipelineDesc: GPURenderPipelineDescriptor = {
         label: 'caves-lighting',
@@ -378,21 +388,13 @@ export class CavesLightingPass implements RenderPass {
         usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
     } catch (err) {
-      try {
-        paramsBuffer?.destroy();
-      } catch {
-        // Ignore lost-device cleanup error.
-      }
+      safeDestroy(paramsBuffer);
       this.destroy();
       throw err;
     }
 
     if (gen !== this.#initGen) {
-      try {
-        paramsBuffer.destroy();
-      } catch {
-        // Ignore lost-device cleanup error.
-      }
+      safeDestroy(paramsBuffer);
       return;
     }
 
@@ -680,7 +682,7 @@ export class CavesLightingPass implements RenderPass {
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
-          { binding: 2, resource: ctx.depthView },
+          { binding: 2, resource: sceneDepthView(device, ctx.depthView) },
         ],
       });
       this.#boundFrameUniforms = ctx.frameUniforms;
@@ -760,11 +762,7 @@ export class CavesLightingPass implements RenderPass {
     this.#resolveDestroyWaiter?.();
     this.#resolveDestroyWaiter = null;
     this.#destroyWaiter = null;
-    try {
-      this.#paramsBuffer?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors so remaining handles still clear.
-    }
+    safeDestroy(this.#paramsBuffer);
     this.#halfRes.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;

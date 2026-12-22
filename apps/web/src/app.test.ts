@@ -345,6 +345,12 @@ describe('startApp lifecycle and guards (#693)', () => {
     const renderW = created.find((w) => w.kind === 'render') as FakeWorker;
     const simW = created.find((w) => w.kind === 'sim') as FakeWorker;
     const eventSpy = vi.spyOn(obs, 'event');
+    expect(renderW.sent).toContainEqual(
+      expect.objectContaining({
+        type: 'setRing',
+        buildCaptureContext: { solo: true, pathname: '/r/amber-hollow' },
+      }),
+    );
     const seenUpdates: AppRingUpdate[] = [];
     const offRing = app.onRingChange?.((u) => seenUpdates.push(u));
 
@@ -448,6 +454,14 @@ describe('startApp lifecycle and guards (#693)', () => {
     expect(app.address.overrides.ringClass).toBe('bishop');
 
     offRing?.();
+    const swap = seenUpdates[0];
+    if (!swap) throw new Error('missing ring update');
+    app.updateRing?.({ ...swap, address: { ...swap.address, shared: true } });
+    // The fake history leaves the solo pathname in place. Mode alone must deny capture.
+    expect(renderW.sent.at(-1)).toMatchObject({
+      type: 'setRing',
+      buildCaptureContext: { solo: false, pathname: '/r/amber-hollow' },
+    });
     app.stop();
   });
 
@@ -969,6 +983,12 @@ describe('startApp lifecycle and guards (#693)', () => {
     });
     expect(await sharedApp.started).toBe(true);
     expect(sharedApp.address.shared).toBe(true);
+    expect(workers.filter((w) => w.kind === 'render').at(-1)?.sent).toContainEqual(
+      expect.objectContaining({
+        type: 'setRing',
+        buildCaptureContext: { solo: false, pathname: '/w/amber-hollow' },
+      }),
+    );
     expect(sharedApp.spec?.terrainVersion).toBeUndefined();
     expect(sharedUrls[0]).toBe('/w/amber-hollow');
     sharedApp.stop();

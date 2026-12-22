@@ -1,5 +1,7 @@
 // Per-frame uniform packing, bind-group caching, and wet-flag readback for SsrEngine (docs/tasks/render-reflections.md).
+
 import { renderTargetExtent } from '@arcward/core';
+import { sceneDepthView } from '../frame/scene-depth.ts';
 import { PROBE_MIPS } from './probe.ts';
 import {
   CHECKER_TRACE_MIN_WIDTH,
@@ -163,7 +165,7 @@ export function prepareSsrFrame(s: SsrEngineState, opts: SsrPrepareOptions): voi
       layout: s.pipes.hizInitLayout,
       entries: [
         { binding: 0, resource: { buffer: s.hizUniform } },
-        { binding: 1, resource: opts.depthView },
+        { binding: 1, resource: sceneDepthView(s.device, opts.depthView) },
         { binding: 2, resource: s.hizView },
         { binding: 3, resource: s.pipes.nearestSampler },
       ],
@@ -226,7 +228,7 @@ export function prepareSsrFrame(s: SsrEngineState, opts: SsrPrepareOptions): voi
           { binding: 0, resource: { buffer: opts.frameUniforms } },
           { binding: 1, resource: { buffer: s.pipes.ssrParamsBuf } },
           { binding: 2, resource: opts.sceneCopyView },
-          { binding: 3, resource: opts.depthView },
+          { binding: 3, resource: sceneDepthView(s.device, opts.depthView) },
           { binding: 4, resource: hizReadView },
           { binding: 5, resource: opts.waterSurfaceView },
           { binding: 6, resource: wdView },

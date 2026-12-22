@@ -1,6 +1,7 @@
 // Auto-discovered Wave M4-A compressed transit ride pass (`?flags=transit`, #1334).
 // Renders peripheral tube/rim speed streaks, weightless arch halo, and WCAG-clamped shadow-square
 // day/night band shimmer (`0` draw calls when idle). Coalesces cleanly into `sharedColorPass`.
+
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -8,12 +9,18 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
+import { featureLevelOf } from '../device/device.ts';
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import transitRideBodyWgsl from './transit-ride.wgsl?raw';
 import {
@@ -193,7 +200,11 @@ export class TransitRidePass implements RenderPass {
     const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const module = device.createShaderModule({
       label: hasF16 ? 'transit-ride.f16' : 'transit-ride',
-      code: hasF16 ? TRANSIT_RIDE_SHADER_F16_WGSL : TRANSIT_RIDE_SHADER_WGSL,
+      code: adaptSceneDepthWgsl(
+        hasF16 ? TRANSIT_RIDE_SHADER_F16_WGSL : TRANSIT_RIDE_SHADER_WGSL,
+        featureLevelOf(device),
+        ['depthTex'],
+      ),
     });
     const layout = device.createBindGroupLayout({
       label: 'transit-ride',
@@ -204,7 +215,7 @@ export class TransitRidePass implements RenderPass {
           visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
-        { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
+        sceneDepthLayoutEntry(device, 2, GPU_STAGE_FRAGMENT),
       ],
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -399,7 +410,7 @@ export class TransitRidePass implements RenderPass {
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
-          { binding: 2, resource: ctx.depthView },
+          { binding: 2, resource: sceneDepthView(device, ctx.depthView) },
         ],
       });
       this.#boundFrameUniforms = ctx.frameUniforms;

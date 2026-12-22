@@ -190,6 +190,8 @@ export interface App {
   setServerOffsetMs?(offsetMs: number): void;
   /** The address the page was opened at, corrected; then the latest written one. */
   readonly address: WorldAddress;
+  /** The address the page was opened at, corrected, and never rewritten. */
+  readonly openedAddress?: WorldAddress | undefined;
   readonly spec: RingSpec | undefined;
   readonly flags: readonly string[];
   /** Active render quality tier (`'low'` or `'high'`). */
@@ -573,6 +575,7 @@ export function startApp(opts: AppOptions): App {
     ringNowMs: () => Date.now() + serverOffsetMs,
     setServerOffsetMs: undefined as App['setServerOffsetMs'],
     address: { ring: '', overrides: {}, flags: [] } as WorldAddress,
+    openedAddress: undefined as WorldAddress | undefined,
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
     quality: initialQuality.quality as Quality,
@@ -805,8 +808,15 @@ export function startApp(opts: AppOptions): App {
   }
 
   // (3) address and ring.
+  const initialPath = stripBase(loc.pathname);
+  const renderRing = (spec: RingSpec, pathname: string): MainToRender => ({
+    v: 1,
+    type: 'setRing',
+    spec,
+    buildCaptureContext: { solo: !app.address.shared, pathname },
+  });
   const place = step('address', (): Place => {
-    const { address, error } = readAddress(stripBase(loc.pathname), search, random);
+    const { address, error } = readAddress(initialPath, search, random);
     if (error) {
       show(
         opts.message,
@@ -825,11 +835,7 @@ export function startApp(opts: AppOptions): App {
       /^[a-z][a-z0-9-]*$/i.test(address.gen)
         ? address.gen.toLowerCase()
         : undefined;
-    const isFresh =
-      typeof loc.pathname !== 'string' ||
-      loc.pathname === '/' ||
-      loc.pathname === '' ||
-      error !== undefined;
+    const isFresh = error !== undefined || !loc.pathname || loc.pathname === '/';
     keptTerrainVersion =
       explicitTerrainVersion ?? (address.shared ? undefined : isFresh ? 2 : undefined);
     const { spec, corrected } = buildRing(
@@ -855,6 +861,7 @@ export function startApp(opts: AppOptions): App {
     }
     app.spec = spec;
     app.address = opts.ringRealTime && a.shared ? { ...a, t: undefined } : a; // One sky (79).
+    app.openedAddress = a;
     app.flags = resolvedFlags;
     lastView = {
       pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
@@ -948,7 +955,7 @@ export function startApp(opts: AppOptions): App {
         obs: renderObs,
       };
       render.send(initMsg, [offscreen, ...genPorts, simRender.port2, renderObs]);
-      render.send({ v: 1, type: 'setRing', spec });
+      render.send(renderRing(spec, initialPath));
       let perfChain: Promise<void> = Promise.resolve();
       const qPerf = (fn: (m: typeof import('./skeleton/boot-deferred.ts')) => void): void => {
         perfChain = perfChain
@@ -1078,7 +1085,7 @@ export function startApp(opts: AppOptions): App {
       };
       sendRingUpdate = (next: AppRingUpdate) => {
         if (stopped) return;
-        render.send({ v: 1, type: 'setRing', spec: next.spec });
+        render.send(renderRing(next.spec, stripBase(loc.pathname)));
         const clock = app.ringRealTime ? {} : { timeS: next.timeS };
         sendSimRing(sim, next.spec, next.spawn, next.look, next.altM, clock);
       };

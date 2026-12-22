@@ -130,6 +130,12 @@ export function createRingOfTheDayLazyLauncher(
   );
 }
 
+/** Asks a tool that is already on this page to open; false when none is there to answer. */
+function openOnPage(event: string): boolean {
+  if (typeof document === 'undefined') return false;
+  return !document.dispatchEvent(new CustomEvent(event, { cancelable: true }));
+}
+
 export interface BuiltInToolLaunchersHandle {
   readonly launchers: Readonly<Record<string, () => Promise<boolean> | boolean>> | undefined;
   isLoaded(id: string): boolean;
@@ -155,6 +161,15 @@ export function createBuiltInToolLaunchers(opts: {
     active.waypoints = () => waypointsLauncher.launch();
     added = true;
   }
+  // The day thread keeps the ring's fires and groves and opens their panels (`day-thread/boot.ts`).
+  const dayThread =
+    app?.address?.shared !== true &&
+    !isFlagOptedOut(app?.address?.flags, 'day-thread') &&
+    !isFlagOptedOut(app?.flags, 'day-thread');
+  if (dayThread && app?.spec && !hasFlagName('signal-fires') && !baseLaunchers?.['signal-fires']) {
+    active['signal-fires'] = () => openOnPage('arcward:open-signal-fires');
+    added = true;
+  }
   for (const [id, launcher] of Object.entries(builtIns)) {
     if (
       !hasFlagName(id) &&
@@ -162,7 +177,10 @@ export function createBuiltInToolLaunchers(opts: {
       !isFlagOptedOut(app?.flags, id) &&
       !baseLaunchers?.[id]
     ) {
-      active[id] = () => launcher.launch();
+      active[id] =
+        id === 'seed-carrying'
+          ? () => openOnPage('arcward:open-seed-carrying') || launcher.launch()
+          : () => launcher.launch();
       added = true;
     }
   }
