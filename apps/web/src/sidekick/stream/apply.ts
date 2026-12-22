@@ -5,6 +5,12 @@
 import { type BuildJob, type BuildJobPhase, type BuildStep, isBuildStep } from '@arcward/core';
 import { obs as defaultObs } from '@arcward/obs';
 import { type NdjsonSource, readNdjsonLines } from './ndjson.ts';
+import {
+  type CaptureFor,
+  type JobIdentity,
+  type PlacementReceipt,
+  trackPlacements,
+} from './placements.ts';
 
 /** Job progress update emitted to job cards (`mountSidekickJobs().update`, #7192). */
 export type BuildJobUpdate = Omit<BuildJob, 'request'>;
@@ -64,6 +70,8 @@ export interface StepApplyOutcome {
   readonly ok: boolean;
   /** Building parts placed by this step (non-negative safe integer, defaults to 0). */
   readonly partsPlaced?: number;
+  /** Actual job-scoped placements, in ring metres, for solo refinement. */
+  readonly committed?: PlacementReceipt;
   /** Whether this step made a visible change (defaults to `step.kind !== 'save'` when `ok`). */
   readonly changed?: boolean;
   /** Reason string recorded when `ok` is false. */
@@ -121,6 +129,8 @@ function cancelSource(source: NdjsonSource): void {
 
 export interface StreamApplyResult {
   readonly job: BuildJobUpdate;
+  /** Resolve immediately before requesting capture with the active job and ring. */
+  readonly captureFor: CaptureFor;
   readonly appliedSteps: number;
   readonly skippedSteps: number;
   readonly skipped: readonly SkippedStepInfo[];
@@ -130,7 +140,9 @@ export interface StreamApplyResult {
 
 export interface ApplyBuildStepStreamOptions {
   /** Job identity bound to the owner's local session task. */
-  readonly job: Pick<BuildJob, 'ownerId' | 'sidekick' | 'id' | 'taskId'>;
+  readonly job: JobIdentity;
+  /** Page ring at job start. Omission disables refinement. */
+  readonly ringKey?: PlacementReceipt['ringKey'];
   /**
    * Activation guard, wired to `?flags=sidekick-build` by #7205. Fails closed: anything but
    * `true` applies nothing and cancels the incoming stream.
@@ -225,6 +237,7 @@ export async function applyBuildStepStream(
   const recorder: StreamObsRecorder = options.obs ?? defaultObs;
   const validateStep = options.validateStep ?? validateBuildStep;
   const signal = options.signal;
+  const placements = trackPlacements(options.job, options.ringKey, signal);
 
   let phase: BuildJobPhase = 'thinking';
   let partsPlaced = 0;
@@ -271,6 +284,7 @@ export async function applyBuildStepStream(
     reason = 'disabled';
     return {
       job: snapshot(),
+      captureFor: () => null,
       appliedSteps: 0,
       skippedSteps: 0,
       skipped,
@@ -294,6 +308,7 @@ export async function applyBuildStepStream(
     recordCount(recorder, SIDEKICK_JOB_SKIPPED, 0);
     return {
       job: finalJob,
+      captureFor: () => null,
       appliedSteps: 0,
       skippedSteps: 0,
       skipped,
@@ -378,6 +393,7 @@ export async function applyBuildStepStream(
       const addedParts = outcome.partsPlaced;
       if (typeof addedParts === 'number' && Number.isSafeInteger(addedParts) && addedParts > 0) {
         partsPlaced += addedParts;
+        placements.add(addedParts, outcome.committed);
       }
       if (signal?.aborted) break;
 
@@ -418,6 +434,7 @@ export async function applyBuildStepStream(
 
   return {
     job: finalJob,
+    captureFor: aborted || fatalError !== undefined ? () => null : placements.captureFor,
     appliedSteps,
     skippedSteps: stepsSkipped,
     skipped,

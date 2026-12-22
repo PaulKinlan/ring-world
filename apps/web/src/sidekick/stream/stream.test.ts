@@ -303,6 +303,64 @@ describe('readNdjsonLines', () => {
 });
 
 describe('applyBuildStepStream', () => {
+  const sphere = { ts0: 5, s: 10, u: 11, h: 12, radius: 2 };
+  const receipt = { ...BASE_JOB, ringKey: 'ring', parts: [{ partId: 7, ...sphere }] };
+  const lines = (n: number) => stringIterable([`${JSON.stringify(PLACE_STEP)}\n`.repeat(n)]);
+
+  it('frames only the committed step, not skipped steps, unrelated jobs or late requests', async () => {
+    const result = await applyBuildStepStream(lines(2), {
+      enabled: true,
+      job: BASE_JOB,
+      ringKey: 'ring',
+      applyStep: (_, { lineNumber }) => ({
+        ok: lineNumber === 1,
+        partsPlaced: 1,
+        committed: receipt,
+      }),
+    });
+    const checking = { ...result.job, phase: 'checking' as const };
+    expect(result.skippedSteps).toBe(1);
+    expect(result.captureFor(checking, 'ring')).toEqual({
+      ringKey: 'ring',
+      job: { id: BASE_JOB.id, partsPlaced: 1, phase: 'checking' },
+      parts: [sphere],
+    });
+    expect(result.captureFor(checking, 'other')).toBeNull();
+    expect(result.captureFor({ ...checking, taskId: 'new' }, 'ring')).toBeNull();
+    expect(result.captureFor({ ...checking, phase: 'stopped' }, 'ring')).toBeNull();
+  });
+
+  it('denies stale, incomplete, duplicate and cancelled receipts', async () => {
+    for (const committed of [
+      undefined,
+      { ...receipt, id: 'old' },
+      { ...receipt, ownerId: 'other' },
+      { ...receipt, ringKey: 'old' },
+      { ...receipt, parts: [] },
+      { ...receipt, parts: [{ ...sphere, radius: 0, partId: 7 }] },
+      receipt,
+    ]) {
+      const result = await applyBuildStepStream(lines(committed === receipt ? 2 : 1), {
+        enabled: true,
+        job: BASE_JOB,
+        ringKey: 'ring',
+        applyStep: () => ({ ok: true, partsPlaced: 1, committed }),
+      });
+      expect(result.captureFor(result.job, 'ring')).toBeNull();
+    }
+    const controller = new AbortController();
+    const result = await applyBuildStepStream(lines(1), {
+      enabled: true,
+      job: BASE_JOB,
+      ringKey: 'ring',
+      signal: controller.signal,
+      applyStep: () => ({ ok: true, partsPlaced: 1, committed: receipt }),
+    });
+    expect(result.captureFor(result.job, 'ring')?.parts).toEqual([sphere]);
+    controller.abort();
+    expect(result.captureFor(result.job, 'ring')).toBeNull();
+  });
+
   it('applies each valid step immediately on arrival before EOF and records exact latency and count metrics', async () => {
     let now = 1000;
     const nowMs = () => now;
