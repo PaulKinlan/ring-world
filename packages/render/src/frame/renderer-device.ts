@@ -138,8 +138,16 @@ async function onDeviceLost(
   const token = ++state.recoveryToken;
   teardownRendererGpuState(state);
   state.gpu = null;
+  // Chromium can report only 'destroyed' on replacement devices after an instance
+  // loss. Keep the original detail local to onFatal, not in telemetry (#7407).
+  const loss = `${info.reason} ${info.message}`.trimEnd();
+  state.firstDeviceLoss ??= loss;
   if (state.stats.recoveries >= MAX_RECOVERIES) {
-    const reason = `GPU device lost ${state.stats.recoveries + 1} times; last: ${info.reason} ${info.message}`;
+    const detail =
+      state.firstDeviceLoss === loss
+        ? `last: ${loss}`
+        : `first: ${state.firstDeviceLoss} (last: ${loss})`;
+    const reason = `GPU device lost ${state.stats.recoveries + 1} times; ${detail}`;
     obs.error('GPU device loss recovery limit reached', { kind: 'render.fatal' });
     state.opts.onFatal?.(reason);
     return;

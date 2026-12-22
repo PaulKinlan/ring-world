@@ -58,8 +58,9 @@ export function checkSite(
     return reject('invalid-author');
   const author = `agent:sidekick:${owner}:${job ?? 'preview'}`;
   if (normalizeAuthorString(author) !== author) return reject('invalid-author');
-  if (!canBuild && (flags.has('shared-edits') || flags.has('shared-worlds')))
-    return reject('claimed');
+  const shared = flags.has('shared-edits') || flags.has('shared-worlds');
+  const land = shared ? world.canBuildOnLand : undefined;
+  if (!canBuild && !land && shared) return reject('claimed');
   if (!isPosFinite(anchor) || !isPosFinite(world.view.pos)) return reject('invalid-pos');
   const live = getBuildingLog(world);
   if (
@@ -100,7 +101,9 @@ export function checkSite(
         return reject('out-of-reach');
       if (isProtectedTerraformArea(ctx, cell, radius, guards)) return reject('protected-zone');
       try {
-        if (canBuild && canBuild(cell, owner) !== true) return reject('claimed');
+        if (land && land(cell, owner) !== true) return reject('claimed');
+        if (canBuild && canBuild !== land && canBuild(cell, owner) !== true)
+          return reject('claimed');
       } catch {
         return reject('claimed');
       }

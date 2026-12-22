@@ -498,6 +498,12 @@ describe('planAffectedBrowserTests', () => {
       'run',
     ]);
     expect(targeted.commands[1]?.args).toContain('vitest.copy.config.ts');
+    for (const command of targeted.commands) {
+      expect(command.args).toContain('--reporter=default');
+      expect(command.args).toContainEqual(
+        expect.stringMatching(/^--reporter=.*browser-progress\.ts$/),
+      );
+    }
 
     const full = buildPhase2bBrowserSchedule({
       browser: 'affected',
