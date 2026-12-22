@@ -214,6 +214,8 @@ export async function runWalkingSkeletonInputTest(
   // This plumbing test draws the debug grid instead of terrain (see PLUMBING).
   expect(p.sk.app.flags).toContain('debug-grid');
   expect(p.sk.app.flags).not.toContain('render-terrain');
+  expect(p.sk.app.flags).not.toContain('render-sky');
+  expect(p.sk.app.flags).not.toContain('render-atmosphere');
 
   // Sim is running when its view messages arrive, with the eye above the grid (#144):
   // the player controller stands you on the ground.
