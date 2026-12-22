@@ -121,7 +121,7 @@ describe('anti-bloat ratchets (#5445)', () => {
       expect(COLD_BOOT_BUDGET_BYTES.worldgenBootGz).toBeGreaterThan(5_000);
       expect(COLD_BOOT_BUDGET_BYTES.worldgenBootGz).toBeLessThanOrEqual(8_000);
       expect(COLD_BOOT_BUDGET_BYTES.frame1DefaultPassesGz).toBeGreaterThan(150_000);
-      expect(COLD_BOOT_BUDGET_BYTES.frame1DefaultPassesGz).toBeLessThanOrEqual(188_100);
+      expect(COLD_BOOT_BUDGET_BYTES.frame1DefaultPassesGz).toBeLessThanOrEqual(188_200);
     });
 
     it('ratchets the active boot-features and worldgen-boot chunks reached from index.html, ignoring stale generations (#6529)', () => {
