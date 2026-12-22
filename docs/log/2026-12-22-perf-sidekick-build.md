@@ -22,7 +22,11 @@ percentiles. No synthetic data uploaded to production from the isolated run belo
 Playwright Chromium 159.0.8154.6, headless Linux shared VM, 640×360, isolated page on
 localhost (COOP same-origin, COEP require-corp). Built `index.ts` as the Vite 8 production
 entry with `root: 'apps/web'`, `configFile: false`, `preserveEntrySignatures: 'strict'`,
-assets under `/assets/` and invoked `runBuildBench()` with both flags. Results on 3cb7ce28e:
+assets under `/assets/` and invoked `runBuildBench()` with both flags. Results on 3cb7ce28e.
+For a standalone production build, supply the bundled worker from the external harness as
+`{ createWorker: () => createTrustedModuleWorker(workerUrl, 'sidekick-layout-sandbox') }`.
+The game dev page uses the sandbox's own worker factory; the benchmark does not register a
+new production worker.
 
 | Work | ms | Result |
 | --- | ---: | --- |
@@ -37,8 +41,8 @@ One warmup, then 64 `stepWorld` ticks, eight `placeWorldBuildingPart` calls per 
 flat ground, checking 512 live walls (8×8×8). This isolates the actual placement and
 instance-buffer work, not drone travel, site preflight or the private queue (#7459).
 An earlier isolated run also missed the tick budget (p95 0.700, max 2.530). No optimisation
-in this task. The strict limits are in the explicit benchmark; the three Node tests check
-completion, percentiles and budget boundaries with deterministic inputs.
+in this task. The strict limits are in the explicit benchmark; the four Node tests check
+flag gating, completion, percentiles and budget boundaries with deterministic inputs.
 
 Measured main-thread frame intervals, not GPU timings. Compared idle to replaying 64 hosted-format
 NDJSON chunks, one per frame through the stream parser, validator and mounted job card with

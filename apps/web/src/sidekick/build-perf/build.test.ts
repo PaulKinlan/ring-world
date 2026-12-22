@@ -1,6 +1,23 @@
 import { BUDGET_BUILDING_TICK_MS } from '@arcward/sim';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { assess, build, layout, p95 } from './build.ts';
+import { runBuildBench } from './index.ts';
+
+it('refuses to start without both flags or with an explicit opt-out', async () => {
+  try {
+    for (const search of [
+      '',
+      '?flags=sidekick',
+      '?flags=sidekick-build',
+      '?flags=sidekick,sidekick-build,no-sidekick',
+    ]) {
+      vi.stubGlobal('location', { search });
+      await expect(runBuildBench()).rejects.toThrow('Open ?flags=sidekick,sidekick-build');
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it('places the entire layout in 64 eight-part sim ticks', () => {
   const result = build(layout());

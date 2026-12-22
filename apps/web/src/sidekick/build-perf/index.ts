@@ -1,10 +1,8 @@
 // Run explicitly from the Vite game page after first frame; never imported by game boot.
 import { BLUEPRINT_GRID_M, BLUEPRINT_STEP_H_M, type Blueprint, parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { createTrustedModuleWorker } from '../../skeleton/trusted-types.ts';
 import { mountSidekickJobs } from '../jobs/index.ts';
-import { runLayoutScript } from '../sandbox/index.ts';
-import workerUrl from '../sandbox/layout.worker.ts?worker&url';
+import { type RunLayoutScriptOptions, runLayoutScript } from '../sandbox/index.ts';
 import { applyBuildStepStream } from '../stream/index.ts';
 import { assess, build, layout, p95 } from './build.ts';
 
@@ -87,7 +85,7 @@ async function stream(bp: Blueprint, flags: string[]) {
   }
 }
 
-export async function runBuildBench() {
+export async function runBuildBench(options: Pick<RunLayoutScriptOptions, 'createWorker'> = {}) {
   const flags = parseFlags(location.search);
   if (
     !['sidekick', 'sidekick-build'].every(
@@ -131,7 +129,7 @@ export async function runBuildBench() {
             numbers: {},
           },
         },
-        { createWorker: () => createTrustedModuleWorker(workerUrl, 'sidekick-layout-sandbox') },
+        options,
       );
       if (!result.ok) throw new Error(`${result.code}: ${result.detail}`);
       if (result.blueprint.parts.length !== 512) throw new Error('Incomplete layout');
