@@ -190,7 +190,7 @@ export default defineConfig(({ command }) => {
     build: {
       target: 'es2023',
       sourcemap: 'hidden',
-      // The game, phone report (/bench/phone/), and standalone /benchmarks page (#5630).
+      // Public pages only. Workbench discovery stays in the dev server.
       rolldownOptions: {
         input: {
           main: resolve(import.meta.dirname, 'index.html'),
