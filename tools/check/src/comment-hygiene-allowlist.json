@@ -5,7 +5,6 @@
   "apps/web/src/bench/settle.ts": 1,
   "apps/web/src/glass-hud/glass-hud.browser.test.ts": 1,
   "apps/web/src/live-presence/net-worker.browser.test.ts": 1,
-  "apps/web/src/mobile/integration.browser.test.ts": 1,
   "apps/web/src/perf-offer/offer.ts": 1,
   "apps/web/src/ring-atlas/journey-planner.test.ts": 1,
   "apps/web/vitest.config.ts": 1,
