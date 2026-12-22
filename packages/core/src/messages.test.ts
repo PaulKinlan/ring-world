@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { CraftTelemetry } from './craft.ts';
 import { parseFlags } from './flags.ts';
 import {
@@ -62,6 +62,37 @@ describe('messages', () => {
       at: '@target',
     };
     void script;
+  });
+
+  it('carries committed part deltas only on the sim reply, independently of cumulative progress', () => {
+    type State = Extract<SimToMain, { type: 'sidekickJobState' }>;
+    const job = { id: 'job', taskId: 'task', ownerId: 'owner', sidekick: 'drone' };
+    const sphere = { ts0: 11, s: 1.25, u: 3, h: 4, radius: 1.5 };
+    const state: State = {
+      v: 1,
+      type: 'sidekickJobState',
+      ...job,
+      phase: 'partial',
+      partsPlaced: 9,
+      stepsSkipped: 1,
+      receipt: {
+        ...job,
+        ringKey: 'ring-a',
+        parts: [{ partId: 81, ...sphere }],
+        removedPartIds: [72],
+      },
+    };
+    expect(structuredClone(state).receipt).toEqual(state.receipt);
+    const removal: NonNullable<State['receipt']> = {
+      ...job,
+      ringKey: 'ring-a',
+      parts: [],
+      removedPartIds: [81],
+    };
+    expect(isMessage({ ...state, receipt: removal })).toBe(true);
+    type Command = Extract<MainToSim, { type: 'sidekickBuildJob' }>;
+    expectTypeOf<Command>().not.toHaveProperty('receipt');
+    expectTypeOf<Command['job']>().not.toHaveProperty('receipt');
   });
 
   it('carries one ring-scoped solo repair or an explicit clear without a sky mask', () => {
