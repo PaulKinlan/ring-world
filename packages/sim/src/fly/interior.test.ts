@@ -5,7 +5,7 @@ import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { input } from '../core/test-fixtures.ts';
 import { createWorld, setRing } from '../core/world.ts';
-import { CAPSULE_RADIUS_M, createFlatGround, EYE_HEIGHT_M } from '../player/capsule.ts';
+import { createFlatGround } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
 import { MAX_SPEED_LOG10 } from './fly.ts';
 import {
@@ -78,21 +78,4 @@ describe('closed cylinder interior bounds', () => {
       expect(world.view.pos.u).toBeGreaterThan(open.widthM);
     });
   }
-
-  it('stops a walker at the end caps', () => {
-    for (const side of [1, -1]) {
-      const wallU = cylinder.widthM / 2 - CAPSULE_RADIUS_M;
-      const world = worldAt(cylinder, [], side * (wallU - 1), EYE_HEIGHT_M, [
-        (side * Math.PI) / 2,
-        0,
-      ]);
-      for (let i = 0; i < 180; i++) {
-        stepWorld(world, systems, input({ moveY: 1, buttons: INPUT_BUTTONS.run }), consumed);
-      }
-      expect(world.view.pos.u).toBeCloseTo(side * wallU, 3);
-      // Walking away from the cap still works.
-      for (let i = 0; i < 60; i++) stepWorld(world, systems, input({ moveY: -1 }), consumed);
-      expect(Math.abs(world.view.pos.u)).toBeLessThan(wallU - 0.5);
-    }
-  });
 });

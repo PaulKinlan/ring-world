@@ -28,7 +28,6 @@ import {
   type SpinFrame,
   WALK_SPEED_MPS,
 } from './capsule.ts';
-import { keepClearOfSpinAxis, keepInsideEndCaps } from './containment.ts';
 import { isFiniteRingPos, isValidCircumference, wrapPlayerDeltaS } from './geom.ts';
 import { type PlacementResult, resolvePlacement, type SafePlacementOptions } from './place.ts';
 import { defaultGroundForRing, isFullRingSpec } from './ring-ground.ts';
@@ -296,6 +295,19 @@ const scratchSpin = {
   omegaRadS: 0,
 };
 
+/** Keeps the capsule's feet at least `SPIN_AXIS_CLEARANCE_M` from the rotation axis, where a weightless player would otherwise coast out of the habitat. */
+function keepClearOfSpinAxis(capsule: CapsuleState, radiusM: number, circumferenceM: number): void {
+  if (!Number.isFinite(radiusM) || radiusM <= SPIN_AXIS_CLEARANCE_M) return;
+  const foot = getFootPos(capsule, circumferenceM, scratchAxisFoot);
+  const maxH = Math.max(2, radiusM - SPIN_AXIS_CLEARANCE_M);
+  if (foot.h > maxH) {
+    capsule.localH -= foot.h - maxH;
+    if (capsule.velH > 0) capsule.velH = 0;
+  }
+}
+const SPIN_AXIS_CLEARANCE_M = 2;
+const scratchAxisFoot: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
 function resetRuntimeOnRingDetach(world: World): void {
   if (!isWorldObject(world)) return;
   const rt = runtimes.get(world);
@@ -521,7 +533,6 @@ export const system: System = {
     } else {
       invalidateCapsuleSupportCache(rt.capsule);
     }
-    keepInsideEndCaps(rt.capsule, ring);
 
     if (feelEnabled) {
       if (swam) {
