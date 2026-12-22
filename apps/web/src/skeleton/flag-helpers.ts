@@ -5,6 +5,7 @@ import { parseFlags } from '@arcward/core';
 import type { FlagHubMilestoneId } from '@arcward/ui';
 import type { App, AppOptions } from '../app.ts';
 import { isSharedRoutePath } from '../base-path.ts';
+import { linkBootHost } from './boot-host.ts';
 import type { FlagLifecycleStage } from './flag-lifecycle.ts';
 import { mountLazyFlag, yieldAnimationFrame } from './frame-yield.ts';
 
@@ -328,17 +329,11 @@ interface PendingBootPortEntry {
   claimed: boolean;
 }
 
-export interface BootHostMeta {
-  /** The sim worker may be created after startApp returns. */
-  readonly getSimWorker?: () => Worker | null;
-  readonly canvas?: HTMLElement;
-  readonly hasWebGPU?: boolean;
-}
+export { type BootHostMeta, getBootHostMeta } from './boot-host.ts';
 
 const portsByHost = new WeakMap<object, Map<string, PendingBootPortEntry>>();
 const pendingPortsByToken = new Map<string, PendingBootPortEntry[]>();
 const initialSearchByHost = new WeakMap<object, string>();
-const hostMetaByApp = new WeakMap<object, BootHostMeta>();
 let lastConfiguredSearch: string | undefined;
 
 function readGlobalLoc(key: 'pathname' | 'search'): string {
@@ -530,20 +525,7 @@ export function linkBootPortsToApp(
   if (hostMap) portsByHost.set(app, hostMap);
   const search = resolvedSearch ?? initialSearchByHost.get(boot) ?? boot.location?.search;
   if (search !== undefined) initialSearchByHost.set(app, search);
-  if (typeof app === 'object' && app !== null) {
-    const canvas = (boot as { readonly canvas?: HTMLElement }).canvas;
-    const hasWebGPU = (boot as { readonly hasWebGPU?: boolean }).hasWebGPU;
-    hostMetaByApp.set(app, {
-      ...(getSimWorker ? { getSimWorker } : {}),
-      ...(canvas ? { canvas } : {}),
-      ...(hasWebGPU !== undefined ? { hasWebGPU } : {}),
-    });
-  }
-}
-
-/** Returns host metadata captured by the skeleton that started `app`. */
-export function getBootHostMeta(app: App | null | undefined): BootHostMeta | undefined {
-  return app && typeof app === 'object' ? hostMetaByApp.get(app) : undefined;
+  linkBootHost(boot, app, getSimWorker);
 }
 
 /** Claims the `MessagePort` (`port1`) opened at boot for `token`, or `null` when unavailable. */
