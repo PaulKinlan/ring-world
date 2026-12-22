@@ -52,6 +52,8 @@ export const IN_TYPES: readonly MainToSim['type'][] = [
   'forecastMigrations',
   'hullWalk',
   'sidekickSpawn',
+  'sidekickBuildJob',
+  'sidekickJobStop',
   'sidekickTask',
   'sidekickRecall',
   'sidekickUndo',

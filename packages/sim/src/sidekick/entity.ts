@@ -11,6 +11,11 @@ import type {
 import type { System, World } from '../core/types.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
 import {
+  drainSidekickBuildStates,
+  recallSidekickBuild,
+  stepWorldSidekickBuild,
+} from '../sidekick-build/session.ts';
+import {
   bindSidekickTerraform,
   handleWorldSidekickUndo,
   stepWorldSidekickTerraform,
@@ -70,6 +75,10 @@ function sessionFor(world: World) {
   if (session && world.flags.has('sidekick') && session.ring === world.ring) return session;
   sessions.delete(world);
   return null;
+}
+
+export function hasSidekickDrone(world: World, sidekick: string): boolean {
+  return sessionFor(world)?.drone?.id === sidekick;
 }
 
 function validRef(ref: SidekickRef) {
@@ -174,6 +183,7 @@ export function handleSidekick(world: World, message: Command): boolean {
     return ok;
   }
   if (message.type === 'sidekickRecall') {
+    recallSidekickBuild(world);
     drone.terrain = null;
     drone.queue.length = 0;
     drone.motion.stop();
@@ -203,8 +213,23 @@ function advance(world: World, session: Session, drone: Drone, dt: number) {
     drone.status = drone.recalling || queue.length ? 'running' : 'idle';
     return;
   }
+  // A single motion controller owns the drone. Finish an active terrain stroke before
+  // flying to a build, and suspend continuous follow while the job owns the pose.
+  if (!drone.terrain && world.flags.has('sidekick-build')) {
+    const pose = { pos: motion.pos, grounded: motion.mode === 'walk' };
+    const result = stepWorldSidekickBuild(world, dt, pose);
+    if (result.phase !== 'idle') {
+      motion.applyBuildPose(pose.pos, pose.grounded);
+      world.outbox.push(...drainSidekickBuildStates(world));
+      drone.status = result.activeJobId || queue.length ? 'running' : 'idle';
+      return;
+    }
+  }
   const task = queue[0];
-  if (!task) return;
+  if (!task) {
+    if (drone.status === 'running') drone.status = 'idle';
+    return;
+  }
   const b = task.behaviour;
   drone.status = 'running';
   let event: SidekickEvent['event'] = 'done';

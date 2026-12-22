@@ -1,7 +1,13 @@
 // Lazy worker bridge for `?flags=sidekick` (#5761, #5762).
 // Dynamically imported by `worker.ts` ONLY when `world.flags.has('sidekick')`, keeping bare `/`
 // and non-sidekick worlds completely free of sidekick and ref-resolver code.
-import type { MainToSim, RingPos, SidekickRef, SimToMain } from '@arcward/core';
+import {
+  isBuildStep,
+  type MainToSim,
+  type RingPos,
+  type SidekickRef,
+  type SimToMain,
+} from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import type { World } from './core/types.ts';
 import {
@@ -10,11 +16,18 @@ import {
   type TrustedSidekickSession,
 } from './core/worker-sideband.ts';
 import { isFullRingSpec } from './player/system.ts';
-import { bindSidekick, handleSidekick } from './sidekick/entity.ts';
-import { getSidekickBuildInstances } from './sidekick-build/session.ts';
+import { bindSidekick, handleSidekick, hasSidekickDrone } from './sidekick/entity.ts';
+import {
+  bindSidekickBuild,
+  drainSidekickBuildStates,
+  getSidekickBuildInstances,
+  handleSidekickBuildMessage,
+} from './sidekick-build/session.ts';
 import { createRefResolver, type RefResolverOptions } from './sidekick-refs/resolver.ts';
 
-type SidekickCommand = Parameters<typeof handleSidekick>[1];
+type SidekickCommand =
+  | Parameters<typeof handleSidekick>[1]
+  | Parameters<typeof handleSidekickBuildMessage>[1];
 type ResolveRefsMessage = Extract<MainToSim, { type: 'resolveRefs' }>;
 type RefsResolvedReply = Extract<SimToMain, { type: 'refsResolved' }>;
 
@@ -54,26 +67,34 @@ export function createSidekickWorkerBridge(
   function rebind(world: World): void {
     if (!world.flags.has('sidekick') || !world.ring || !trusted || !resolver) {
       bindSidekick(world, null);
+      bindSidekickBuild(world, null);
       return;
     }
     const bound = trusted;
     const activeResolver = resolver;
-    bindSidekick(
-      world,
-      bound.ownerId,
-      (ref: SidekickRef): RingPos | null => {
-        const reply = activeResolver.handle(world, {
-          v: 1,
-          type: 'resolveRefs',
-          ownerId: bound.ownerId,
-          sidekick: bound.sidekick,
-          id: 0,
-          refs: [ref],
-        });
-        return reply?.refs[0]?.pos ?? null;
-      },
+    const resolve = (ref: SidekickRef): RingPos | null => {
+      const reply = activeResolver.handle(world, {
+        v: 1,
+        type: 'resolveRefs',
+        ownerId: bound.ownerId,
+        sidekick: bound.sidekick,
+        id: 0,
+        refs: [ref],
+      });
+      return reply?.refs[0]?.pos ?? null;
+    };
+    bindSidekick(world, bound.ownerId, resolve, spawnAnchor);
+    bindSidekickBuild(world, {
+      ...bound,
+      resolve,
       spawnAnchor,
-    );
+      resolveSelected: () => activeResolver.resolveSelected(world),
+      ...(world.flags.has('shared-worlds') || world.flags.has('shared-edits')
+        ? {
+            canBuild: (cell, owner) => world.canBuildOnLand?.(cell, owner) === true,
+          }
+        : {}),
+    });
   }
 
   return {
@@ -83,14 +104,13 @@ export function createSidekickWorkerBridge(
         resolver?.selection.select(world, null);
         trusted = null;
         resolver = null;
-        bindSidekick(world, null);
+        rebind(world);
         return;
       }
-      if (!trusted || trusted.ownerId !== next.ownerId || trusted.sidekick !== next.sidekick) {
-        resolver?.selection.select(world, null);
-        trusted = next;
-        resolver = createRefResolver(next, undefined, options.resolverOptions);
-      }
+      if (trusted?.ownerId === next.ownerId && trusted.sidekick === next.sidekick) return;
+      resolver?.selection.select(world, null);
+      trusted = next;
+      resolver = createRefResolver(next, undefined, options.resolverOptions);
       rebind(world);
     },
 
@@ -102,12 +122,25 @@ export function createSidekickWorkerBridge(
     },
 
     handleCommand(world, message, flushOutbox) {
-      if (!world.flags.has('sidekick') || !trusted) return false;
-      const address = message.type === 'sidekickTask' ? message.task : message;
+      if (!world.flags.has('sidekick') || !trusted || message.v !== 1) return false;
+      const address =
+        message.type === 'sidekickTask'
+          ? message.task
+          : message.type === 'sidekickBuildJob'
+            ? message.job
+            : message;
       if (address?.ownerId !== trusted.ownerId || address?.sidekick !== trusted.sidekick) {
         return false;
       }
-      const accepted = handleSidekick(world, message);
+      let accepted: boolean;
+      if (message.type === 'sidekickBuildJob' || message.type === 'sidekickJobStop') {
+        if (!hasSidekickDrone(world, trusted.sidekick)) return false;
+        if (message.type === 'sidekickBuildJob' && !isBuildStep(message.step)) return false;
+        accepted = handleSidekickBuildMessage(world, message);
+        world.outbox.push(...drainSidekickBuildStates(world));
+      } else {
+        accepted = handleSidekick(world, message);
+      }
       if (world.outbox.length > 0) flushOutbox(world);
       return accepted;
     },
@@ -157,7 +190,7 @@ export function createSidekickWorkerBridge(
       resolver?.selection.select(world, null);
       trusted = null;
       resolver = null;
-      bindSidekick(world, null);
+      rebind(world);
     },
   };
 }

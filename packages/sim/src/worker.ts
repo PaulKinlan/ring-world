@@ -524,6 +524,12 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     const rt = getOrCreateCraftRuntime(run.world);
     emitRunCraftTelemetry(run, rt, channel);
   });
+  channel.on('sidekickBuildJob', (m) => {
+    if (run?.world.ring) run.sidekickBridge?.handleCommand(run.world, m, flushOutbox);
+  });
+  channel.on('sidekickJobStop', (m) => {
+    if (run?.world.ring) run.sidekickBridge?.handleCommand(run.world, m, flushOutbox);
+  });
   channel.on('sidekickSpawn', (m) => {
     if (run?.world.flags.has(SIDEKICK_FLAG_NAME)) {
       run.sidekickBridge?.handleCommand(run.world, m, flushOutbox);
