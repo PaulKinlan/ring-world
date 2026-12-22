@@ -2,6 +2,8 @@
 
 import { dateOfDay, dayNumber } from '@arcward/address';
 
+export { ringTitle } from '../first-light/ring-title.ts';
+
 /**
  * The first day the calendar shows. Earlier days still have a ring (any date does, and
  * `/day/<date>` opens it), but nobody could have visited one, so the calendar starts here.
@@ -21,16 +23,6 @@ export function kindLabel(kind: string): string {
   return (
     (typeof kind === 'string' && Object.hasOwn(KIND_LABELS, kind) && KIND_LABELS[kind]) || 'Ring'
   );
-}
-
-/** `lokon-fintis` as a title: "Lokon Fintis". */
-export function ringTitle(name: string): string {
-  if (typeof name !== 'string') return '';
-  return name
-    .split('-')
-    .filter((w) => w !== '')
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(' ');
 }
 
 /** "6 h 42 min", "42 min", "under a minute": time left until the next ring. */
