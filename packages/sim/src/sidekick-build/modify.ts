@@ -1,5 +1,11 @@
 // Deterministic `modify(instance, step)` blueprint transforms and preflight planner (#7194, design 77 §4).
-import { BLUEPRINT_GRID_M, type Blueprint, type BlueprintPart, deltaPosS } from '@arcward/core';
+import {
+  BLUEPRINT_GRID_M,
+  BLUEPRINT_MAX_PARTS,
+  type Blueprint,
+  type BlueprintPart,
+  deltaPosS,
+} from '@arcward/core';
 import { featuresNear } from '@arcward/worldgen';
 import type { FeatureSource } from '../atlas/state.ts';
 import type { SiteOptions } from '../blueprints/index.ts';
@@ -72,7 +78,12 @@ export function computeModifiedBlueprint(
       const topParts = parts.filter((p) => p.h === maxH);
       const topIsRoof = topParts.every((p) => p.kind === 'roof-slate');
       const belowParts = parts.filter((p) => p.h === maxH - 1);
-      if (topIsRoof && belowParts.length > 0) {
+      const liftRoof = topIsRoof && belowParts.length > 0;
+      const layerSize = liftRoof ? belowParts.length : topParts.length;
+      if (parts.length + step.cells * layerSize > BLUEPRINT_MAX_PARTS) {
+        return { ok: false, reason: 'too-many-parts' };
+      }
+      if (liftRoof) {
         const base = parts.filter((p) => p.h < maxH);
         const inserted: BlueprintPart[] = [];
         for (let i = 0; i < step.cells; i++) {
@@ -115,6 +126,9 @@ export function computeModifiedBlueprint(
       let maxS = -Infinity;
       for (const p of parts) maxS = Math.max(maxS, p.s);
       const edgeParts = parts.filter((p) => p.s === maxS);
+      if (parts.length + step.cells * edgeParts.length > BLUEPRINT_MAX_PARTS) {
+        return { ok: false, reason: 'too-many-parts' };
+      }
       const added: BlueprintPart[] = [];
       for (let i = 1; i <= step.cells; i++) {
         for (const p of edgeParts) added.push({ ...p, s: p.s + i });

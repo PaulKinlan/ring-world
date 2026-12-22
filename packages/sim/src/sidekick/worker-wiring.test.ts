@@ -719,6 +719,23 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     expect(getBuildingLog(world).ops).toHaveLength(1);
   });
 
+  it('fails oversized modify jobs before expanding the selected build', async () => {
+    const { deliver, states, build, world, job, site } = await buildWorker();
+    deliver(build);
+    vi.advanceTimersByTime(450);
+    teleport(world, { ...site, s: 2, h: site.h + 1.5 }, [0, 0]);
+    for (const op of ['taller', 'wider']) {
+      deliver({
+        ...build,
+        job: { ...job, id: op },
+        step: { kind: 'modify', target: '@selected', op, cells: 512 },
+      });
+      vi.advanceTimersByTime(50);
+      expect(states().at(-1)).toMatchObject({ id: op, phase: 'failed', reason: 'too-many-parts' });
+      expect(getBuildingLog(world).ops).toHaveLength(1);
+    }
+  });
+
   it('uses live selection for modify and drops the old queue on ring change', async () => {
     const { deliver, states, build, world, address, job, site, spec } = await buildWorker();
     deliver(build);
