@@ -1,5 +1,6 @@
 import { deltaPosS, SIM_TICK_HZ } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
+import input from '../flags/input-touch-and-drag-look.ts';
 import { type Skeleton, startSkeleton } from './wire.ts';
 
 let active: Skeleton | null = null;
@@ -53,17 +54,24 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
         'no-render-atmosphere',
       ].join(','),
     );
-    active = startSkeleton({
-      canvas,
-      message: msg,
-      location: loc as unknown as Location,
-      history: { replaceState() {}, state: null } as unknown as History,
-      hud: true,
-    });
-    await active.app.started;
-    await active.applied;
+    // Keep the default worker flags and real input bindings without loading the
+    // entire page flag registry. One generator serves the single walk site.
+    active = startSkeleton(
+      {
+        canvas,
+        message: msg,
+        location: loc as unknown as Location,
+        history: { replaceState() {}, state: null } as unknown as History,
+        genWorkers: 1,
+        hud: false,
+      },
+      [input],
+    );
+    expect(await active.app.started).toBe(true);
+    expect(await active.applied).toBe(true);
     await active.app.ringReady;
 
+    expect(active.flags.map((flag) => flag.name)).toEqual([input.name]);
     expect(active.app.flags).toContain('traversal-feel');
     expect(active.app.flags).not.toContain('render-terrain');
 

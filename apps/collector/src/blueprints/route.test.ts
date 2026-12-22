@@ -75,6 +75,34 @@ it('scopes every operation to the verified identity, including identical local i
   expect(await (await call(bob)).json()).toEqual({ ...house, tags: [] });
 });
 
+it('follows a replacement or deletion between the owner lookup and the file read', async () => {
+  const { alice, bob, bucket, call } = await setup();
+  const updated = { ...house, tags: ['updated'] };
+  await call(alice, 'PUT', '/home', house);
+  await call(bob, 'PUT', '/home', house);
+  const read = bucket.get.getMockImplementation();
+  if (!read) throw new Error('missing bucket reader');
+  bucket.get.mockImplementationOnce(async (key) => {
+    await call(alice, 'PUT', '/home', updated);
+    return read(key);
+  });
+  expect(await (await call(alice)).json()).toEqual(updated);
+  bucket.get.mockImplementationOnce(async (key) => {
+    await call(alice, 'DELETE');
+    return read(key);
+  });
+  expect((await call(alice)).status).toBe(404);
+  expect(await (await call(bob)).json()).toEqual(house);
+});
+
+it('reports a missing current file without repeatedly fetching it', async () => {
+  const { alice, bucket, call, files } = await setup();
+  await call(alice, 'PUT', '/home', house);
+  files.clear();
+  expect((await call(alice)).status).toBe(503);
+  expect(bucket.get).toHaveBeenCalledTimes(1);
+});
+
 it('requires both flags and a signed existing identity, rejects cross-origin writes and bad paths', async () => {
   const { alice, call, d1 } = await setup();
   expect(isBlueprintPath(base)).toBe(true);
