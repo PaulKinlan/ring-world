@@ -27,6 +27,9 @@ import {
   type PassModule,
 } from './pass-filter.ts';
 
+/** The flag and folder name of `signal-fires/pass.ts`; a literal so the pass stays in its own chunk. */
+const SIGNAL_FIRES_FLAG = 'signal-fires';
+
 export { enabledLazyPasses, isPassEnabled, type LazyPassEntry, type PassMeta };
 
 export function lazySlot(e: LazyPassEntry) {
@@ -43,6 +46,8 @@ export class LazyEcology {
   #destroyed = false;
   #craftPendingReconcile = false;
   readonly #requested: ReadonlySet<string>;
+  /** Passes asked for by a port handoff after boot, waiting for the next frame to mount them. */
+  readonly #late = new Set<string>();
 
   constructor(
     requested: ReadonlySet<string>,
@@ -82,7 +87,16 @@ export class LazyEcology {
   readonly #receive = (ev: MessageEvent): void => {
     const mode = ev.data?.__arcwardLifeDensity;
     if (mode === 'minimal' || mode === 'serene' || mode === 'rich') void this.setMode(mode);
+    // A page with no `?flags=signal-fires` hands over the fires port when there is a fire to
+    // draw, so a visit with no fire never loads the pass.
+    if (ev.data?.__arcwardSignalFiresPort === true) this.#activateLate(SIGNAL_FIRES_FLAG);
   };
+
+  #activateLate(id: string): void {
+    if (this.flags.has(id) || this.flags.has(`no-${id}`) || this.flags.has(`-${id}`)) return;
+    this.flags.add(id);
+    this.#late.add(id);
+  }
 
   async setMode(mode: LifeDensityMode): Promise<void> {
     this.#mode = mode;
@@ -107,9 +121,14 @@ export class LazyEcology {
     passes: readonly RenderPass[],
     slots: readonly T[],
   ): T[] | null {
+    let pending: T[] | null = null;
+    if (this.#late.size > 0) {
+      pending = slots.filter((slot) => this.#late.has(slot.id));
+      this.#late.clear();
+    }
     const mask = this.#director?.frame(ctx, passes);
-    if (!mask) return null;
-    const pending = [] as T[];
+    if (!mask) return pending?.length ? pending : null;
+    pending ??= [];
     for (let i = 0; i < ids.length; i++) {
       if (!(mask & (1 << i))) continue;
       const id = ids[i];

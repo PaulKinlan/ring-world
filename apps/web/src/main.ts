@@ -27,6 +27,20 @@ function bootPage(): void {
   scheduleBootHousekeeping();
 }
 
+/** A player who left a fire or a grove goes back to it from the front page (`day-thread`). */
+async function comeHome(): Promise<void> {
+  if (stripBase(location.pathname) !== '/' || !localStorage['arcward.day-thread.v1']) return;
+  (await import('./day-thread/home.ts')).goHome();
+}
+
+function openPage(): void {
+  if (needsOptInConfigurePreload(location.search)) {
+    void preloadOptInConfigureFlags(location.search).finally(bootPage);
+  } else {
+    void yieldToMain().then(bootPage);
+  }
+}
+
 // `?phone-report=1` on any ring link opens the phone report page at that place
 // (task bench-phone-report): src/bench/phone/.
 if (new URLSearchParams(location.search).get('gpu-trace') === '1') {
@@ -42,8 +56,6 @@ if (new URLSearchParams(location.search).get('gpu-trace') === '1') {
 } else if (new URLSearchParams(location.search).has('phone-report')) {
   const address = `${stripBase(location.pathname)}${location.search}`;
   location.replace(withBase(`/bench/phone/?address=${encodeURIComponent(address)}`));
-} else if (needsOptInConfigurePreload(location.search)) {
-  void preloadOptInConfigureFlags(location.search).finally(bootPage);
 } else {
-  void yieldToMain().then(bootPage);
+  void comeHome().then(openPage, openPage);
 }

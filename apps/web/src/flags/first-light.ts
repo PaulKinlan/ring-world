@@ -22,7 +22,9 @@ const flag: FeatureFlag = {
   turnsOn:
     'Reactive first-30s arrival: the name of the ring over a quiet view, dawn/eclipse timing, scenic arch vista framing, and auto-completing exploration prompt',
   apply(app) {
-    if (!app.spec) return undefined;
+    // Someone coming home to what they left has had their first light.
+    const page = typeof document !== 'undefined' ? document.documentElement : null;
+    if (!app.spec || page?.dataset.cameHome !== undefined) return undefined;
     let stopped = false;
     let userActed = arrivedApps.has(app);
     arrivedApps.add(app);
