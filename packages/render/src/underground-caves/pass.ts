@@ -3,6 +3,7 @@
 // (after `clouds = 310` & `micro-life = 320`, before `resolve = 800` / `post = 850`) with additive
 // HDR blend and explicit reversed-Z `texture_depth_2d` occlusion reads. Fast-path skips with zero
 // draws when the camera is above ground (`depthBelowM < 1.2 m` and open sky).
+
 import {
   absS,
   FRAME_UNIFORMS_WGSL,
@@ -14,7 +15,13 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
+import { featureLevelOf } from '../device/device.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import {
   CAVE_GLOW_BOX_XY_M,
@@ -183,11 +190,7 @@ export class UndergroundCavesPass implements RenderPass {
       entries: [
         { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
-        {
-          binding: 2,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          texture: { sampleType: 'depth' },
-        },
+        sceneDepthLayoutEntry(device, 2, GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT),
       ],
     });
     const paramsBuffer = device.createBuffer({
@@ -203,7 +206,11 @@ export class UndergroundCavesPass implements RenderPass {
       const compilePipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
         const module = device.createShaderModule({
           label: useF16 ? 'underground-caves.f16' : 'underground-caves',
-          code: useF16 ? UNDERGROUND_CAVES_SHADER_F16_WGSL : UNDERGROUND_CAVES_SHADER_WGSL,
+          code: adaptSceneDepthWgsl(
+            useF16 ? UNDERGROUND_CAVES_SHADER_F16_WGSL : UNDERGROUND_CAVES_SHADER_WGSL,
+            featureLevelOf(device),
+            ['depthTex'],
+          ),
         });
         const pipelineDesc: GPURenderPipelineDescriptor = {
           label: useF16 ? 'underground-caves.f16' : 'underground-caves',
@@ -378,7 +385,7 @@ export class UndergroundCavesPass implements RenderPass {
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
-          { binding: 2, resource: ctx.depthView },
+          { binding: 2, resource: sceneDepthView(device, ctx.depthView) },
         ],
       });
       this.#boundFrameUniforms = ctx.frameUniforms;
