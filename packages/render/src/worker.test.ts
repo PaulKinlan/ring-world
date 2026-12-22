@@ -1234,7 +1234,8 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
       setRing();
       setRing(solo);
       await wait(() => denied(5));
-      expect(capture).toHaveBeenCalledTimes(1);
+      // Denied after the capture module loads, before any view is read back.
+      expect(capture).not.toHaveBeenCalled();
       capture.mockResolvedValueOnce(frame).mockImplementationOnce(async () => {
         setRing({ solo: false, pathname: '/w/shared' });
         return frame;
@@ -1245,12 +1246,12 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
         denied(6);
         denied(7);
       });
-      expect(capture).toHaveBeenCalledTimes(3);
+      expect(capture).toHaveBeenCalledTimes(2);
       expect(scope.transfers).toHaveLength(0);
       setRing(solo);
       request(8);
       await wait(() => expect(scope.transfers).toHaveLength(1));
-      expect(capture).toHaveBeenCalledTimes(5);
+      expect(capture).toHaveBeenCalledTimes(4);
       expect(capture).toHaveBeenLastCalledWith({ scale: 1, maxDim: 256 }, expect.any(Function));
       const { webps } = scope.posted.at(-1) as { webps: ArrayBuffer[] };
       expect(scope.posted.at(-1)).toMatchObject({ type: 'sidekickBuildCapture', id: 8 });

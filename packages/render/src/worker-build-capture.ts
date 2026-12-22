@@ -7,7 +7,18 @@ import {
 } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import type { Renderer, SnapshotSource } from './frame/renderer.ts';
-import { createBuildCapture } from './sidekick-capture-build/index.ts';
+
+type BuildCaptureMod = typeof import('./sidekick-capture-build/index.ts');
+let buildCaptureMod: Promise<BuildCaptureMod> | undefined;
+
+/**
+ * Loads `sidekick-capture-build/` (and through it `sidekick-capture/`) on the first accepted
+ * capture request, so the render worker starts without either module (design 39 §8).
+ */
+function loadBuildCapture(): Promise<BuildCaptureMod> {
+  buildCaptureMod ??= import('./sidekick-capture-build/index.ts');
+  return buildCaptureMod;
+}
 
 type Setup = Extract<MainToRender, { type: 'setRing' }>;
 type Request = Extract<MainToRender, { type: 'captureSidekickBuild' }>;
@@ -59,6 +70,9 @@ export function createWorkerBuildCapture(host: Host) {
     busy = true;
     try {
       if (key !== ringKey(setup.spec)) return deny();
+      const { createBuildCapture } = await loadBuildCapture();
+      // The ring or flags may have changed while the module loaded.
+      scene();
       const preset = host.preset();
       const capture = createBuildCapture({
         renderer,
