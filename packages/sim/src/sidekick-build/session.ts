@@ -129,7 +129,7 @@ export function undoWorldSidekickBuildJob(
   world: World,
   req: { readonly ownerId: string; readonly sidekick: string; readonly jobId: string },
 ): BuildUndoOutcome {
-  const session = worldBuildSessions.get(world);
+  const session = getWorldSession(world);
   if (!session) {
     return {
       ok: false,
@@ -147,7 +147,7 @@ export function undoWorldSidekickBuildJob(
 
 /** Drains emitted `SidekickJobStateMessage` updates queued since the previous drain. */
 export function drainSidekickBuildStates(world: World): SidekickJobStateMessage[] {
-  const session = worldBuildSessions.get(world);
+  const session = getWorldSession(world);
   return session ? session.queue.drainStates() : [];
 }
 
