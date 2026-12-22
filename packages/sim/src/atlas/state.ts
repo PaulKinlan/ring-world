@@ -22,6 +22,7 @@ import { getPlayerState, isFullRingSpec } from '../player/system.ts';
 import { sectorCoordsAt, viewDirection } from '../survey/arch.ts';
 import { sharedRingContext } from '../water/state.ts';
 import { isValidPos, MAX_ARRIVAL_ALTITUDE_M, RingAtlas, type WaypointIdCounter } from './atlas.ts';
+import { type AtlasLookup, atlasLookup } from './lookup.ts';
 import {
   ATLAS_OPTION_B_WINDOW_MARGIN,
   isAtlasPosOnOptionBWindow,
@@ -33,7 +34,7 @@ import {
 } from './option-b.ts';
 import { ringKeyForSpec } from './ring-key.ts';
 import { snapFeatureOnRay } from './snap.ts';
-import { atlasFlagOn, registerAtlasSurveyHook } from './survey-hook.ts';
+import { atlasFlagOn, registerAtlasSurveyHook, SIM_ATLAS_FLAG } from './survey-hook.ts';
 import { type AtlasArrivalScanResult, scanCachedAtlasArrivals } from './wasm/runtime.ts';
 import {
   ATLAS_QUERY_RADIUS_M,
@@ -81,6 +82,8 @@ interface AtlasRuntime extends AtlasWindowState {
   readonly waypointIds: WaypointIdCounter;
   source: FeatureSource | null;
   nowMs: () => number;
+  /** A search in another worker has not answered yet. */
+  lookingUp: boolean;
   hasCell: boolean;
   cellS: number;
   cellU: number;
@@ -115,7 +118,7 @@ const WORLDGEN_SOURCE: FeatureSource = {
 
 /**
  * Movement in one tick (240 m/s) above which the player passes landmarks and does not arrive. A
- * lookup there would meet a new sector every few ticks, at 20 to 70 ms each.
+ * lookup there would meet a new sector every few ticks, at 15 to 120 ms each.
  */
 const MAX_ARRIVAL_STEP_M = 4;
 /** A few long steps are teleports, which can end at a landmark. */
@@ -161,6 +164,7 @@ function runtime(world: World): AtlasRuntime {
       waypointIds: { next: 1 },
       source: null,
       nowMs: nowEpoch,
+      lookingUp: false,
       hasCell: false,
       cellS: 0,
       cellU: 0,
@@ -277,6 +281,45 @@ function syncCellBuffer(rt: AtlasRuntime): void {
 
 function activeSource(rt: AtlasRuntime): FeatureSource {
   return rt.source ?? WORLDGEN_SOURCE;
+}
+
+/** Asks another worker for the window round `pos`; until it answers, the old window stays in use. */
+function requestAtlasWindow(
+  rt: AtlasRuntime,
+  atlas: RingAtlas,
+  ring: RingSpec,
+  pos: Readonly<RingPos>,
+  lookup: AtlasLookup,
+): void {
+  if (rt.lookingUp) return;
+  rt.lookingUp = true;
+  const origin = { ...pos };
+  lookup(ring, origin, ATLAS_WINDOW_QUERY_RADIUS_M, (features) => {
+    rt.lookingUp = false;
+    if (rt.atlas !== atlas || rt.lastRing !== ring) {
+      rt.hasCell = false;
+      return;
+    }
+    fillAtlasWindow(rt, ring, origin, features ?? EMPTY_FEATURES);
+    rt.hasCell = false;
+  });
+}
+
+function fillAtlasWindow(
+  rt: AtlasRuntime,
+  ring: RingSpec,
+  origin: Readonly<RingPos>,
+  features: readonly Feature[],
+): void {
+  populateAtlasWindowFromNearby(
+    rt,
+    ring,
+    origin,
+    features,
+    isUsableFeature,
+    isAtlasPosOnOptionBWindow,
+    featureRefFor,
+  );
 }
 
 function pushOutbox(world: World, msg: Extract<SimToMain, { type: 'discovery' | 'atlas' }>): void {
@@ -493,21 +536,18 @@ export function stepAtlas(world: World): void {
       syncCellBuffer(rt);
     } else {
       if (needsAtlasWindowRefresh(rt, wrappedPos, C)) {
-        const winNearby = safeFeaturesNear(
-          WORLDGEN_SOURCE,
-          ring,
-          wrappedPos,
-          ATLAS_WINDOW_QUERY_RADIUS_M,
-        );
-        populateAtlasWindowFromNearby(
-          rt,
-          ring,
-          wrappedPos,
-          winNearby,
-          isUsableFeature,
-          isAtlasPosOnOptionBWindow,
-          featureRefFor,
-        );
+        const lookup = atlasLookup();
+        if (lookup) {
+          requestAtlasWindow(rt, atlas, ring, wrappedPos, lookup);
+        } else if (world.flags.has(SIM_ATLAS_FLAG)) {
+          const nearby = safeFeaturesNear(
+            WORLDGEN_SOURCE,
+            ring,
+            wrappedPos,
+            ATLAS_WINDOW_QUERY_RADIUS_M,
+          );
+          fillAtlasWindow(rt, ring, wrappedPos, nearby);
+        }
       }
       if (rt.windowNeedsPerCellFilter) {
         filterAtlasWindowCellFeatures(rt, wrappedPos, C);
@@ -515,7 +555,8 @@ export function stepAtlas(world: World): void {
     }
     rt.cellS = cellS;
     rt.cellU = cellU;
-    rt.hasCell = true;
+    // With only `atlas-reach`, nothing is searched until another worker offers to: ask again.
+    rt.hasCell = rt.source !== null || rt.hasWindow || rt.lookingUp;
   }
 
   if (!passing && rt.cellBuffer && rt.cellBuffer.count > 0) {

@@ -23,5 +23,5 @@ The flight is on by default. A player earns it by going to three landmarks, on a
 ## Consequences
 
 - `arch-flight` is on by default and brings the sim flag `atlas-reach`, so landmarks are now recorded for everyone. The default-on ceiling goes from 74 to 75.
-- `atlas-reach` leaves out landmark lookup when the arch is surveyed, which takes the sim 50 to 200 ms the first time. `sim-atlas` keeps it.
+- `atlas-reach` records only landmarks stood at, found by a worldgen worker. `sim-atlas` also records the ones surveyed, and looks them up in the sim.
 - Undoing the unlock is `LANDMARKS_TO_EARN` in `apps/web/src/arch-flight/earn.ts`.
