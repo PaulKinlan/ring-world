@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
+import { linkBootPortsToApp } from '../skeleton/flag-helpers.ts';
 import flag, { subscribeSidekick } from './sidekick.ts';
 
 const attach = vi.hoisted(() => vi.fn());
@@ -11,10 +12,8 @@ it('shares one controller and its session worker before and after lazy boot, onl
   const boot: AppOptions = {
     canvas: {} as HTMLCanvasElement,
     message: {} as HTMLElement,
-    workers: () => simWorker,
   };
-  const release = flag.configure?.(boot);
-  boot.workers?.('sim', 0);
+  linkBootPortsToApp(boot, app, '', () => simWorker);
   const controller = { active: true, stop: vi.fn() };
   attach.mockReset().mockReturnValue(controller);
   const early = vi.fn();
@@ -43,7 +42,6 @@ it('shares one controller and its session worker before and after lazy boot, onl
   expect(after).not.toHaveBeenCalled();
   unsubscribe();
   cancelOther();
-  release?.();
 });
 
 it('ignores a disposed import, a cancelled listener and an inactive controller', async () => {

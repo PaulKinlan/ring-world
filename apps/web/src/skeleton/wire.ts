@@ -382,7 +382,7 @@ export function startSkeleton(
     throw err;
   }
   renderGate = createRenderLifecycleGate(app, () => stopped, teardownWorldBindings);
-  linkBootPortsToApp(boot, app, search);
+  linkBootPortsToApp(boot, app, search, () => (stopped ? null : simWorker));
   if (names.length) obs.event('skeleton.flags', { on: names.join(',') });
 
   const hideSkeletonHud = opts.hud === false || on.some((f) => f.replacesSkeletonHud);
