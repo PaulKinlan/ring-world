@@ -112,6 +112,19 @@ export function activateSharedWorldsChildren(
     );
   }
 
+  // The `ring-real-time` flag brings its own mark. A shared world is never a first arrival.
+  if (app.ringRealTime === true && !explicit.has('ring-real-time')) {
+    runChildLoader(
+      () =>
+        import('../../ring-real-time/boot.ts').then(({ attachRingRealTime }) => {
+          const mark = attachRingRealTime(app, { linkHadTime: true, storage: null });
+          return () => mark.stop();
+        }),
+      () => stopped,
+      childStops,
+    );
+  }
+
   return () => {
     if (stopped) return;
     stopped = true;

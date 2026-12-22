@@ -283,6 +283,7 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
       status: () => ({}) as ReturnType<livePresenceBoot.LivePresenceController['status']>,
       setVisibility: () => {},
       setHideAgents: () => {},
+      setEmote: () => {},
       isRosterOpen: () => false,
       toggleRoster: () => false,
       getModeToggleUrl: () => null,

@@ -3,7 +3,7 @@
 // - Keeps `/` solo by default with ZERO automatic `/_/w/directory` network requests.
 // - Opens an accessible disclosure card on activation, lazily checks `/_/w/directory` for live
 //   explorers on this ring (hiding the count cleanly when 0 or unavailable), and moves to `/w/`
-//   keeping exact ring, sector/region, coordinates, look, and time `t`.
+//   keeping exact ring, sector/region, coordinates and look. A shared world has its own time.
 // - On `/w/<ring>`, provides a single-click "Back to solo" action returning to `/r/` at the exact spot.
 import { toSharedAddress, toUntouchedAddress } from '@arcward/address';
 import { parseFlags, type RingSpec, type WorldAddress } from '@arcward/core';
@@ -181,7 +181,8 @@ function readViewForAddress(
 
 /**
  * Builds a canonical `/w/<ring>/...` or `/r/<ring>/...` URL preserving the player's
- * live ring, sector, coordinates, look `[yaw, pitch]`, time `t`, overrides, and non-shared flags.
+ * live ring, sector, coordinates, look `[yaw, pitch]`, overrides, and non-shared flags. The time
+ * `t` is kept only on the way back to solo.
  */
 export function buildSharedWorldSwitchUrl(input: SharedWorldSwitchInput): string | null {
   if (!input?.app) return null;
@@ -207,6 +208,9 @@ export function buildSharedWorldSwitchUrl(input: SharedWorldSwitchInput): string
   const liveAddr = spec ? readViewForAddress(input.app, withFlags, spec) : withFlags;
   const targetAddr =
     input.targetMode === 'shared' ? toSharedAddress(liveAddr) : toUntouchedAddress(liveAddr);
+
+  // A shared world is at its own time, the same for everyone in it (design 79).
+  if (input.targetMode === 'shared') delete targetAddr.t;
 
   let formatted: string;
   try {
@@ -394,7 +398,8 @@ export function attachSharedWorldEntry(
 
     const desc = doc.createElement('p');
     desc.className = 'aw-sw-entry__desc';
-    desc.textContent = 'Step into the shared world at your exact place, look, and time.';
+    desc.textContent =
+      'Step into the shared world right where you stand. Everyone there is under the same sky.';
 
     countEl = doc.createElement('span');
     countEl.className = 'aw-sw-entry__count';

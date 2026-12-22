@@ -413,19 +413,18 @@ export function ringPosToRegionLocal(
 
 /**
  * Adaptive pose send rate in Hz (`docs/design/37-mcp-webmcp-and-shared-worlds.md`):
- * - `0 Hz` when idle (lets `RegionShardDO` hibernate cleanly)
+ * - `0.25 Hz` when idle, so others keep seeing a player who stands still (stale after 10 s)
  * - `15 Hz` when piloting craft (`flycycle` / `ship`)
  * - `10 Hz` when walking, gliding, or free-flying.
  */
 export function poseSendRateHz(mode: PresenceMoveMode, moving: boolean): number {
-  if (!moving) return 0;
+  if (!moving) return 0.25;
   return mode === 'flycycle' || mode === 'ship' ? 15 : 10;
 }
 
-/** Returns send interval in milliseconds (`Infinity` when `0 Hz` idle hibernation). */
+/** Returns send interval in milliseconds. */
 export function poseSendIntervalMs(mode: PresenceMoveMode, moving: boolean): number {
-  const hz = poseSendRateHz(mode, moving);
-  return hz > 0 ? 1000 / hz : Number.POSITIVE_INFINITY;
+  return 1000 / poseSendRateHz(mode, moving);
 }
 
 function normalizeWsOrigin(origin: string): string {

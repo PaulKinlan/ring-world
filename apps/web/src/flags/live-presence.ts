@@ -6,6 +6,7 @@
 // #4765: Shared routes and explicit `?flags=live-presence` load directly; solo loads a stub until
 // Alt+Shift+P or navigating to `/w/<ring>`.
 import type { LivePresenceController } from '../live-presence/boot.ts';
+import type { SharedMomentsController } from '../shared-moments/boot.ts';
 import { isSharedWorldPath, resolveWindowPathname } from '../shared-world/pathname.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
@@ -29,6 +30,7 @@ const flag: FeatureFlag = {
 
     let stopped = false;
     let controller: LivePresenceController | undefined;
+    let moments: SharedMomentsController | undefined;
     let stopStub: (() => void) | undefined;
     const explicit =
       Array.isArray(app.address?.flags) && app.address.flags.includes(LIVE_PRESENCE_FLAG);
@@ -42,12 +44,23 @@ const flag: FeatureFlag = {
       ...(eager ? { priority: 'high' as const } : {}),
     };
 
+    const startMoments = (presence: LivePresenceController): void => {
+      void import('../shared-moments/boot.ts')
+        .then(({ attachSharedMoments }) => {
+          if (!stopped) moments = attachSharedMoments(app, presence);
+        })
+        .catch(() => {
+          // Waving is optional: presence works without it.
+        });
+    };
+
     if (eager) {
       mountLazyFlag(
         () => import('../live-presence/boot.ts'),
         ({ attachLivePresence }) => {
           if (stopped) return;
           controller = attachLivePresence(app, { mountTrigger: explicit });
+          if (isSharedWorldPath(resolveWindowPathname())) startMoments(controller);
         },
         mountOpts,
       );
@@ -66,6 +79,8 @@ const flag: FeatureFlag = {
       stopped = true;
       stopStub?.();
       stopStub = undefined;
+      moments?.stop();
+      moments = undefined;
       if (controller) {
         controller.stop();
         controller = undefined;

@@ -364,4 +364,11 @@ describe('boot in ring time', () => {
     const { types } = await boot('?class=small&t=0.25', true);
     expect(types).toEqual(['setRing', 'setClockMode', 'setTime']);
   });
+
+  it('a shared world opens at now whatever time its link has', async () => {
+    const { app, types } = await boot('?class=small&t=0.25', true, true);
+    expect(app.address.shared).toBe(true);
+    expect(app.address.t).toBeUndefined();
+    expect(types).toEqual(['setRing', 'setClockMode']);
+  });
 });

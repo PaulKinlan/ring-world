@@ -4,6 +4,7 @@ import type { RenderPass, RingKey, RingPos, RingSpec, WorkerScope } from '@arcwa
 import { obs } from '@arcward/obs';
 import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
+import { type AvatarGesture, gestureField } from './gesture.ts';
 import {
   AVATAR_PACKED_MAX_COUNT,
   AVATAR_PACKED_STRIDE_FLOATS,
@@ -34,6 +35,7 @@ export interface AvatarBridgeItem {
   readonly velU?: number;
   readonly velH?: number;
   readonly accentHue?: number;
+  readonly gesture?: AvatarGesture;
 }
 
 export interface ExplorerAvatarsPortMessage {
@@ -207,6 +209,7 @@ export function sanitizeAvatarBridgeItem(raw: unknown): AvatarBridgeItem | null 
     velU: clampFinite(own(raw, 'velU'), -2e5, 2e5, 0),
     velH: clampFinite(own(raw, 'velH'), -2e5, 2e5, 0),
     ...(rawAccentHue !== undefined ? { accentHue: clampFinite(rawAccentHue, 0, 1, 0.5) } : {}),
+    ...gestureField(own(raw, 'gesture')),
   };
 }
 

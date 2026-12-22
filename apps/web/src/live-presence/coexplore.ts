@@ -272,6 +272,8 @@ export function buildWorldModeToggleUrl(input: Readonly<WorldModeToggleInput>): 
 
   if (input.targetMode === 'shared') {
     for (const f of SHARED_WORLD_COEXPLORE_FLAGS) flagSet.add(f);
+    // A shared world keeps real time for everyone, so its links carry none.
+    params.delete('t');
   }
 
   if (flagSet.size > 0) {
@@ -304,7 +306,14 @@ export function buildSharedWorldInviteUrl(input: Readonly<SharedInviteUrlInput>)
     targetMode: 'shared',
   });
   if (!rel) return null;
-  return `${sanitizeOrigin(input.origin)}${rel}`;
+  // These are on in every shared world, so the link a friend sees can stay short.
+  const url = new URL(rel, sanitizeOrigin(input.origin));
+  const flags = (url.searchParams.get('flags') ?? '')
+    .split(',')
+    .filter((f) => f && !(SHARED_WORLD_COEXPLORE_FLAGS as readonly string[]).includes(f));
+  if (flags.length > 0) url.searchParams.set('flags', flags.join(','));
+  else url.searchParams.delete('flags');
+  return url.href;
 }
 
 /**

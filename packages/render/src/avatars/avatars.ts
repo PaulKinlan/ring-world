@@ -3,6 +3,7 @@
 // Zero GPU API dependencies.
 import { absS, deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import type { AvatarGesture } from './gesture.ts';
 
 export const EXPLORER_AVATARS_FLAG = 'explorer-avatars';
 export const EXPLORER_AVATARS_PASS_ORDER = PASS_ORDER.clouds + 39; // 349, < PASS_ORDER.resolve (800)
@@ -60,8 +61,10 @@ export function isAvatarPosInOneillWindow(
   );
 }
 
+/** Explorers are 3D suits up to here, and flat silhouettes beyond. */
+export const AVATAR_3D_MAX_DIST_M = 120;
 export const AVATAR_MAX_COUNT = 64;
-/** Each avatar emits 1 body silhouette instance + up to 1 elevated AI-Agent diamond/halo emblem. */
+/** Each avatar emits 1 body instance, and up to 1 above it: an agent's emblem or a human's light. */
 export const AVATAR_MAX_INSTANCES = AVATAR_MAX_COUNT * 2;
 
 export const AVATAR_UNIFORM_FLOATS = 16; // 4 x vec4<f32> = 64 bytes
@@ -89,6 +92,8 @@ export interface AvatarRenderInput {
   readonly velH?: number;
   /** Optional deterministic hue seed in `[0, 1]`. */
   readonly accentHue?: number;
+  /** A raised arm: waving, or holding up a light. */
+  readonly gesture?: AvatarGesture;
 }
 
 export type AvatarSkipReason = 'ok' | 'empty' | 'filtered' | 'invalid';
@@ -156,6 +161,13 @@ function emblemLiftM(form: AvatarForm): number {
   if (form === 'flycycle') return 3.2;
   return 2.65;
 }
+
+/** Just above a raised hand, or above the hull of a craft. */
+function gestureLightLiftM(form: AvatarForm): number {
+  return form === 'explorer' ? 2.2 : emblemLiftM(form);
+}
+
+const GESTURE_LIGHT_SCALE_M = 0.9;
 
 interface InterpolatedTrack {
   id: string;
@@ -504,6 +516,26 @@ export function packExplorerAvatarsInto(
       }
     } else {
       humanCount++;
+      // A light held up is seen from anywhere. So is a wave from beyond the 3D suits, where an
+      // arm is too small to see.
+      const far = Math.hypot(ds, du, h - view.h) > AVATAR_3D_MAX_DIST_M;
+      const lit = a.gesture === 'light' || (a.gesture === 'wave' && far);
+      if (lit && instCount < AVATAR_MAX_INSTANCES) {
+        const lOff = instCount * AVATAR_INSTANCE_FLOATS;
+        storage[lOff + 0] = ds;
+        storage[lOff + 1] = du;
+        storage[lOff + 2] = h + gestureLightLiftM(form);
+        storage[lOff + 3] = GESTURE_LIGHT_SCALE_M;
+        storage[lOff + 4] = yaw;
+        storage[lOff + 5] = 0;
+        storage[lOff + 6] = speedMps;
+        storage[lOff + 7] = hue;
+        storage[lOff + 8] = 4; // mode = 4 (a light held up)
+        storage[lOff + 9] = 0;
+        storage[lOff + 10] = 1.0;
+        storage[lOff + 11] = i;
+        instCount++;
+      }
     }
   }
 
