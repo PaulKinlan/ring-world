@@ -115,6 +115,29 @@ describe('arch flight on the page', () => {
     expect(clean()).toBe(false);
   });
 
+  it('lets go when something else moves the player in mid flight', () => {
+    const t = start();
+    t.lookUp();
+    vi.advanceTimersByTime(600);
+    t.$('offer').click();
+    const flight = path(t.sent);
+    if (flight?.type !== 'followPath') throw new Error('no flight');
+    const mid = flight.keyframes.find((k) => k.atS >= 10);
+    if (!mid) throw new Error('short flight');
+    t.view.tick += 600;
+    t.view.pos = { ...mid.pos };
+    vi.advanceTimersByTime(200);
+    expect(controller?.flying).toBe(true);
+
+    t.view.pos = fromAbsS(0.8 * C, C, 0, 50);
+    vi.advanceTimersByTime(200);
+    expect(controller?.flying).toBe(false);
+    expect(clean()).toBe(false);
+    key('keydown', 'Escape');
+    vi.advanceTimersByTime(QUIET_MS);
+    expect(t.sent.some((m) => m.type === 'teleport')).toBe(false);
+  });
+
   it('never moves the camera for a player who asked for less motion', () => {
     const t = start(true);
     t.lookUp();

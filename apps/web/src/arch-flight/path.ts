@@ -1,4 +1,4 @@
-// The camera path of an arch flight (design 79): from where the player stands, over the inside
+// The camera path of an arch flight (design 80): from where the player stands, over the inside
 // of the ring, down to a place they pointed at overhead, then a look back up at the start.
 //
 // The path is worked out once, as keyframes for the sim's `followPath`. Height follows a
@@ -219,4 +219,34 @@ export function planArchFlight(
     lookBack,
     topM,
   };
+}
+
+/** How far behind or ahead of the page's clock the sim may be on the path. */
+const LATE_S = 1.5;
+const EARLY_S = 0.5;
+/** Room for the ground placement at the end, and for steps between keyframes. */
+const OFF_PATH_M = 500;
+
+/** Whether a position could belong to the flight, `t` seconds in. Height is not looked at. */
+export function isOnPath(spec: RingSpec, path: ArchFlightPath, pos: RingPos, t: number): boolean {
+  const C = spec.circumferenceM;
+  const last = path.keyframes.at(-1)?.atS ?? 0;
+  const from = Math.min(t - LATE_S, last);
+  let first: RingPos | undefined;
+  let minS = Number.POSITIVE_INFINITY;
+  let maxS = Number.NEGATIVE_INFINITY;
+  let minU = Number.POSITIVE_INFINITY;
+  let maxU = Number.NEGATIVE_INFINITY;
+  for (const k of path.keyframes) {
+    if (k.atS < from || k.atS > t + EARLY_S) continue;
+    // Measured by way of one keyframe, so the stretch stays whole on the far side of the ring.
+    first ??= k.pos;
+    const s = (angleBetween(pos, first, C) + angleBetween(first, k.pos, C)) * spec.radiusM;
+    const u = k.pos.u - pos.u;
+    minS = Math.min(minS, s);
+    maxS = Math.max(maxS, s);
+    minU = Math.min(minU, u);
+    maxU = Math.max(maxU, u);
+  }
+  return minS <= OFF_PATH_M && maxS >= -OFF_PATH_M && minU <= OFF_PATH_M && maxU >= -OFF_PATH_M;
 }

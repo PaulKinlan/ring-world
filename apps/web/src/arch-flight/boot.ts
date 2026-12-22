@@ -21,7 +21,7 @@ import {
   planLanding,
   projectToScreen,
 } from './aim.ts';
-import { type ArchFlightPath, directionTo, planArchFlight } from './path.ts';
+import { type ArchFlightPath, directionTo, isOnPath, planArchFlight } from './path.ts';
 import { createArchFlightUi } from './ui.ts';
 
 const POLL_MS = 100;
@@ -235,6 +235,16 @@ export function attachArchFlight(app: App): ArchFlightController {
 
   const watchFlight = (f: Flight): void => {
     const t = elapsedS(f);
+    const view = app.readLiveView();
+    if (spec && view && !isOnPath(spec, f.path, view.pos, t)) {
+      // Something else moved the player (a link, a jump, a respawn): they are where they should be.
+      abandon();
+      obs.event('arch-flight.end', {
+        watched: false,
+        ms: Math.round(performance.now() - f.startedAt),
+      });
+      return;
+    }
     if (!f.landed && t >= f.path.landS) land(f);
     if (t >= f.path.endS - 1.5 && homeUntil === 0) {
       markHome(f);
@@ -358,7 +368,7 @@ export function attachArchFlight(app: App): ArchFlightController {
     abandon();
     spec = next.spec;
   });
-  // The path also ends when something else moves the player (a link, a jump, a respawn).
+  // Sent when the path runs out. A teleport ends the path without it: see `watchFlight`.
   const offDone = app.sim?.on('pathDone', () => {
     if (flight && elapsedS(flight) >= flight.path.endS - 1) finish(flight, true);
   });

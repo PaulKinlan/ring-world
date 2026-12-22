@@ -5,6 +5,7 @@ import {
   absS,
   angleBetween,
   directionTo,
+  isOnPath,
   type Look,
   lookAlong,
   planArchFlight,
@@ -115,6 +116,21 @@ describe('arch flight path', () => {
     expect(end[1]).toBeCloseTo(p.lookBack[1], 9);
     // The antipode of a place is straight up.
     expect(end[1]).toBeGreaterThan(1.3);
+  });
+
+  it.each(RINGS)('knows its own path from a place the player was moved to: %s', (_, spec) => {
+    const from = at(spec, 0.9, 0.1, 12);
+    const to = at(spec, 0.35, -0.2, 42);
+    const p = planArchFlight(spec, from, lookAlong(directionTo(spec, from, to)), to, 10.3, 40.3);
+    for (const k of p.keyframes) {
+      expect(isOnPath(spec, p, k.pos, k.atS)).toBe(true);
+      expect(isOnPath(spec, p, k.pos, k.atS + 1)).toBe(true);
+    }
+    expect(isOnPath(spec, p, to, p.endS + 5)).toBe(true);
+    const elsewhere = at(spec, 0.6, 0, 12);
+    for (const t of [0, 5, 10, p.landS, p.endS]) {
+      expect(isOnPath(spec, p, elsewhere, t)).toBe(false);
+    }
   });
 
   it('takes the short way round and stays lower for a short hop', () => {

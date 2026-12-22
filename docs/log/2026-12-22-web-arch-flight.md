@@ -22,6 +22,8 @@ All in a cloud container with a software GPU. No real GPU has seen this.
 - On the software GPU a frame takes 1 to 2 s, so screenshots of a live flight show terrain that has not arrived. Mid-flight pictures were taken by placing the camera at a moment of the path and waiting.
 - Half the ring is in darkness. Looking back from day can show a dark start, which is why the start gets a gold ring.
 
+- A teleport ends a `followPath` without `pathDone`. The independent review found that a jump elsewhere in mid-flight left the page hidden and let Escape pull the player back. The page now checks each 100 ms that the player is still on the path (`isOnPath`) and lets go if not.
+
 ## Left unfinished
 
 - A look on a real GPU.
