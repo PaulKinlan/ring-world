@@ -3,17 +3,11 @@ import {
   type BuildJob,
   type RingKey,
   type SidekickBuildCaptureRequest,
+  type SidekickPlacementReceipt,
 } from '@arcward/core';
 
 export type JobIdentity = Pick<BuildJob, 'ownerId' | 'sidekick' | 'id' | 'taskId'>;
 type Sphere = SidekickBuildCaptureRequest['parts'][number];
-
-/** From the trusted placement applier, never from the streamed blueprint. */
-export interface PlacementReceipt extends JobIdentity {
-  readonly ringKey: RingKey;
-  readonly parts: readonly (Sphere & { readonly partId: number })[];
-  readonly removedPartIds?: readonly number[];
-}
 
 export type CaptureFor = (
   current: JobIdentity & Pick<BuildJob, 'phase' | 'partsPlaced'>,
@@ -32,7 +26,7 @@ export function trackPlacements(job: JobIdentity, ringKey?: RingKey, signal?: Ab
   let valid = Boolean(ringKey);
   let cumulative = 0;
 
-  function add(count: number, receipt?: PlacementReceipt) {
+  function add(count: number, receipt?: SidekickPlacementReceipt) {
     if (!valid) return;
     if (
       !receipt ||
@@ -43,7 +37,7 @@ export function trackPlacements(job: JobIdentity, ringKey?: RingKey, signal?: Ab
       valid = false;
       return;
     }
-    for (const removed of receipt.removedPartIds ?? []) parts.delete(removed);
+    for (const removed of receipt.removedPartIds) parts.delete(removed);
     if (parts.size + count > BLUEPRINT_MAX_PARTS) {
       valid = false;
       return;

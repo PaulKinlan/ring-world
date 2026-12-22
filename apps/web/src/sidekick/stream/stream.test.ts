@@ -304,7 +304,12 @@ describe('readNdjsonLines', () => {
 
 describe('applyBuildStepStream', () => {
   const sphere = { ts0: 5, s: 10, u: 11, h: 12, radius: 2 };
-  const receipt = { ...BASE_JOB, ringKey: 'ring', parts: [{ partId: 7, ...sphere }] };
+  const receipt = {
+    ...BASE_JOB,
+    ringKey: 'ring',
+    parts: [{ partId: 7, ...sphere }],
+    removedPartIds: [],
+  };
   const lines = (n: number) => stringIterable([`${JSON.stringify(PLACE_STEP)}\n`.repeat(n)]);
 
   it('frames only the committed step, not skipped steps, unrelated jobs or late requests', async () => {

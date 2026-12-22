@@ -2,15 +2,17 @@
 // Applies valid steps immediately on arrival, skips and counts malformed/invalid/rejected steps,
 // updates live job cards, and emits `sidekick.job.*` telemetry.
 
-import { type BuildJob, type BuildJobPhase, type BuildStep, isBuildStep } from '@arcward/core';
+import {
+  type BuildJob,
+  type BuildJobPhase,
+  type BuildStep,
+  isBuildStep,
+  type RingKey,
+  type SidekickPlacementReceipt,
+} from '@arcward/core';
 import { obs as defaultObs } from '@arcward/obs';
 import { type NdjsonSource, readNdjsonLines } from './ndjson.ts';
-import {
-  type CaptureFor,
-  type JobIdentity,
-  type PlacementReceipt,
-  trackPlacements,
-} from './placements.ts';
+import { type CaptureFor, type JobIdentity, trackPlacements } from './placements.ts';
 
 /** Job progress update emitted to job cards (`mountSidekickJobs().update`, #7192). */
 export type BuildJobUpdate = Omit<BuildJob, 'request'>;
@@ -71,7 +73,7 @@ export interface StepApplyOutcome {
   /** Building parts placed by this step (non-negative safe integer, defaults to 0). */
   readonly partsPlaced?: number;
   /** Actual job-scoped placements, in ring metres, for solo refinement. */
-  readonly committed?: PlacementReceipt;
+  readonly committed?: SidekickPlacementReceipt;
   /** Whether this step made a visible change (defaults to `step.kind !== 'save'` when `ok`). */
   readonly changed?: boolean;
   /** Reason string recorded when `ok` is false. */
@@ -142,7 +144,7 @@ export interface ApplyBuildStepStreamOptions {
   /** Job identity bound to the owner's local session task. */
   readonly job: JobIdentity;
   /** Page ring at job start. Omission disables refinement. */
-  readonly ringKey?: PlacementReceipt['ringKey'];
+  readonly ringKey?: RingKey;
   /**
    * Activation guard, wired to `?flags=sidekick-build` by #7205. Fails closed: anything but
    * `true` applies nothing and cancels the incoming stream.
