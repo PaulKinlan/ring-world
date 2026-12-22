@@ -1,5 +1,6 @@
 import { TILE_BASE_M } from '@arcward/core';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { EYE_HEIGHT_M } from '@arcward/sim';
 import { computeReconnectDelayMs } from '@arcward/transport';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -434,7 +435,8 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
       expect(packet.mode).toBe(expected);
       expect(packet.h).toBeCloseTo(h);
       shard.receiveBinary(encodePosePacket({ ...packet, entityId: 43 }));
-      expect(avatars.at(-1)).toMatchObject({ form, pos: { h: packet.h } });
+      const h0 = expected === 'walk' ? packet.h - EYE_HEIGHT_M : packet.h;
+      expect(avatars.at(-1)).toMatchObject({ form, pos: { h: h0 } });
     };
     checkPose(0, 'flycycle', 'flycycle', 100);
     expect(pos.h).toBe(101.35);
