@@ -69,21 +69,18 @@ async function run(opts: {
   });
   await r.start();
   r.setRing(opts.ring ?? debugRing());
-  const t0 = performance.now();
-  while (passes.length === 0 && performance.now() - t0 < 60_000) await sleep(50);
-  const frameMs: number[] = [];
+  const deadline = Date.now() + 60_000;
+  while (passes.length === 0 && Date.now() < deadline) await sleep(50);
   for (let i = 0; i < opts.frames; i++) {
     view.set({ s: 3 + i * 0.5 });
-    const f0 = performance.now();
-    r.frame(performance.now() + i * 16.7);
+    r.frame(1000 + i * 16.7);
     await capture.device?.queue.onSubmittedWorkDone();
-    frameMs.push(performance.now() - f0);
     await sleep(0);
   }
   await sleep(50);
   const names = passes.map((p) => p.name);
   r.destroy();
-  return { errors: capture.errors, names, fatal, frameMs };
+  return { errors: capture.errors, names, fatal };
 }
 
 describe('the compatibility level on a GPU', () => {
@@ -95,11 +92,6 @@ describe('the compatibility level on a GPU', () => {
     expect(res.names).toContain('depth-copy');
     for (const name of ['terrain', 'water', 'post']) expect(res.names).toContain(name);
     for (const name of ['clouds', 'reflections', 'ambient']) expect(res.names).not.toContain(name);
-    const sorted = [...res.frameMs].sort((a, b) => a - b);
-    console.info(
-      '[compat-level]',
-      JSON.stringify({ passes: res.names, medianFrameMs: sorted[sorted.length >> 1] }),
-    );
   }, 120_000);
 
   it('a full device never selects the list', async (t) => {
