@@ -13,6 +13,7 @@ import type { World } from './core/types.ts';
 import {
   normalizeTrustedSidekickSession,
   type SidekickPlaceSimMessage,
+  type SidekickSelectSimMessage,
   type TrustedSidekickSession,
 } from './core/worker-sideband.ts';
 import { isFullRingSpec } from './player/system.ts';
@@ -55,6 +56,7 @@ interface SidekickWorkerBridge {
   handleCommand(world: World, message: SidekickCommand, flushOutbox: (w: World) => void): boolean;
   handleResolveRefs(world: World, message: ResolveRefsMessage): RefsResolvedReply | null;
   handlePlace(world: World, message: SidekickPlaceSimMessage): SidekickPlacesReply | null;
+  handleSelect(world: World, message: SidekickSelectSimMessage): void;
   /** Select the tracked build that contains this building part (null clears). */
   selectBuild(world: World, partId: number | null): boolean;
   dispose(world: World): void;
@@ -194,6 +196,15 @@ export function createSidekickWorkerBridge(
       return message.id !== undefined
         ? { __arcwardSidekickPlaces: true, id: message.id, ringKey: rk, places }
         : { __arcwardSidekickPlaces: true, ringKey: rk, places };
+    },
+
+    handleSelect(world, message) {
+      if (!world.flags.has('sidekick') || !world.flags.has('sidekick-build')) return;
+      if (!trusted || !resolver || !world.ring || !isFullRingSpec(world.ring)) return;
+      if (message.ownerId !== trusted.ownerId || message.sidekick !== trusted.sidekick) return;
+      if (message.ringKey !== ringKey(world.ring)) return;
+      if (message.op === 'clear') resolver.selection.select(world, null);
+      else if (message.op === 'select') resolver.selectReticle(world);
     },
 
     selectBuild(world, partId) {

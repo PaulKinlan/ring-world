@@ -192,6 +192,38 @@ export function createRefResolver(
   const selection = options.selection ?? new BuildSelection();
   const getBuilds = options.builds ?? liveBuildsForWorld;
 
+  function surveyReticle(world: World, ring: RingSpec) {
+    return surveyViewWithHit(
+      sharedRingContext(ring),
+      world.view,
+      waterEnabled(world) ? activeWater(world) : null,
+      getActiveDigVolume(world)?.store,
+      { timeS: world.clock.timeS, repairedMask: getArtificialRepairedMask(world) },
+    );
+  }
+
+  function resolveSelected(
+    world: World,
+    ring: RingSpec,
+    hit: ReturnType<typeof surveyViewWithHit>,
+  ) {
+    const visibleM =
+      hit.hitDistM !== undefined && Number.isFinite(hit.hitDistM)
+        ? Math.max(0, hit.hitDistM)
+        : groundSurveyRangeM(ring);
+    return selection.resolve(world, getBuilds(world), visibleM);
+  }
+
+  function selectReticle(world: World) {
+    const { ring, view } = world;
+    if (!ring || !isFullRingSpec(ring) || !isValidPos(view.pos)) return;
+    if (!Number.isFinite(view.yaw) || !Number.isFinite(view.pitch)) return;
+    // Resolve only the reticle fallback. A miss leaves the old pin cleared.
+    selection.select(world, null);
+    const hit = resolveSelected(world, ring, surveyReticle(world, ring));
+    if (hit) selection.select(world, hit.instanceId);
+  }
+
   function resolve(
     world: World,
     message: Request,
@@ -222,14 +254,7 @@ export function createRefResolver(
     let candidates: readonly Feature[] | undefined;
     const nearby = () => (candidates ??= source.featuresNear(ring, view.pos, SEARCH_M));
     let surveyHit: ReturnType<typeof surveyViewWithHit> | undefined;
-    const survey = () =>
-      (surveyHit ??= surveyViewWithHit(
-        ctx,
-        view,
-        waterEnabled(world) ? activeWater(world) : null,
-        getActiveDigVolume(world)?.store,
-        { timeS: world.clock.timeS, repairedMask: getArtificialRepairedMask(world) },
-      ));
+    const survey = () => (surveyHit ??= surveyReticle(world, ring));
     const refs: ResolvedSidekickRef[] = [];
     for (const ref of new Set<SidekickRef>(message.refs)) {
       if (typeof ref !== 'string' || ref.length > 64) continue;
@@ -244,15 +269,10 @@ export function createRefResolver(
         material = hit.result.material;
       } else if (ref === '@selected') {
         if (!world.flags.has(SIDEKICK_BUILD_FLAG)) continue;
-        const hit = survey();
-        const visibleM =
-          hit.hitDistM !== undefined && Number.isFinite(hit.hitDistM)
-            ? Math.max(0, hit.hitDistM)
-            : groundSurveyRangeM(ring);
-        const binding = selection.resolve(world, getBuilds(world), visibleM);
-        const projected = extractSelectedSummary(binding);
-        if (!projected || !binding) continue;
-        selectedId = binding.instanceId;
+        const hit = resolveSelected(world, ring, survey());
+        const projected = extractSelectedSummary(hit);
+        if (!projected || !hit) continue;
+        selectedId = hit.instanceId;
         pos = projected.pos;
         selected = projected.selected;
       } else if (ref.startsWith('@place:')) pos = places.lookup(ringKey(ring), ref.slice(7));
@@ -284,7 +304,7 @@ export function createRefResolver(
     return resolve(world, message)?.reply ?? null;
   }
   // Instance handles stay inside the worker; only the projected summary crosses the channel.
-  function resolveSelected(world: World): number | null {
+  function resolveSelectedId(world: World): number | null {
     const result = resolve(world, {
       v: 1,
       type: 'resolveRefs',
@@ -295,5 +315,5 @@ export function createRefResolver(
     });
     return result?.reply.refs[0]?.selected ? result.selectedId : null;
   }
-  return { places, selection, handle, resolveSelected };
+  return { places, selection, selectReticle, handle, resolveSelected: resolveSelectedId };
 }
