@@ -3,11 +3,50 @@
 // render SK4 drone, HUD panel, and SK6 WebMCP capabilities behind a lazy dynamic import so bare `/`
 // pays zero sidekick implementation bytes.
 import { obs } from '@arcward/obs';
-import { defaultWorkers } from '../app.ts';
+import { type App, defaultWorkers } from '../app.ts';
 import type { SidekickController } from '../sidekick/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 export const SIDEKICK_FLAG = 'sidekick';
+
+export interface ActiveSidekick {
+  readonly controller: SidekickController;
+  readonly simWorker: Worker | null;
+}
+
+type Listener = (session: ActiveSidekick | null) => void;
+const sessions = new WeakMap<App, ActiveSidekick>();
+const listeners = new WeakMap<App, Set<Listener>>();
+
+/** Replay an active session synchronously; send null before the base flag stops it. */
+export function subscribeSidekick(app: App, listener: Listener): () => void {
+  const group = listeners.get(app) ?? new Set<Listener>();
+  listeners.set(app, group);
+  const notify: Listener = (session) => {
+    try {
+      listener(session);
+    } catch (err) {
+      obs.error(err, { source: 'sidekick-subscriber' });
+    }
+  };
+  group.add(notify);
+  const current = sessions.get(app);
+  if (current) notify(current);
+  return () => {
+    group.delete(notify);
+  };
+}
+
+function publish(app: App, session: ActiveSidekick | null): void {
+  if (session) sessions.set(app, session);
+  else sessions.delete(app);
+  const group = listeners.get(app);
+  if (!group) return;
+  for (const notify of [...group]) {
+    if (sessions.get(app) !== (session ?? undefined)) break;
+    if (group.has(notify)) notify(session);
+  }
+}
 
 interface CapturedSimWorker {
   worker: Worker | null;
@@ -63,6 +102,7 @@ const flag: FeatureFlag = {
       ({ attachSidekick }) => {
         if (stopped) return;
         controller = attachSidekick(app, { simWorker });
+        if (controller.active) publish(app, { controller, simWorker });
       },
       (err: unknown) => {
         obs.error(err, { source: 'sidekick-flag' });
@@ -70,7 +110,9 @@ const flag: FeatureFlag = {
     );
 
     return () => {
+      if (stopped) return;
       stopped = true;
+      if (controller && sessions.get(app)?.controller === controller) publish(app, null);
       controller?.stop();
       controller = undefined;
     };
