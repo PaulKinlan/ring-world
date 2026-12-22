@@ -37,12 +37,17 @@ export function clampBuildingScale(scale: unknown): number {
 
 export function normalizeAuthorString(author: unknown): string | null {
   if (typeof author !== 'string') return null;
+  // Keep clean author IDs intact instead of allocating a string per character.
   let cleaned = '';
+  let start = 0;
   for (let i = 0; i < author.length; i++) {
     const code = author.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) cleaned += author[i];
+    if (code >= 0x20 && code !== 0x7f) continue;
+    cleaned += author.slice(start, i);
+    start = i + 1;
   }
-  const trimmed = cleaned.trim().slice(0, BUILDING_MAX_AUTHOR_LEN);
+  const text = start === 0 ? author : cleaned + author.slice(start);
+  const trimmed = text.trim().slice(0, BUILDING_MAX_AUTHOR_LEN);
   if (trimmed.length === 0 || FORBIDDEN_AUTHORS.has(trimmed)) return null;
   return trimmed;
 }

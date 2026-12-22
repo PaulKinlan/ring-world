@@ -720,6 +720,9 @@ describe('sim/building (#1370)', () => {
     expect(sanitizeBuildingAuthor(undefined)).toBe(BUILDING_AUTHOR_LOCAL);
     expect(sanitizeBuildingAuthor('__proto__')).toBe(BUILDING_AUTHOR_LOCAL);
     expect(sanitizeBuildingAuthor('  agent:builder\u0000 ')).toBe('agent:builder');
+    expect(sanitizeBuildingAuthor('agent:\u0000\u007fsidekick:\npilot')).toBe(
+      'agent:sidekick:pilot',
+    );
     expect(sanitizeBuildingAuthor('x'.repeat(100)).length).toBe(64);
     expect(sanitizeBuildingAuthorKind('agent')).toBe('agent');
     expect(sanitizeBuildingAuthorKind('human')).toBe('human');
