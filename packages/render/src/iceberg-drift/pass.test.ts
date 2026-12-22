@@ -97,7 +97,7 @@ describe('IcebergDriftPass (Node unit, ?flags=iceberg-drift)', () => {
       expect(freeboardM).toBeLessThanOrEqual(14);
     }
 
-    // Warm-frame pack CPU budget < 0.05 ms real (10 ms generous shared-CI cap).
+    // Warm-frame pack CPU budget < 0.05 ms real; Rule-9 10x cap = 0.5 ms.
     const m = await measureBudget(
       () => packIcebergDriftInto(ring, viewWarm, deepOcean, cache, outB, res),
       { rounds: 20, warmups: 5, pauseMs: 2 },
@@ -105,7 +105,7 @@ describe('IcebergDriftPass (Node unit, ?flags=iceberg-drift)', () => {
     console.info(
       `[iceberg-drift/node] packIcebergDriftInto warm: normalised=${m.normalisedMs.toFixed(4)}ms rawMedian=${m.ms.toFixed(4)}ms factor=${m.runnerFactor.toFixed(2)}`,
     );
-    expect(m.normalisedMs).toBeLessThan(10);
+    expect(m.normalisedMs).toBeLessThan(0.5);
   });
 
   it('produces full uncollapsed PRNG spread for freeboardM, phase01, jitterU, shelfDepthM, and ridgeSeed (#2877)', () => {

@@ -328,7 +328,7 @@ describe('LagoonShaftsPass (WebGPU, ?flags=lagoon-shafts)', () => {
     if (timestampsSupported && hist.count > 0) {
       const p50 = hist.percentile(0.5);
       const p95 = hist.percentile(0.95);
-      // Real budget: <= 0.15 ms standalone 1080p (<= 0.08 ms coalesced) on hardware GPU; Rule-9 10x CI cap = 1.50 ms HW / 25.0 ms SwiftShader.
+      // Real budget: <= 0.15 ms standalone 1080p (<= 0.08 ms coalesced) on hardware GPU; Rule-9 10x CI cap = 1.50 ms on hardware GPUs.
       console.info(
         `gpu.lagoon-shafts ${isSoftware ? '320x180' : '1080p'} high (f16=${stats.usedF16}, sw=${isSoftware}, drawn=${stats.visibleCount}, calls=${stats.drawCalls}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );

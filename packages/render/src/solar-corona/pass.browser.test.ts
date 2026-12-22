@@ -302,7 +302,7 @@ describe('SolarCoronaPass (WebGPU browser, ?flags=solar-corona)', () => {
         { rounds: 8, warmups: 2, pauseMs: 5 },
       );
 
-      const capMs = isSoftware ? 50.0 : 2.5;
+      const capMs = 2.5;
       console.info(
         `[solar-corona] 1080p high warm encode: normalised=${budget.normalisedMs.toFixed(3)} ms, f16=${pass.usedF16}, totality=${pass.lastTotalityStrength.toFixed(2)}, diamond=${pass.lastDiamondStrength.toFixed(2)}, software=${isSoftware}, cap=${capMs} ms`,
       );

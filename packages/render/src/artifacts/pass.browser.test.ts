@@ -304,7 +304,7 @@ describe('ArtifactsPass (WebGPU, Refs #194)', () => {
     const m = await measureBudget(() => {
       r.frame();
     });
-    const budgetCapMs = isSoftware ? 50.0 : 3.0; // real target < 0.30 ms; 10x CI cap = 3.0 ms
+    const budgetCapMs = 3.0; // real target < 0.30 ms; 10x CI cap = 3.0 ms
     console.log(
       `[render-artifacts] 64-instance frame best=${m.ms.toFixed(3)} ms norm=${m.normalisedMs.toFixed(3)} ms (factor=${m.runnerFactor.toFixed(2)} f16=${pass.usingF16} sw=${isSoftware} cap=${budgetCapMs} ms)`,
     );

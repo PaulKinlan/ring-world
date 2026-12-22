@@ -274,6 +274,6 @@ describe('canyon-shimmer WebGPU browser tests', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastCacheHit).toBe(true);
     expect(pass.lastProbes).toBe(0);
-    expect(normalisedPerFrameMs).toBeLessThan(software ? 25.0 : 1.0);
+    expect(normalisedPerFrameMs).toBeLessThan(1.0);
   });
 });
