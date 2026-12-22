@@ -29,6 +29,8 @@ export interface Env {
   TELEMETRY_DB?: D1Database;
   /** Optional dedicated D1 database for `/_/w/` shared-world, moderation, and push ops; falls back to `OBS_DB`. */
   WORLD_DB?: D1Database;
+  /** Private blueprint versions only. No public URL or inline D1 fallback. */
+  BLUEPRINTS_BUCKET?: R2Bucket & { delete(key: string): Promise<void> };
   /** Optional R2 bucket for shared-world Echo-Stone audio clips; falls back to D1 `echo_stone_audio.blob`. */
   ECHO_AUDIO_BUCKET?: R2Bucket;
   /** Optional R2 bucket for Ring of the Day offered postcards; falls back to D1 `day_atlas_postcard_blobs.blob`. */

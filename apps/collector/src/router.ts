@@ -1,5 +1,6 @@
 // Request routing for the collector Worker (plan section 10).
 import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
+import { handleBlueprints, isBlueprintPath } from './blueprints/route.ts';
 import { isDayAtlasPath } from './day-atlas/path.ts';
 import {
   appendEarlyHintLinks,
@@ -382,6 +383,7 @@ export async function route(request: Request, env: Env): Promise<Response> {
     return handleRingRepairs(request, env);
   }
   if (pathname.startsWith('/_/')) {
+    if (isBlueprintPath(pathname)) return handleBlueprints(request, env);
     if (pathname === '/_/sidekick/build' || pathname === '/_/sidekick/build/warm') {
       const { handleBuildBrain } = await import('./build-brain/index.ts');
       return handleBuildBrain(request, env);
