@@ -176,7 +176,9 @@ export class SidekickBuildQueue {
     if (!isValidSidekickIdentifier(req.taskId)) return { ok: false, reason: 'missing-task-id' };
     const author = formatSidekickBuildAuthor(req.ownerId, req.id);
     if (!author) return { ok: false, reason: 'invalid-author' };
-    if (this.#active?.id === req.id || this.#pending.some((j) => j.id === req.id)) {
+    // Accepted jobs own their rollback author for the session. Immediate rejections have no behaviour.
+    const previous = this.#history.get(req.id);
+    if (previous && 'behaviour' in previous) {
       return { ok: false, reason: 'duplicate-job' };
     }
     if (this.#pending.length >= SIDEKICK_BUILD_MAX_QUEUE) {
