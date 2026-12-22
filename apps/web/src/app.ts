@@ -51,6 +51,7 @@ import {
   saveQualityPreset,
   scaledCanvasSizeForPreset,
 } from './quality.ts';
+import { sendSimRing } from './ring-real-time/sim-ring.ts';
 import { realGen0Host, seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
 import { createTrustedModuleWorker } from './skeleton/trusted-types.ts';
@@ -184,6 +185,9 @@ export interface App {
   readonly dev: boolean;
   /** True when the ring keeps real time (`AppOptions.ringRealTime`, design 61). */
   readonly ringRealTime?: boolean;
+  /** Unix milliseconds for ring time, calibrated to the server in shared worlds. */
+  readonly ringNowMs?: () => number;
+  setServerOffsetMs?(offsetMs: number): void;
   /** The address the page was opened at, corrected; then the latest written one. */
   readonly address: WorldAddress;
   readonly spec: RingSpec | undefined;
@@ -561,10 +565,13 @@ export function startApp(opts: AppOptions): App {
 
   let sendCameraFov: ((fovDeg: number) => void) | undefined;
   const initialFovDeg = readSavedCameraFovDeg();
+  let serverOffsetMs = 0;
   const app = {
     hub,
     dev,
     ringRealTime: opts.ringRealTime === true,
+    ringNowMs: () => Date.now() + serverOffsetMs,
+    setServerOffsetMs: undefined as App['setServerOffsetMs'],
     address: { ring: '', overrides: {}, flags: [] } as WorldAddress,
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
@@ -1015,6 +1022,13 @@ export function startApp(opts: AppOptions): App {
       });
       const simWorker = workers('sim', 0);
       live.push(simWorker);
+      if (app.ringRealTime) {
+        app.setServerOffsetMs = (offsetMs) => {
+          if (stopped) return;
+          serverOffsetMs = offsetMs;
+          simWorker.postMessage({ __arcwardServerOffsetMs: offsetMs });
+        };
+      }
       const onSimError = onWorkerError('sim');
       simWorker.addEventListener('error', onSimError);
       stops.push(() => simWorker.removeEventListener('error', onSimError));
@@ -1057,38 +1071,16 @@ export function startApp(opts: AppOptions): App {
           timeS,
           mode: app.flags.includes('fly') ? 'fly' : 'walk',
         };
-        const setRing: MainToSim = {
-          v: 1,
-          type: 'setRing',
-          spec: activeSpec,
-          spawn: p.pos,
-          look: p.look,
-        };
-        // sim's player controller places the eye on the ground when the link has no altitude.
-        if (p.altM !== undefined) setRing.altM = p.altM;
-        sim.send(setRing);
-        if (opts.ringRealTime === true) {
-          // Ring time (61): the ring is at now; a time in the link is a preview of it.
-          sim.send({ v: 1, type: 'setClockMode', mode: 'real', nowMs: Date.now() });
-          if (app.address.t !== undefined) sim.send({ v: 1, type: 'setTime', timeS });
-        } else {
-          sim.send({ v: 1, type: 'setTime', timeS });
-        }
+        sendSimRing(sim, activeSpec, p.pos, p.look, p.altM, {
+          ...(app.ringRealTime ? { nowMs: app.ringNowMs() } : {}),
+          ...(!app.ringRealTime || app.address.t !== undefined ? { timeS } : {}),
+        });
       };
       sendRingUpdate = (next: AppRingUpdate) => {
         if (stopped) return;
         render.send({ v: 1, type: 'setRing', spec: next.spec });
-        const simMsg: Extract<MainToSim, { type: 'setRing' }> = {
-          v: 1,
-          type: 'setRing',
-          spec: next.spec,
-          spawn: next.spawn,
-          look: [next.look[0], next.look[1]],
-        };
-        if (next.altM !== undefined) simMsg.altM = next.altM;
-        sim.send(simMsg);
-        // In ring time (61) the sim keeps the clock: a new ring is at its own now.
-        if (opts.ringRealTime !== true) sim.send({ v: 1, type: 'setTime', timeS: next.timeS });
+        const clock = app.ringRealTime ? {} : { timeS: next.timeS };
+        sendSimRing(sim, next.spec, next.spawn, next.look, next.altM, clock);
       };
       stops.push(() => {
         sendRingUpdate = undefined;
