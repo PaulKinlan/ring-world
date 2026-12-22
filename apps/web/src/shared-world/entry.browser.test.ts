@@ -74,7 +74,7 @@ afterEach(() => {
 });
 
 describe('shared-world entry browser checks (#5909)', () => {
-  it('stays zero-network on /r/, reveals directory explorer count on open, preserves place/look/time, supports 1-click Back to solo, and clears HUD on 1440x900 + phone landscape', async () => {
+  it('stays zero-network on /r/, reveals directory explorer count on open, preserves place/look, supports 1-click Back to solo, and clears HUD on 1440x900 + phone landscape', async () => {
     const { app, sector } = makeBrowserApp({
       ring: 'amber-hollow',
       shared: false,
@@ -248,7 +248,8 @@ describe('shared-world entry browser checks (#5909)', () => {
       expect(parsedShared.sector).toBe(sector);
       expect(parsedShared.x).toBeCloseTo(expectedFromView.x ?? 0, 2);
       expect(parsedShared.y).toBeCloseTo(expectedFromView.y ?? 0, 2);
-      expect(parsedShared.t).toBeCloseTo(0.625, 2);
+      // A shared world has one sky, so the time of day does not come along.
+      expect(parsedShared.t).toBeUndefined();
       expect(parsedShared.look?.[0]).toBeCloseTo(145, 0);
       expect(parsedShared.look?.[1]).toBeCloseTo(10, 0);
     }
