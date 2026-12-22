@@ -24,7 +24,13 @@ All in a cloud container with a software GPU. No real GPU has seen this.
 
 - A teleport ends a `followPath` without `pathDone`. The independent review found that a jump elsewhere in mid-flight left the page hidden and let Escape pull the player back. The page now checks each 100 ms that the player is still on the path (`isOnPath`) and lets go if not.
 
+## Earned, and on by default
+
+- Paul chose "Turn it on, but it must be earned". Three landmarks stood at, on any ring (`earn.ts`), read from the survey atlas. The sim records them under the new flag `atlas-reach`.
+- Run in the game with default flags: the line on looking up, a walk of 135 m to the first landmark, jumps to two more, the flight offered, and still offered after a reload.
+- Measured in Node in the container: walking, the lookup takes 0 to 12 ms every 350 m after the first (13 to 154 ms, once, at start). At 200 km a tick near the ground it took 20 to 70 ms, so it is now skipped above 240 m/s.
+- The page hides everything else while the ring's name shows, so the line waits for it.
+
 ## Left unfinished
 
 - A look on a real GPU.
-- Turning it on by default (Paul's choice, and the default-on flag count is at its cap of 73).

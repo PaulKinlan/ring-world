@@ -1,12 +1,20 @@
 # 80. Fly along the arch
 
-Status: **built behind `?flags=arch-flight`, off by default; not yet seen on a real GPU.** Paul asked on 2026-12-22 for experiences that make Arcward "incredibly compelling and delightful" and said he wants all four that were offered. This is one of them: "point at any place overhead and fly there in one unbroken move, then look up to see where you started."
+Status: **on by default, earned by walking to three landmarks (`?flags=no-arch-flight` switches it off); not yet seen on a real GPU.** Paul asked on 2026-12-22 for experiences that make Arcward "incredibly compelling and delightful" and said he wants all four that were offered. This is one of them: "point at any place overhead and fly there in one unbroken move, then look up to see where you started."
 
 ## What the player gets
 
 You look up at the arch. Under the crosshair it says where that is: "Hold · Fly to Blue shelf, 21,543 km away · 08:23 there, day". You hold E and the ground drops away. The land you were standing on becomes a coast, then a ribbon. You cross the inside of the ring, the ribbon turns under you, and the place you pointed at grows into hills. You land on your feet. Then the camera turns and tilts up, and there is a small gold ring on the far side of the sky: "You started there, 21,543 km away." Look at it and hold E again, and you fly back to the exact spot.
 
 It needs no menu and adds nothing to the screen until you look up.
+
+## How it is earned
+
+The first time a player looks up at the arch, one line says: "Walk to 3 landmarks and you can fly up there. The nearest is 130 m behind you." A gold ring marks that landmark. When they stand at it the line says "You found the Dozol Kovor Watch. 2 more and you can fly to the arch", and the ring moves to the next. The third opens the flight, on every ring, for good (decision `2026-12-22-arch-flight-is-earned`).
+
+The line stays for 8 seconds and comes back at most once a minute, only while the player is looking up. It waits for the ring's name to leave the screen on arrival.
+
+The sim records landmarks in the survey atlas (flag `atlas-reach`), and the page counts the ones stood at in the saved atlases of every ring. The sim looks for landmarks only below 240 m/s, because at speed it would meet a new sector every few ticks at 20 to 70 ms each.
 
 ## How it works
 
@@ -31,7 +39,7 @@ Each has a default that stands unless Paul says otherwise.
 
 | Id | Choice | Default |
 | --- | --- | --- |
-| AF1 | Must a place be surveyed or unlocked before you can fly there | No. The unlock rule (`2026-12-08-explore-reward-survey-and-travel`) still holds for fast travel and transit; see `2026-12-22-arch-flight-needs-no-unlock` |
+| AF1 | Must a place be surveyed or unlocked before you can fly there | The player must have stood at three landmarks, on any ring. After that, any place (decided: `2026-12-22-arch-flight-is-earned`) |
 | AF2 | Is the flight offered while riding a craft | No, only on foot or in free flight |
 | AF3 | Does a flight count toward a first lap | It counts as `other`, like fast travel (design 53, FL1) |
 
