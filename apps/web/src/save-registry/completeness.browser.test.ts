@@ -79,10 +79,13 @@ describe('everything the running game stores is registered', () => {
   it('boots the default page and checks what it wrote', async () => {
     const before = new Set((await observeBrowserStorage()).map((o) => `${o.area}\n${o.name}`));
     const page = boot(state, []);
-    // A first frame where the machine can draw one; either way give the stores time to
-    // open, then let them flush the way a closing tab would.
-    await until(() => page.views.length > 0 || undefined, 25_000, 'a first view').catch(() => {});
-    await sleep(1_500);
+    // The first sim view and the lazy store opens can arrive in either order.
+    await until(
+      () => page.views.length > 0 && (used.length > 0 || opfsCalls.length > 0),
+      25_000,
+      'a first sim view and a browser storage write or open',
+    );
+    // Let closing-tab handlers flush before listing worker storage.
     window.dispatchEvent(new Event('pagehide'));
     await sleep(500);
 
