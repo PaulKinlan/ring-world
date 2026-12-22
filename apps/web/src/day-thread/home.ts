@@ -63,7 +63,7 @@ export const cameHome = (): boolean => arrivedHome;
 /** Moves the page's address from the front page to the player's home, before the game reads it. */
 export function goHome(loc: Location = location, hist: History = history): void {
   const flags = parseFlags(loc.search);
-  if (flags.has('no-day-thread') || flags.has('-day-thread')) return;
+  if (['no-', '-'].some((off) => flags.has(`${off}day-thread`))) return;
   const saved = localStorage.getItem(DAY_THREAD_STORAGE_KEY);
   const home = homeFromFrontPage(stripBase(loc.pathname), loc.search, saved, Date.now());
   if (!home) return;

@@ -106,6 +106,7 @@ describe('where the front page leads', () => {
       return seen;
     };
     expect(visit('?flags=no-day-thread')).toEqual([]);
+    expect(visit('?flags=-day-thread')).toEqual([]);
     expect(visit('')).toEqual([fire.path]);
     vi.unstubAllGlobals();
   });
