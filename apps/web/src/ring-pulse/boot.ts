@@ -19,7 +19,7 @@ export interface RingPulseController {
   stop(): void;
 }
 
-export interface AttachRingPulseOptions {
+interface AttachRingPulseOptions {
   readonly doc?: Document;
   readonly port?: MessagePort | null;
   readonly playSound?: typeof playPulseSound;

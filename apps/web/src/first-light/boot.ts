@@ -34,6 +34,8 @@ import {
   pickFirstLightTarget,
 } from './sequence.ts';
 
+export { attachArrivalTitle } from './title.ts';
+
 /** CustomEvent name dispatched on `window` whenever First Light progress updates. */
 export const FIRST_LIGHT_EVENT = 'arcward:first-light';
 

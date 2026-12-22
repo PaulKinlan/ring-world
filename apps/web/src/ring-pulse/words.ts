@@ -21,7 +21,7 @@ export function speedWords({ realS, playS }: RingPulseTiming): string {
   return 'Shown at its true speed.';
 }
 
-export interface PulseLine {
+interface PulseLine {
   /** Seconds after the light leaves. */
   readonly atS: number;
   readonly forS: number;

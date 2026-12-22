@@ -35,7 +35,7 @@ const flag: FeatureFlag = {
     };
     const onUserInput = (e: Event) => {
       // The tap that opens the game on a phone is not yet play.
-      if (e.target instanceof Element && e.target.closest('.aw-mobile-start')) return;
+      if ((e.target as Element | null)?.closest?.('.aw-mobile-start')) return;
       userActed = true;
       removeInputListeners();
     };
@@ -46,12 +46,8 @@ const flag: FeatureFlag = {
 
     mountLazyFlag(
       async () => {
-        const [boot, arrival] = await Promise.all([
-          import('../first-light/boot.ts'),
-          import('../first-light/title.ts'),
-          app.ringReady,
-        ]);
-        return { ...boot, ...arrival };
+        const [mod] = await Promise.all([import('../first-light/boot.ts'), app.ringReady]);
+        return mod;
       },
       ({ attachFirstLight, attachArrivalTitle, FIRST_LIGHT_EVENT }) => {
         if (stopped) {

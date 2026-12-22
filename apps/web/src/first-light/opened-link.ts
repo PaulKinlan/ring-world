@@ -3,7 +3,7 @@
 import { parseAddress } from '@arcward/address';
 import type { WorldAddress } from '@arcward/core';
 
-export interface OpenedLink {
+interface OpenedLink {
   readonly time: boolean;
   readonly place: boolean;
   readonly look: boolean;

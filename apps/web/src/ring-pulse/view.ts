@@ -33,7 +33,7 @@ const CSS = `
 }
 `;
 
-export interface RingPulseView {
+interface RingPulseView {
   /** Shows a line, or fades the current one out. */
   say(text: string | null): void;
   offer(shown: boolean): void;

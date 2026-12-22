@@ -912,7 +912,7 @@ describe('non-blocking boot.started & app.ringReady synchronization (#6618)', ()
   });
 
   it('skips first-light arrival teleport when user keydown occurs before mount completes (#6618)', async () => {
-    const keyListeners = new Set<() => void>();
+    const keyListeners = new Set<(e: Event) => void>();
     const prevWin = (globalThis as { window?: unknown }).window;
     Object.defineProperty(globalThis, 'window', {
       value: {
@@ -956,7 +956,7 @@ describe('non-blocking boot.started & app.ringReady synchronization (#6618)', ()
       const detach = firstLightFlag.apply?.(stubApp);
       // Simulate player pressing KeyW while ringReady / lazy mount is pending.
       expect(keyListeners.size).toBe(1);
-      for (const fn of [...keyListeners]) fn();
+      for (const fn of [...keyListeners]) fn(new Event('keydown'));
       expect(keyListeners.size).toBe(0);
 
       resolveRingReady();

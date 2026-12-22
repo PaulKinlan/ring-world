@@ -4,7 +4,7 @@ import { PASS_ORDER } from '@arcward/core';
 /** Feature flag (`?flags=ring-pulse`). */
 export const RING_PULSE_FLAG = 'ring-pulse';
 /** After the atmosphere, clouds and signal fires, before the resolve; an order no other pass uses. */
-export const RING_PULSE_PASS_ORDER = PASS_ORDER.clouds + 91;
+export const RING_PULSE_PASS_ORDER = PASS_ORDER.clouds + 92;
 /** Quads along each half of the ring. */
 export const RING_PULSE_SEGMENTS = 256;
 /**

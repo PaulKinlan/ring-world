@@ -4,10 +4,10 @@ import type { RingSpec } from '@arcward/core';
 import { dayLengthS } from '@arcward/light';
 import type { App } from '../app.ts';
 import { isCleanViewActive } from '../keyboard-guards.ts';
-import { ringTitle } from '../ring-of-the-day/model.ts';
 import { openedLink } from './opened-link.ts';
+import { ringTitle } from './ring-title.ts';
 
-export const ARRIVING_CLASS = 'aw-arriving';
+const ARRIVING_CLASS = 'aw-arriving';
 const STYLE_ID = 'aw-arrival-style';
 /** How long the name stays before it leaves by itself. */
 export const ARRIVAL_HOLD_MS = 6500;
@@ -17,17 +17,15 @@ const ENDING_INPUT = ['keydown', 'pointerdown', 'wheel'] as const;
 // The telemetry notice, alerts and dialogs are never held back.
 const CSS = `
 html.${ARRIVING_CLASS} .aw-ui .aw-panel:not(.aw-p-telemetry-notice, :has([role="alert"])),
-html.${ARRIVING_CLASS} body > :not(canvas, #arcward-ui, #boot-message, .aw-arrival, dialog, [role="alert"], [role="alertdialog"], [role="dialog"], [aria-modal="true"]) {
-  opacity: 0; transition: opacity ${FADE_MS}ms ease;
+html.${ARRIVING_CLASS} body > :not(canvas, #arcward-ui, #boot-message, .aw-arrival, dialog, [role="alert"], [role="alertdialog"], [role="dialog"]) {
+  opacity: 0;
 }
-html[data-aw-arrived] .aw-ui .aw-panel, html[data-aw-arrived] .aw-first-light { transition: opacity ${FADE_MS}ms ease; }
 .aw-arrival {
   position: fixed; left: 50%; top: 66dvh; transform: translateX(-50%); z-index: var(--aw-z-hud-pill, 15);
   width: max-content; max-width: calc(100dvw - 40px); text-align: center; pointer-events: none;
   color: #fff; text-shadow: 0 0 2px rgba(0,0,0,0.55), 0 2px 22px rgba(0,0,0,0.6);
-  animation: aw-arrival-in 1800ms ease-out both; transition: opacity ${FADE_MS}ms ease;
 }
-.aw-arrival[data-leaving] { opacity: 0; animation: none; }
+.aw-arrival[data-leaving] { opacity: 0; }
 .aw-arrival strong {
   display: block; font: 300 clamp(30px, 5.4vw, 76px)/1.1 system-ui, -apple-system, sans-serif;
   letter-spacing: 0.04em; text-wrap: balance;
@@ -35,8 +33,9 @@ html[data-aw-arrived] .aw-ui .aw-panel, html[data-aw-arrived] .aw-first-light { 
 .aw-arrival span { display: block; margin-top: 12px; font: 400 clamp(14px, 1.4vw, 18px)/1.4 system-ui, -apple-system, sans-serif; }
 html.aw-clean .aw-arrival, body.aw-clean .aw-arrival, .aw-clean .aw-arrival, body:has(.aw-ui.aw-clean) .aw-arrival { display: none; }
 @keyframes aw-arrival-in { from { opacity: 0; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  .aw-arrival, html.${ARRIVING_CLASS} body *, html[data-aw-arrived] body * { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: no-preference) {
+  .aw-arrival, html:is(.${ARRIVING_CLASS}, [data-aw-arrived]) :is(.aw-panel, .aw-first-light) { transition: opacity ${FADE_MS}ms ease; }
+  .aw-arrival:not([data-leaving]) { animation: aw-arrival-in 1800ms ease-out both; }
 }
 @media (forced-colors: active) { .aw-arrival { background: Canvas; color: CanvasText; text-shadow: none; padding: 8px 16px; } }
 `;
@@ -65,7 +64,7 @@ export interface ArrivalTitle {
 }
 
 /** Shows the ring's name and holds the panels back until it leaves. */
-export function showArrivalTitle(doc: Document, spec: RingSpec): ArrivalTitle {
+function showArrivalTitle(doc: Document, spec: RingSpec): ArrivalTitle {
   const win = doc.defaultView;
   const root = doc.documentElement;
   const style = doc.createElement('style');
@@ -122,14 +121,14 @@ export function attachArrivalTitle(
   app: Pick<App, 'spec' | 'address' | 'onRingChange'>,
   startEvent: string,
   hasActed: () => boolean,
-  doc: Document = document,
+  doc = typeof document === 'undefined' ? undefined : document,
 ): ArrivalTitle {
-  const win = doc.defaultView;
+  const win = doc?.defaultView;
   const link = openedLink(win, app.address);
   const fresh = !link.time && !link.place && !link.look;
   let title: ArrivalTitle | undefined;
   const start = (): void => {
-    if (!fresh || !app.spec || hasActed() || isCleanViewActive(doc)) return;
+    if (!doc || !fresh || !app.spec || hasActed() || isCleanViewActive(doc)) return;
     title = showArrivalTitle(doc, app.spec);
   };
   win?.addEventListener(startEvent, start, { once: true });
