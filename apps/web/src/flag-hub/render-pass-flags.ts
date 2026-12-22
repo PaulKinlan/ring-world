@@ -86,6 +86,7 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['rim-lightning', 'rim-lightning'],
   ['rim-spires', 'rim-spires'],
   ['rim-wall-plumes', 'rim-wall-plumes'],
+  ['ring-pulse', 'ring-pulse'],
   ['river-dragonflies', 'river-dragonflies'],
   ['river-rapids', 'river-rapids'],
   ['salt-mirage', 'salt-mirage'],

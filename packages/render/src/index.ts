@@ -360,24 +360,8 @@ export {
   type RimLaunchOverride,
   type RimLaunchSkipReason,
 } from './rim-launch-plumes/types.ts';
-export {
-  buildRimWallPlumesShaderWgsl,
-  createRimWallPlumesPass,
-  RIM_WALL_PLUMES_SHADER_F16_WGSL,
-  RIM_WALL_PLUMES_SHADER_WGSL,
-  type RimWallPlumesDebugOverride,
-  RimWallPlumesPass,
-  type RimWallPlumesPassOptions,
-} from './rim-wall-plumes/pass.ts';
-export {
-  RIM_WALL_PLUMES_FLAG,
-  RIM_WALL_PLUMES_HDR_CAP,
-  RIM_WALL_PLUMES_PASS_ORDER,
-  type RimWallPlumesHabitatMode,
-  type RimWallPlumesPackOptions,
-  type RimWallPlumesPassStats,
-  type RimWallPlumesSkipReason,
-} from './rim-wall-plumes/types.ts';
+export * from './rim-wall-plumes/public.ts';
+export * from './ring-pulse/public.ts';
 export {
   SEASON_DRY_MAX,
   SEASON_LOOK_WGSL,

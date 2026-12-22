@@ -1,3 +1,5 @@
+import type { RingPos } from '../coords.ts';
+import type { RingKey } from '../ring-spec.ts';
 import type { SidekickAddress, SidekickRef } from '../sidekick.ts';
 
 /** Design 77 §3. Match the sim building grid and catalogue without importing layer 1. */
@@ -93,10 +95,25 @@ export type SidekickBuildJobMessage = {
   job: Pick<BuildJob, 'id' | 'taskId' | 'ownerId' | 'sidekick'>;
   step: Extract<BuildStep, { kind: 'place' | 'modify' }>;
 };
-export type SidekickJobStateMessage = { v: 1; type: 'sidekickJobState' } & Omit<
-  BuildJob,
-  'request'
->;
+
+/** Design 77 §7. One sim commit delta, with the same identity as its enclosing state.
+ * Only accept from the trusted sim for the current session, task, job and ring.
+ */
+export interface SidekickPlacementReceipt
+  extends Pick<BuildJob, 'id' | 'taskId' | 'ownerId' | 'sidekick'> {
+  readonly ringKey: RingKey;
+  /** Newly live parts only. Unique building ids and bounding spheres in ring metres. */
+  readonly parts: readonly (RingPos & { readonly partId: number; readonly radius: number })[];
+  /** Invalidate these ids on this ring even if placed by an earlier job. */
+  readonly removedPartIds: readonly number[];
+}
+
+export type SidekickJobStateMessage = {
+  v: 1;
+  type: 'sidekickJobState';
+  /** Apply once in delivery order. Progress counts alone never authorize capture. */
+  readonly receipt?: SidekickPlacementReceipt;
+} & Omit<BuildJob, 'request'>;
 export type SidekickJobStopMessage = {
   v: 1;
   type: 'sidekickJobStop';
