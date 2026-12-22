@@ -4,6 +4,7 @@ import {
   type SidekickJobStateMessage,
   type SimToMain,
   VIEW_SNAPSHOT_BYTES,
+  type WorkerScope,
 } from '@arcward/core';
 import { flushAll, stopObs } from '@arcward/obs';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
@@ -25,15 +26,19 @@ it('rejects an unprompted shared build, throttles the owner and isolates the nex
     onReady = resolve;
   });
   const states: SidekickJobStateMessage[] = [];
-  const scope = Object.assign(new EventTarget(), {
+  const events = new EventTarget();
+  const scope: WorkerScope = {
     crossOriginIsolated: true,
+    addEventListener(type, listener) {
+      events.addEventListener(type, listener as EventListener);
+    },
     postMessage(data: unknown) {
       const message = data as SimToMain;
       if (message.type === 'ready') onReady();
       if (message.type === 'sidekickJobState') states.push(message);
     },
-  });
-  const send = (data: unknown) => scope.dispatchEvent(new MessageEvent('message', { data }));
+  };
+  const send = (data: unknown) => events.dispatchEvent(new MessageEvent('message', { data }));
   const snapshots = new MessageChannel();
   const obs = new MessageChannel();
   const handle = startSimWorker(scope);
