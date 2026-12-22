@@ -2,7 +2,8 @@ import { fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
-import { aimAtArch, describeAim, placeName, planLanding, projectToScreen } from './aim.ts';
+import { aimAtArch, describeAim, placeName, projectToScreen } from './aim.ts';
+import { planLanding } from './landing.ts';
 import { angleBetween, directionTo, lookAlong } from './path.ts';
 
 const spec: RingSpec = ringSpecFromName('amber-hollow').spec;

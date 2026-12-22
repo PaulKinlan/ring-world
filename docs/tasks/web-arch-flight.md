@@ -24,7 +24,7 @@ A player who has walked to three landmarks and looks up at the arch can hold E a
 
 - `planArchFlight(spec, from, fromLook, to, groundFromM, groundToM)`: the flight as keyframes.
 - `attachArchFlight(app)`: the offer, the flight and the look back.
-- `watchLandmarks(app, onReached)`, `nextLandmark(spec, ctx, eye, log)`: what earns the flight.
+- `watchLandmarks(app, onReached)`, `nextLandmark(spec, features, eye, log)`: what earns the flight.
 - Flag file `apps/web/src/flags/web-arch-flight.ts` registering `arch-flight`.
 
 ## Steps
