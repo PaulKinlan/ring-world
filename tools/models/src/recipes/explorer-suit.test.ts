@@ -113,7 +113,7 @@ describe('Wave 44-B Explorer Suit sculpt & PBR relief recipe (#5874)', () => {
     };
     expect(promptDoc.id).toBe(EXPLORER_SUIT_MODEL_ID);
     expect(promptDoc.prompt).toBe(EXPLORER_RELIEF_PROMPT);
-  });
+  }, 60_000); // Generates a full-size relief plate: about 3 s on an idle core.
 
   it('keeps checked-in assets/models/explorer/** synchronized with deterministic recipe output', () => {
     const dir = join(REPO_ROOT, 'assets/models/explorer');

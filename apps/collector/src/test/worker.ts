@@ -1,15 +1,21 @@
 // Test harness: runs the real Worker in the local Workers runtime (wrangler's
 // unstable_startWorker), with the real wrangler.jsonc, a temporary assets folder and a
-// fresh local D1 database migrated with `wrangler d1 migrations apply --local`.
+// fresh local D1 database migrated through Wrangler's local D1 binding.
 // Tests read the database the way `pnpm logs` will: straight from the SQLite file.
-import { execFile } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { unstable_startWorker } from 'wrangler';
 import {
   createAsyncSerializer,
@@ -21,13 +27,12 @@ import {
   runWithTransientRetry,
 } from './d1-template.ts';
 import { D1_TEMPLATE_ROOT_ENV } from './global-setup.ts';
+import { applyLocalD1Migrations } from './local-migrations.ts';
 
-const run = promisify(execFile);
 const serializeWorkerStart = createAsyncSerializer();
 const here = dirname(fileURLToPath(import.meta.url));
 export const packageDir = join(here, '..', '..');
 const config = join(packageDir, 'wrangler.jsonc');
-const wranglerBin = join(packageDir, '..', '..', 'node_modules', '.bin', 'wrangler');
 
 export const INDEX_HTML =
   '<!doctype html><head><title>arcward test index</title><link rel="modulepreload" crossorigin href="/assets/main-Ab12Cd34.js"></head><body></body>';
@@ -40,28 +45,20 @@ export interface TestWorker {
   dispose(): Promise<void>;
 }
 
-async function applyLocalD1Migrations(targetStateDir: string): Promise<void> {
-  await run(
-    wranglerBin,
-    ['d1', 'migrations', 'apply', 'OBS_DB', '--local', '--persist-to', targetStateDir],
-    {
-      cwd: packageDir,
-      env: {
-        ...process.env,
-        CI: '1',
-        WRANGLER_SEND_METRICS: 'false',
-        NO_UPDATE_NOTIFIER: '1',
-      },
-    },
-  );
-}
-
 export async function startTestWorker(
   vars: Record<string, string | undefined> = {},
 ): Promise<TestWorker> {
   const root = mkdtempSync(join(tmpdir(), 'arcward-collector-'));
   const cleanupRoot = registerEphemeralTempDir(root);
   let worker: Awaited<ReturnType<typeof unstable_startWorker>> | undefined;
+  const started = performance.now();
+  let phase = 'assets';
+  const progress = setInterval(() => {
+    console.warn(
+      `[collector] Worker startup: ${phase} after ${Math.round(performance.now() - started)}ms`,
+    );
+  }, 30_000);
+  progress.unref();
   try {
     const assets = join(root, 'dist');
     const state = join(root, 'state');
@@ -112,12 +109,16 @@ export async function startTestWorker(
       isolationMode: vars.ISOLATION_MODE === 'report-only' ? 'report-only' : 'enforce',
     });
 
+    phase = 'D1 template migration or lock wait';
     const templateRoot = process.env[D1_TEMPLATE_ROOT_ENV];
     if (templateRoot && existsSync(templateRoot)) {
       const templateState = await ensureMigratedD1Template(templateRoot, applyLocalD1Migrations);
       cpSync(templateState, state, { recursive: true });
     } else {
-      await runWithTransientRetry(() => applyLocalD1Migrations(state));
+      await runWithTransientRetry(() => {
+        rmSync(state, { recursive: true, force: true });
+        return applyLocalD1Migrations(state);
+      });
     }
 
     // wrangler.jsonc's top level is production (ENV=prod); tests run as local dev unless
@@ -126,8 +127,10 @@ export async function startTestWorker(
     for (const [k, v] of Object.entries({ ENV: 'dev', ...vars })) {
       if (v !== undefined) bindings[k] = { type: 'plain_text', value: v };
     }
+    phase = 'Worker start queue';
     worker = await serializeWorkerStart(() =>
       runWithTransientRetry(async () => {
+        phase = 'unstable_startWorker';
         const candidate = await unstable_startWorker({
           config,
           assets,
@@ -141,7 +144,14 @@ export async function startTestWorker(
           },
         });
         try {
+          phase = 'worker.ready';
           await awaitWithTimeout(candidate.ready, 25_000, 'worker.ready');
+          phase = 'worker.url';
+          const url = await candidate.url;
+          phase = 'loopback TCP';
+          await waitForLoopbackTcp(url);
+          phase = 'Worker and D1 health';
+          await checkWorkerHealth(url);
           return candidate;
         } catch (err) {
           await disposeWithTimeout(candidate, 5_000);
@@ -150,7 +160,6 @@ export async function startTestWorker(
       }),
     );
     const base = await worker.url;
-    await waitForLoopbackTcp(base);
 
     const dbDir = join(state, 'v3', 'd1', 'miniflare-D1DatabaseObject');
     const file = readdirSync(dbDir).find((f) => f.endsWith('.sqlite') && f !== 'metadata.sqlite');
@@ -176,7 +185,25 @@ export async function startTestWorker(
     if (worker) await disposeWithTimeout(worker, 5_000);
     cleanupRoot();
     throw err;
+  } finally {
+    clearInterval(progress);
   }
+}
+
+// Wrangler can accept TCP connections before workerd can serve a request.
+// Probe once per candidate so startup can recycle a stalled runtime before
+// the suite sends a non-replayable POST (#7414).
+export async function checkWorkerHealth(base: URL, fetchFn: typeof fetch = fetch): Promise<void> {
+  const response = await fetchFn(new URL('/_/health?db=1', base), {
+    method: 'HEAD',
+    redirect: 'manual',
+    headers: { connection: 'close' },
+    signal: AbortSignal.timeout(10_000),
+  }).catch((cause: unknown) => {
+    if (!isAttemptTimeoutError(cause)) throw cause;
+    throw new Error('ETIMEDOUT waiting for Worker and D1 health after 10000ms', { cause });
+  });
+  if (!response.ok) throw new Error(`Worker and D1 health returned HTTP ${response.status}`);
 }
 
 async function awaitWithTimeout<T>(

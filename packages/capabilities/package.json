@@ -17,6 +17,9 @@
     "test:node": "node ../../tools/check/src/run-vitest.ts run --passWithNoTests",
     "bench": "node ../../tools/check/src/run-vitest.ts bench --run --execArgv=--experimental-vm-modules"
   },
+  "dependencies": {
+    "@arcward/core": "workspace:*"
+  },
   "devDependencies": {
     "@arcward/perfkit": "workspace:*"
   }

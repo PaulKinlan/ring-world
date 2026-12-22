@@ -70,7 +70,10 @@ never mount)?** In Playwright, set `DEBUG=pw:browser` and check Chromium stderr 
 first loss. If `Could not find SharedImageBackingFactory` mentions `WebGPUSwapBufferProvider`,
 Chromium could not back the canvas. Relaunch with `webgpuLaunchOptions()` / `headlessGpuArgs()`
 instead of `--enable-unsafe-webgpu` alone, explicit `--use-angle=swiftshader`, or macOS
-`chromium_headless_shell`. The adapter may still say SwiftShader; the difference is
+`chromium_headless_shell`. Adding only `--enable-unsafe-swiftshader` on Linux is not enough:
+the first loss can say `A valid external Instance reference no longer exists` while retries
+say `destroyed` even without a worker call to `device.destroy()` (#7407).
+The adapter may still say SwiftShader; the difference is
 the presentation path. Note that `apps/web/src/skeleton/boot-gate.ts` intentionally defers
 post-first-paint flags (`sidekick`, etc.) until `app.firstFrame` and suppresses them on
 `render.fatal`, so a missing panel after early device losses is a consequence of the fatal
