@@ -8,7 +8,11 @@ vi.mock('../sidekick/boot.ts', () => ({ attachSidekick: attach }));
 it('shares one controller and its session worker before and after lazy boot, only for this App', async () => {
   const app = { spec: {} } as App;
   const simWorker = {} as Worker;
-  const boot = { workers: () => simWorker } as AppOptions;
+  const boot: AppOptions = {
+    canvas: {} as HTMLCanvasElement,
+    message: {} as HTMLElement,
+    workers: () => simWorker,
+  };
   const release = flag.configure?.(boot);
   boot.workers?.('sim', 0);
   const controller = { active: true, stop: vi.fn() };
