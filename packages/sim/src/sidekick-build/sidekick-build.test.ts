@@ -358,6 +358,31 @@ describe('sim-sidekick-build (#7194)', () => {
     expect(getSidekickBuildInstances(world).size).toBe(1);
   });
 
+  it('reserves an accepted job id after completion but allows retry after rejection', () => {
+    const world = makeWorld();
+    const address = { ownerId: OWNER, sidekick: SIDEKICK };
+    bindSidekickBuild(world, { ...address, featureSource: noFeatures });
+    const job = { ...address, id: 'same-job', blueprint: makeTowerBlueprint(1, 1, 1), at: anchor };
+    expect(enqueueSidekickBuild(world, { ...job, taskId: '' }).accepted).toBe(false);
+    expect(enqueueSidekickBuild(world, { ...job, taskId: 'task-A' }).accepted).toBe(true);
+    stepWorldSidekickBuild(world, DT);
+    const parts = drainSidekickBuildStates(world).flatMap((s) => s.receipt?.parts ?? []);
+    expect(parts).toHaveLength(1);
+    const duplicate = { ...job, taskId: 'task-B', at: { ...anchor, u: anchor.u + 10 } };
+    expect(enqueueSidekickBuild(world, duplicate)).toEqual({
+      accepted: false,
+      reason: 'duplicate-job',
+    });
+    expect(getSidekickBuildJobState(world, job.id)).toMatchObject({
+      phase: 'done',
+      taskId: 'task-A',
+    });
+    undoWorldSidekickBuildJob(world, { ...address, jobId: job.id });
+    expect(drainSidekickBuildStates(world).flatMap((s) => s.receipt ?? [])).toEqual([
+      expect.objectContaining({ taskId: 'task-A', removedPartIds: parts.map((p) => p.partId) }),
+    ]);
+  });
+
   it('does not release queued receipts or undo a previous ring after travel', () => {
     const world = makeWorld();
     const address = { ownerId: OWNER, sidekick: SIDEKICK };
@@ -449,6 +474,16 @@ describe('sim-sidekick-build (#7194)', () => {
       .filter((s) => s.id === 'job-stop')
       .flatMap((s) => s.receipt?.parts ?? []);
     expect(stopParts).toHaveLength(8);
+    expect(
+      enqueueSidekickBuild(world, {
+        id: 'job-stop',
+        taskId: 'another-task',
+        ownerId: OWNER,
+        sidekick: SIDEKICK,
+        blueprint: bp,
+        at: anchor,
+      }),
+    ).toEqual({ accepted: false, reason: 'duplicate-job' });
     // A rejected command with the same id cannot redirect undo receipts.
     expect(
       enqueueSidekickBuild(world, {
@@ -487,6 +522,7 @@ describe('sim-sidekick-build (#7194)', () => {
     expect(drainSidekickBuildStates(world).map((s) => s.receipt)).toEqual([
       expect.objectContaining({
         id: 'job-stop',
+        taskId: 'task-stop',
         ownerId: OWNER,
         sidekick: SIDEKICK,
         parts: [],
