@@ -1,8 +1,6 @@
 // Deterministic `build(blueprint, at)` and `modify(instance, step)` sidekick queue (#7194, design 77 §3).
 import type { RingPos, SidekickRef } from '@arcward/core';
 import {
-  type Blueprint,
-  type BuildJobPhase,
   isBuildStep,
   type SidekickBuildJobMessage,
   type SidekickJobStateMessage,
@@ -22,6 +20,7 @@ import type { BuildingPartRecord, BuildingPlaceRequest } from '../building/types
 import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { isValidSidekickIdentifier } from '../sidekick-terraform/undo.ts';
+import { type QueuedBuildJob, type Refinement, resolveRefinement, waitingJob } from './jobs.ts';
 import { planModifyOps } from './modify.ts';
 import {
   type BuildEnqueueRequest,
@@ -38,7 +37,6 @@ import {
   SIDEKICK_BUILD_MAX_QUEUE,
   SIDEKICK_SHARED_AGENT_BURST_PARTS,
   SIDEKICK_SHARED_AGENT_PARTS_PER_MINUTE,
-  type SidekickBuildBehaviour,
   type SidekickBuildDronePose,
   type SidekickBuildSessionConfig,
 } from './types.ts';
@@ -49,32 +47,6 @@ import {
   type JobUndoRecord,
 } from './undo.ts';
 import { type CommitDelta, committedSphere, jobStateMessage, stepResult } from './updates.ts';
-
-type Refinement = NonNullable<SidekickBuildJobMessage['refineOf']>;
-
-interface QueuedBuildJob {
-  readonly refineOf?: Refinement;
-  readonly id: string;
-  readonly taskId: string;
-  readonly ownerId: string;
-  readonly sidekick: string;
-  readonly author: string;
-  readonly behaviour: SidekickBuildBehaviour;
-  readonly anchor: RingPos;
-  phase: BuildJobPhase;
-  partsPlaced: number;
-  stepsSkipped: number;
-  reason?: string;
-  instanceId?: number;
-  preflightDone: boolean;
-  removeQueue: number[];
-  removeIndex: number;
-  placeQueue: BuildingPlaceRequest[];
-  placeIndex: number;
-  placedPartIds: number[];
-  retainedPartIds: number[];
-  nextBlueprint?: Blueprint;
-}
 
 function isRingPos(value: SidekickRef | RingPos): value is RingPos {
   return typeof value === 'object' && value !== null && isPosFinite(value);
@@ -204,74 +176,29 @@ export class SidekickBuildQueue {
     if (!resolved || !isPosFinite(resolved)) return this.#failImmediate(req, 'unresolved');
 
     const job: QueuedBuildJob = {
-      id: req.id,
-      taskId: req.taskId,
-      ownerId: req.ownerId,
-      sidekick: req.sidekick,
-      author: common.author,
+      ...waitingJob(req, common.author),
       behaviour: { kind: 'build', blueprint: cloneBlueprint(validated.blueprint), at: req.at },
       anchor: snapBuildingGridPos(resolved, ring.circumferenceM),
-      phase: 'waiting',
-      partsPlaced: 0,
-      stepsSkipped: 0,
-      preflightDone: false,
-      removeQueue: [],
-      removeIndex: 0,
-      placeQueue: [],
-      placeIndex: 0,
-      placedPartIds: [],
-      retainedPartIds: [],
     };
     this.#pending.push(job);
     this.#emitState(job, []);
     return { accepted: true };
   }
 
-  /** Receipt ids are a freshness check, never authority to pick an instance. */
   #resolveRefinement(
     world: World,
     job: SidekickBuildJobMessage['job'],
     binding: Refinement,
   ): number | null {
     if (this.#isSharedWorld(world)) return null;
-    const original = this.#history.get(binding.jobId);
-    if (
-      original?.phase !== 'done' ||
-      !('behaviour' in original) ||
-      original.behaviour.kind !== 'build' ||
-      original.instanceId === undefined ||
-      original.ownerId !== job.ownerId ||
-      original.sidekick !== job.sidekick ||
-      original.taskId !== job.taskId
-    )
-      return null;
-    const instance = this.#instances.get(original.instanceId);
-    if (
-      !instance ||
-      instance.jobId !== original.id ||
-      instance.ownerId !== job.ownerId ||
-      !Array.isArray(binding.partIds) ||
-      binding.partIds.length === 0 ||
-      binding.partIds.length !== instance.partIds.length
-    )
-      return null;
-    const expected = new Set(binding.partIds);
-    if (
-      expected.size !== instance.partIds.length ||
-      !instance.partIds.every((id) => expected.has(id))
-    )
-      return null;
-    // A restored building log can reuse a numeric id. Only the original build and
-    // its own modify jobs may have authored the current parts.
-    for (const part of getBuildingLog(world).parts) {
-      if (!expected.delete(part.id)) continue;
-      if (part.authorKind !== 'agent' || !part.author) return null;
-      if (part.author === original.author) continue;
-      const modifier = this.#modifyAuthors.get(part.author.slice(part.author.lastIndexOf(':') + 1));
-      if (modifier?.instanceId !== instance.instanceId || modifier.author !== part.author)
-        return null;
-    }
-    return expected.size === 0 ? instance.instanceId : null;
+    return resolveRefinement(
+      world,
+      job,
+      binding,
+      this.#history.get(binding.jobId),
+      this.#instances,
+      this.#modifyAuthors,
+    );
   }
 
   enqueueModify(world: World, req: ModifyEnqueueRequest): BuildEnqueueResult {
@@ -293,25 +220,11 @@ export class SidekickBuildQueue {
     if (instance.ownerId !== req.ownerId) return this.#failImmediate(req, 'forbidden-owner');
 
     const job: QueuedBuildJob = {
-      id: req.id,
-      taskId: req.taskId,
-      ownerId: req.ownerId,
-      sidekick: req.sidekick,
-      author: common.author,
+      ...waitingJob(req, common.author),
       behaviour: { kind: 'modify', instanceId: req.instanceId, step: req.step },
       ...(refineOf ? { refineOf: { jobId: instance.jobId, partIds: [...instance.partIds] } } : {}),
       anchor: { ...instance.anchor },
-      phase: 'waiting',
-      partsPlaced: 0,
-      stepsSkipped: 0,
       instanceId: instance.instanceId,
-      preflightDone: false,
-      removeQueue: [],
-      removeIndex: 0,
-      placeQueue: [],
-      placeIndex: 0,
-      placedPartIds: [],
-      retainedPartIds: [],
     };
     this.#pending.push(job);
     this.#modifyAuthors.set(job.id, { instanceId: instance.instanceId, author: job.author });
