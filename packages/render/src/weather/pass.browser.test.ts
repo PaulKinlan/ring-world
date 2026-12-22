@@ -300,7 +300,7 @@ describe('WeatherPass (WebGPU, #1298)', () => {
     const m = await measureBudget(() => {
       renderer.frame();
     });
-    const budgetCapMs = isSoftware ? 50.0 : 4.0; // real target < 0.40 ms; 10x CI cap = 4.0 ms
+    const budgetCapMs = 4.0; // real target < 0.40 ms; 10x CI cap = 4.0 ms
     console.log(
       `[render-weather] f16=${pass.usingF16} sw=${isSoftware} frozenDiff=0 frame best=${m.ms.toFixed(3)} ms norm=${m.normalisedMs.toFixed(3)} ms (cap=${budgetCapMs} ms)`,
     );

@@ -12,12 +12,23 @@ import { flushAll, stopObs } from '@arcward/obs';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getBuildingLog, placeWorldBuildingPart, setBuildingGround } from '../building/system.ts';
 import { discoverLazySystems } from '../core/systems-lazy.ts';
 import { TICK_S } from '../core/tick-hz.ts';
 import { teleport } from '../core/world.ts';
 import { drainDirtyChunks, getDiggingState } from '../digging/state.ts';
+import { createHeightFieldGround } from '../player/capsule.ts';
+import { setPlayerGround } from '../player/system.ts';
+import {
+  bindSidekickBuild,
+  enqueueSidekickBuild,
+  getSidekickBuildInstances,
+  getSidekickBuildJobState,
+  stepWorldSidekickBuild,
+} from '../sidekick-build/index.ts';
 import { ringContextForSpec } from '../sidekick-terraform/guards.ts';
 import { SIDEKICK_CADENCE_TICKS } from '../sidekick-terraform/types.ts';
+import { createSidekickWorkerBridge } from '../sidekick-worker.ts';
 import {
   isSidekickPlaceSimMessage,
   isSidekickSessionSimMessage,
@@ -556,5 +567,165 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
         (m as { id?: number }).id === 401,
     );
     expect(replyBob?.refs.map((r) => r.ref)).toEqual(['@player']);
+  });
+
+  it('round-trips @selected through the sidekick worker with owner/ring isolation and no new edit authority (#7298)', async () => {
+    const { scope, posted, deliver } = fakeScope();
+    const handle = startSimWorker(scope);
+    handles.push(handle);
+    deliver(makeInit(['sidekick', 'sidekick-build', 'building']));
+    await waitForReady(posted);
+
+    const { spec: specA } = ringSpecFromName('selected-ring-a', presets.small);
+    const { spec: specB } = ringSpecFromName('selected-ring-b', presets.small);
+    const flatH = heightAt(ringContextForSpec(specA), 0, 2, 0);
+    const flatGround = createHeightFieldGround(() => flatH, specA.circumferenceM);
+    const viewPos = { ts0: 0, s: 2, u: 0, h: flatH + 1.5 };
+
+    deliver({ v: 1, type: 'setRing', spec: specA, spawn: viewPos, look: [0, 0] });
+    const world = handle.world;
+    if (!world) throw new Error('worker did not initialise');
+    teleport(world, viewPos, [0, 0]);
+    setPlayerGround(world, flatGround);
+    setBuildingGround(world, flatGround);
+
+    // A loose player part is not a tracked build, so @selected never names it.
+    expect(
+      placeWorldBuildingPart(world, {
+        kind: 'stone-wall',
+        pos: { ts0: 0, s: 6, u: 6, h: flatH },
+        yawRad: 0,
+        author: 'other-player',
+      }).placed,
+    ).toBe(true);
+
+    // A two-storey sidekick build ahead of the player: @selected covers the whole instance.
+    const site = { ts0: 0, s: 10, u: 0, h: flatH };
+    bindSidekickBuild(world, {
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      featureSource: { featuresNear: () => [] },
+      // Keep the spawn protection zone away from the test site.
+      spawnAnchor: { ts0: 40, s: 0, u: 0, h: flatH },
+    });
+    enqueueSidekickBuild(world, {
+      id: 'tower',
+      taskId: 'task-tower',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      blueprint: {
+        v: 1,
+        parts: [
+          { kind: 'stone-wall', s: 0, u: 0, h: 0, rot: 0 },
+          { kind: 'stone-wall', s: 0, u: 0, h: 1, rot: 0 },
+        ],
+        footprintM: [2, 2],
+      },
+      at: site,
+    });
+    stepWorldSidekickBuild(world, TICK_S, { pos: { ...site }, grounded: true });
+    const built = getSidekickBuildInstances(world);
+    expect(built.size, JSON.stringify(getSidekickBuildJobState(world, 'tower'))).toBe(1);
+    const [, towerParts] = [...built][0] ?? [];
+    const placed = { part: towerParts?.[0] };
+    if (!placed.part) throw new Error('expected a tracked build');
+    const opsBefore = getBuildingLog(world).ops.length;
+
+    // Unbound worker drops @selected requests
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: 500,
+      refs: ['@selected'],
+    });
+    expect(posted.some((m) => (m as { type?: string; id?: number } | null)?.id === 500)).toBe(
+      false,
+    );
+
+    // Bind alice -> reticle resolves @selected through startSimWorker without instanceId
+    deliver({ __arcwardSidekickSession: true, ownerId: 'alice', sidekick: 'alice:1' });
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: 501,
+      refs: ['@selected'],
+    });
+    const workerReply = posted.find(
+      (m): m is Extract<SimToMain, { type: 'refsResolved' }> =>
+        (m as { type?: string; id?: number } | null)?.type === 'refsResolved' &&
+        (m as { id?: number }).id === 501,
+    );
+    expect(workerReply?.refs).toHaveLength(1);
+    expect(workerReply?.refs[0]?.ref).toBe('@selected');
+    expect(workerReply?.refs[0]?.selected).toEqual({
+      bounds: {
+        sizeS: expect.closeTo(2.0, 6),
+        sizeU: expect.closeTo(0.45, 6),
+        heightM: expect.closeTo(2.4 + 1.5, 6),
+      },
+      partCount: 2,
+    });
+    expect('instanceId' in (workerReply?.refs[0] ?? {})).toBe(false);
+
+    // Cross-owner resolveRefs is rejected
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'mallory',
+      sidekick: 'alice:1',
+      id: 502,
+      refs: ['@selected'],
+    });
+    expect(posted.some((m) => (m as { type?: string; id?: number } | null)?.id === 502)).toBe(
+      false,
+    );
+
+    // Direct bridge explicit selection, ring-change clearing, owner switch isolation, and zero mutations
+    const bridge = createSidekickWorkerBridge();
+    bridge.setSession(world, { ownerId: 'alice', sidekick: 'alice:1' });
+    teleport(world, viewPos, [Math.PI, 0]);
+    expect(bridge.selectBuild(world, placed.part.id)).toBe(true);
+    const selectedReply = bridge.handleResolveRefs(world, {
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: 601,
+      refs: ['@selected'],
+    });
+    expect(selectedReply?.refs[0]?.selected?.partCount).toBe(2);
+
+    // Switching owner clears alice's selection
+    bridge.setSession(world, { ownerId: 'bob', sidekick: 'bob:1' });
+    const bobReply = bridge.handleResolveRefs(world, {
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'bob',
+      sidekick: 'bob:1',
+      id: 602,
+      refs: ['@selected'],
+    });
+    expect(bobReply?.refs).toEqual([]);
+
+    // Re-select as bob then clear on ring change
+    expect(bridge.selectBuild(world, placed.part.id)).toBe(true);
+    world.ring = specB;
+    bridge.onRingChanged(world);
+    world.ring = specA;
+    const afterRing = bridge.handleResolveRefs(world, {
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'bob',
+      sidekick: 'bob:1',
+      id: 603,
+      refs: ['@selected'],
+    });
+    expect(afterRing?.refs).toEqual([]);
+    expect(getBuildingLog(world).ops.length).toBe(opsBefore);
+    bridge.dispose(world);
   });
 });

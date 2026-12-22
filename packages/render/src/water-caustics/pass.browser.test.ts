@@ -277,7 +277,7 @@ describe('WaterCausticsPass (WebGPU, ?flags=water-caustics)', () => {
       warmups: 2,
       pauseMs: 5,
     });
-    const capMs = isSoftware ? 50.0 : 5.0;
+    const capMs = 5.0;
     console.info(
       `[water-caustics 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms (f16=${perfPass.usedF16}, patches=${perfPass.lastPatchCount}, cacheHit=${perfPass.lastCacheHit}, sw=${isSoftware}, cap=${capMs} ms)`,
     );

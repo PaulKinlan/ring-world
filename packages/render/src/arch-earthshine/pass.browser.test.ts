@@ -258,8 +258,9 @@ describe('ArchEarthshinePass (WebGPU, ?flags=arch-earthshine)', () => {
     console.info(
       `[arch-earthshine] 1080p high CPU encode: normalised=${budget.normalisedMs.toFixed(4)} ms, f16=${pass.usingF16}, software=${isSoftware}`,
     );
-    // Real Metal 3 budget: < 0.05 ms; CI cap 10x = 0.5 ms (25 ms on software WebGPU CI).
+    // Measures a whole renderer frame, not this pass alone: real frame CPU budget 0.5 ms,
+    // Rule-9 10x cap = 5.0 ms on every adapter (the pass's own 0.05 ms is held by `pnpm bench`).
     expect(pass.lastDrawCalls).toBe(1);
-    expect(budget.normalisedMs).toBeLessThan(isSoftware ? 25.0 : 0.5);
+    expect(budget.normalisedMs).toBeLessThan(5.0);
   });
 });

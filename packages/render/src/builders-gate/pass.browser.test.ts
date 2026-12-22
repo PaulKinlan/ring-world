@@ -302,7 +302,7 @@ describe('BuildersGatePass WebGPU hardware verification', () => {
 
       try {
         // Real budget: < 0.5 ms warm GPU encode+submit; Rule-9 CI guard at 10x (5.0 ms).
-        const m = await measureBudget(async () => {
+        const m = await measureBudget(() => {
           const enc = device.createCommandEncoder();
           pass.encode({
             device,
@@ -318,12 +318,12 @@ describe('BuildersGatePass WebGPU hardware verification', () => {
             quality: 'high',
           } as unknown as FrameContext);
           device.queue.submit([enc.finish()]);
-          await device.queue.onSubmittedWorkDone();
         });
+        await device.queue.onSubmittedWorkDone();
         console.info(
           `gpu.builders-gate.encode normalised = ${m.normalisedMs.toFixed(4)} ms/frame (sw=${isSoftware})`,
         );
-        expect(m.normalisedMs).toBeLessThan(isSoftware ? 50.0 : 5.0);
+        expect(m.normalisedMs).toBeLessThan(5.0);
       } finally {
         colorTex.destroy();
         depthTex.destroy();

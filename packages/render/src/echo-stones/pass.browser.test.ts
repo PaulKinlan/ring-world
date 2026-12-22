@@ -218,7 +218,7 @@ describe('EchoStonesPass (WebGPU, Refs #193)', () => {
       `[echo-stones] 48-instance frame best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after runner factor ${m.runnerFactor.toFixed(2)} (real budget 0.30 ms)`,
     );
     expect(pass.stats.lastVisibleCount).toBe(MAX_VISIBLE_ECHO_STONES);
-    // Real GPU/encode target <= 0.30 ms; CI shared WebGPU ceiling relaxed 10x per Rule 9.
+    // Real GPU/encode target <= 0.30 ms; Rule-9 10x cap = 3.0 ms.
     expect(m.normalisedMs).toBeLessThan(3.0);
   });
 });

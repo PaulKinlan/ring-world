@@ -253,9 +253,9 @@ describe('CylinderCityglowPass (WebGPU, ?flags=cylinder-cityglow)', () => {
     console.info(
       `[cylinder-cityglow] 1080p high frame: ms=${bench.ms.toFixed(4)} ms, normalised=${bench.normalisedMs.toFixed(4)} ms, f16=${pass.usingF16}, software=${isSoftware}`,
     );
-    // Real Metal 3 budget: < 0.5 ms frame; generous 10x CI cap = 5.0 ms (50 ms on software WebGPU CI).
+    // Real Metal 3 budget: < 0.5 ms frame; Rule-9 10x cap = 5.0 ms on every adapter.
     expect(pass.lastDrawCalls).toBe(1);
-    expect(bench.normalisedMs).toBeLessThan(isSoftware ? 50.0 : 5.0);
+    expect(bench.normalisedMs).toBeLessThan(5.0);
   });
 
   it('compiles prebuilt f32 & f16 WGSL cleanly on Metal 3, classifies defaulted Option B 3L+3W, and uploads 0 B on steady-state reducedMotion', async () => {

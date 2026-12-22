@@ -3,7 +3,7 @@
 // crested sky-rider V-formations on luminescent swept-wing flycycles, live patrol/cloak/chevron
 // animation vs exact 0-px `reducedMotion` freeze, airless/wrecked 0-draw skip, O'Neill Option B
 // rendering, reversed-Z foreground depth occlusion (`0` leaked pixels), and real GPU timing
-// (`< 0.8 ms` hardware / `< 25 ms` SwiftShader, zero `isSoftwareWebGpuAdapter` skips).
+// (`< 0.8 ms` hardware, zero `isSoftwareWebGpuAdapter` skips).
 import {
   emptyViewState,
   FRAME_UNIFORMS_BYTES,
@@ -482,7 +482,7 @@ describe('SkyRidersPass (WebGPU, ?flags=sky-riders)', () => {
           console.log(
             `[sky-riders] gpu.sky-riders 1080p high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, patrols=${pass.stats.lastPatrolCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
-          // Real Metal 3 budget is <= 0.15 ms standalone 1080p high (< 0.08 ms coalesced); Rule-9 10x hardware cap = 1.5 ms (SwiftShader cap = 25 ms).
+          // Real Metal 3 budget is <= 0.15 ms standalone 1080p high (< 0.08 ms coalesced); Rule-9 10x hardware cap = 1.5 ms.
           assertHardwareGpuTimestampBudget({
             label: 'gpu.sky-riders',
             p50Ms: p50,

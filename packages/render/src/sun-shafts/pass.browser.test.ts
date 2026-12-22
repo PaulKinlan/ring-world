@@ -190,7 +190,7 @@ describe('SunShaftsPass (WebGPU, ?flags=sun-shafts)', () => {
       );
       await dev?.queue.onSubmittedWorkDone();
       const frameMs = m.normalisedMs / n;
-      const capMs = isSoftware ? 50 : 5;
+      const capMs = 5;
       console.log(
         `[sun-shafts] 1080p warm frame CPU ${frameMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, f16=${pass.usingF16}, sw=${isSoftware}, ridgeRGB=${ridgeSums.r}/${ridgeSums.g}/${ridgeSums.b})`,
       );
