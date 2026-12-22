@@ -1,7 +1,10 @@
 // Static samplers, shader modules, bind-group layouts, and baseline pipelines for SsrEngine (docs/tasks/render-reflections.md).
+
 import { RENDER_TARGETS } from '@arcward/core';
 import { type HdrRgbStorageFormat, selectHdrRgbStorageFormat } from '../device/capabilities.ts';
+import { featureLevelOf } from '../device/device.ts';
 import { deviceSupportsSubgroup32 } from '../device/subgroups.ts';
+import { adaptSceneDepthWgsl, sceneDepthLayoutEntry } from '../frame/scene-depth.ts';
 import {
   INDIRECT_BYTES,
   REFLECTION_FORMAT,
@@ -168,12 +171,15 @@ export function createSsrPipelines(device: GPUDevice): SsrEnginePipelines {
       usage: bufCopySrc | bufCopyDst,
     });
 
-    const hizMod = device.createShaderModule({ label: 'reflections.hiz', code: HIZ_WGSL });
+    const hizMod = device.createShaderModule({
+      label: 'reflections.hiz',
+      code: adaptSceneDepthWgsl(HIZ_WGSL, featureLevelOf(device), ['depthSrc']),
+    });
     const hizInitLayout = device.createBindGroupLayout({
       label: 'reflections.hiz.init',
       entries: [
         { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: stageCompute, texture: { sampleType: 'depth' } },
+        sceneDepthLayoutEntry(device, 1, stageCompute),
         {
           binding: 2,
           visibility: stageCompute,
@@ -245,7 +251,7 @@ export function createSsrPipelines(device: GPUDevice): SsrEnginePipelines {
       { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
       { binding: 1, visibility: stageCompute, buffer: { type: 'uniform' } },
       { binding: 2, visibility: stageCompute, texture: { sampleType: 'float' } },
-      { binding: 3, visibility: stageCompute, texture: { sampleType: 'depth' } },
+      sceneDepthLayoutEntry(device, 3, stageCompute),
       {
         binding: 4,
         visibility: stageCompute,
@@ -289,7 +295,11 @@ export function createSsrPipelines(device: GPUDevice): SsrEnginePipelines {
     const buildSsrPipelines = (useF16: boolean, useSubgroups: boolean) => {
       const mod = device.createShaderModule({
         label: 'reflections.ssr',
-        code: buildSsrWgsl(useF16, 'rgba16float', useSubgroups),
+        code: adaptSceneDepthWgsl(
+          buildSsrWgsl(useF16, 'rgba16float', useSubgroups),
+          featureLevelOf(device),
+          ['depthTex'],
+        ),
       });
       const waterPipe = device.createComputePipeline({
         label: 'reflections.water',
@@ -413,7 +423,11 @@ export function createSsrPipelines(device: GPUDevice): SsrEnginePipelines {
         });
         const wetMod = device.createShaderModule({
           label: 'reflections.wetOpaque',
-          code: buildSsrWgsl(usingF16, 'rg11b10ufloat', usingSubgroupSsr),
+          code: adaptSceneDepthWgsl(
+            buildSsrWgsl(usingF16, 'rg11b10ufloat', usingSubgroupSsr),
+            featureLevelOf(device),
+            ['depthTex'],
+          ),
         });
         builtWet = buildWetPipelines('rg11b10ufloat', wetLayout, wetPipeLayout, wetMod);
       } catch {
