@@ -719,21 +719,30 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     expect(getBuildingLog(world).ops).toHaveLength(1);
   });
 
-  it('fails oversized modify jobs before expanding the selected build', async () => {
+  it.each(['taller', 'wider'])('bounds %s expansion of the selected build', async (op) => {
     const { deliver, states, build, world, job, site } = await buildWorker();
-    deliver(build);
-    vi.advanceTimersByTime(450);
+    // A 25-part layer or edge repeated 20 times would make 525 parts.
+    const parts = Array.from({ length: 25 }, (_, i) => ({
+      ...build.step.blueprint.parts[0],
+      s: op === 'taller' ? Math.floor(i / 5) - 2 : 0,
+      u: (i % 5) - 2,
+      h: op === 'wider' ? Math.floor(i / 5) : 0,
+    }));
+    deliver({
+      ...build,
+      step: { ...build.step, blueprint: { v: 1, footprintM: [10, 10], parts } },
+    });
+    vi.advanceTimersByTime(800);
+    expect(states().at(-1)).toMatchObject({ phase: 'done', partsPlaced: 25 });
     teleport(world, { ...site, s: 2, h: site.h + 1.5 }, [0, 0]);
-    for (const op of ['taller', 'wider']) {
-      deliver({
-        ...build,
-        job: { ...job, id: op },
-        step: { kind: 'modify', target: '@selected', op, cells: 512 },
-      });
-      vi.advanceTimersByTime(50);
-      expect(states().at(-1)).toMatchObject({ id: op, phase: 'failed', reason: 'too-many-parts' });
-      expect(getBuildingLog(world).ops).toHaveLength(1);
-    }
+    deliver({
+      ...build,
+      job: { ...job, id: op },
+      step: { kind: 'modify', target: '@selected', op, cells: 20 },
+    });
+    vi.advanceTimersByTime(50);
+    expect(states().at(-1)).toMatchObject({ id: op, phase: 'failed', reason: 'too-many-parts' });
+    expect(getBuildingLog(world).ops).toHaveLength(25);
   });
 
   it('uses live selection for modify and drops the old queue on ring change', async () => {
