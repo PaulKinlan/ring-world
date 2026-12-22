@@ -1046,8 +1046,7 @@ export function startApp(opts: AppOptions): App {
         if (!stopped) obs.event('sim.ready');
       });
       // For the UI and the bench, which add their own listeners through app.sim.
-      sim.on('survey', () => {});
-      sim.on('pathDone', () => {});
+      for (const t of ['survey', 'pathDone', 'atlas', 'discovery'] as const) sim.on(t, () => {});
       const simObs = (obsPorts[1] as MessageChannel).port2;
       sim.send(
         { v: 1, type: 'init', flags, snapshots, snapshotPort: simRender.port1, obs: simObs },
