@@ -1,6 +1,7 @@
 // Per-world atlas runtime, walking-scale query cache, feature source binding and survey hook.
 import {
   type AtlasSnapshot,
+  deltaPosS,
   type Feature,
   type FeatureRef,
   floorMod,
@@ -20,13 +21,7 @@ import { EYE_HEIGHT_M } from '../player/capsule.ts';
 import { getPlayerState, isFullRingSpec } from '../player/system.ts';
 import { sectorCoordsAt, viewDirection } from '../survey/arch.ts';
 import { sharedRingContext } from '../water/state.ts';
-import {
-  isValidPos,
-  MAX_ARRIVAL_ALTITUDE_M,
-  RingAtlas,
-  SIM_ATLAS_FLAG,
-  type WaypointIdCounter,
-} from './atlas.ts';
+import { isValidPos, MAX_ARRIVAL_ALTITUDE_M, RingAtlas, type WaypointIdCounter } from './atlas.ts';
 import {
   ATLAS_OPTION_B_WINDOW_MARGIN,
   isAtlasPosOnOptionBWindow,
@@ -38,7 +33,7 @@ import {
 } from './option-b.ts';
 import { ringKeyForSpec } from './ring-key.ts';
 import { snapFeatureOnRay } from './snap.ts';
-import { registerAtlasSurveyHook } from './survey-hook.ts';
+import { atlasFlagOn, registerAtlasSurveyHook } from './survey-hook.ts';
 import { type AtlasArrivalScanResult, scanCachedAtlasArrivals } from './wasm/runtime.ts';
 import {
   ATLAS_QUERY_RADIUS_M,
@@ -89,6 +84,9 @@ interface AtlasRuntime extends AtlasWindowState {
   hasCell: boolean;
   cellS: number;
   cellU: number;
+  /** Where the last tick was, and how many ticks in a row moved too fast to arrive anywhere. */
+  readonly lastTickPos: RingPos;
+  fastTicks: number;
   hasWalkSector: boolean;
   walkSectorI: number;
   walkSectorJ: number;
@@ -115,14 +113,22 @@ const WORLDGEN_SOURCE: FeatureSource = {
   },
 };
 
+/**
+ * Movement in one tick (240 m/s) above which the player passes landmarks and does not arrive. A
+ * lookup there would meet a new sector every few ticks, at 20 to 70 ms each.
+ */
+const MAX_ARRIVAL_STEP_M = 4;
+/** A few long steps are teleports, which can end at a landmark. */
+const FAST_TICKS = 4;
+
 const stepPosScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const waypointPosScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
 const runtimes = new WeakMap<World, AtlasRuntime>();
 
-/** True when `?flags=sim-atlas` is active for this world. */
+/** True when an atlas flag (`sim-atlas` or `atlas-reach`) is on for this world. */
 export function atlasEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  return Boolean(world?.flags?.has?.(SIM_ATLAS_FLAG));
+  return atlasFlagOn(world?.flags);
 }
 
 function safeNowMs(rt: AtlasRuntime): number {
@@ -162,6 +168,8 @@ function runtime(world: World): AtlasRuntime {
       windowOrigin: { ts0: 0, s: 0, u: 0, h: 0 },
       windowNeedsPerCellFilter: false,
       windowFeatures: [],
+      lastTickPos: { ts0: 0, s: 0, u: 0, h: 0 },
+      fastTicks: 0,
       hasWalkSector: false,
       walkSectorI: 0,
       walkSectorJ: 0,
@@ -464,7 +472,16 @@ export function stepAtlas(world: World): void {
     }
   }
 
-  if (cellChanged) {
+  const stepS = deltaPosS(rt.lastTickPos, wrappedPos, C);
+  const stepU = wrappedPos.u - rt.lastTickPos.u;
+  const fast = stepS * stepS + stepU * stepU > MAX_ARRIVAL_STEP_M * MAX_ARRIVAL_STEP_M;
+  rt.fastTicks = fast ? rt.fastTicks + 1 : 0;
+  rt.lastTickPos.ts0 = wrappedPos.ts0;
+  rt.lastTickPos.s = wrappedPos.s;
+  rt.lastTickPos.u = wrappedPos.u;
+  const passing = rt.fastTicks >= FAST_TICKS;
+
+  if (cellChanged && !passing) {
     if (rt.source !== null) {
       const nearby = safeFeaturesNear(rt.source, ring, wrappedPos, ATLAS_QUERY_RADIUS_M);
       rt.cellFeatures.length = 0;
@@ -501,7 +518,7 @@ export function stepAtlas(world: World): void {
     rt.hasCell = true;
   }
 
-  if (rt.cellBuffer && rt.cellBuffer.count > 0) {
+  if (!passing && rt.cellBuffer && rt.cellBuffer.count > 0) {
     const footH = wrappedPos.h - EYE_HEIGHT_M;
     const bufVer = rt.cellBuffer.version;
     if (
