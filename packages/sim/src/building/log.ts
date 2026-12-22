@@ -177,10 +177,12 @@ export class RingBuildingLog {
     for (let i = 0; i < this.parts.length; i++) {
       const ex = this.parts[i];
       if (!ex) continue;
-      const ds = Math.abs(deltaPosS(ex.pos, snapped, C));
-      const du = Math.abs(ex.pos.u - snapped.u);
-      const dh = Math.abs(ex.pos.h - snapped.h);
-      if (ds < 0.75 && du < 0.75 && dh < 0.75) {
+      // Reject other layers and rows before computing the wrapped ring distance.
+      if (
+        Math.abs(ex.pos.h - snapped.h) < 0.75 &&
+        Math.abs(ex.pos.u - snapped.u) < 0.75 &&
+        Math.abs(deltaPosS(ex.pos, snapped, C)) < 0.75
+      ) {
         return { placed: false, reason: 'occupied' };
       }
     }
@@ -197,17 +199,17 @@ export class RingBuildingLog {
 
     let hasPartSupport = false;
     if (!onGround) {
-      for (let i = 0; i < this.parts.length; i++) {
+      const radius = BUILDING_GRID_M * 1.45;
+      // Support is existential; recent neighbours usually belong to the current layer.
+      for (let i = this.parts.length - 1; i >= 0; i--) {
         const ex = this.parts[i];
         if (!ex) continue;
-        const ds = Math.abs(deltaPosS(ex.pos, snapped, C));
-        const du = Math.abs(ex.pos.u - snapped.u);
         const dh = snapped.h - ex.pos.h;
-        if (
-          Math.hypot(ds, du) <= BUILDING_GRID_M * 1.45 &&
-          dh >= 0 &&
-          dh <= BUILDING_STEP_H_M + 0.6
-        ) {
+        if (!(dh >= 0 && dh <= BUILDING_STEP_H_M + 0.6)) continue;
+        const du = Math.abs(ex.pos.u - snapped.u);
+        if (du > radius) continue;
+        const ds = Math.abs(deltaPosS(ex.pos, snapped, C));
+        if (Math.hypot(ds, du) <= radius) {
           hasPartSupport = true;
           break;
         }

@@ -327,6 +327,11 @@ describe('sim/building O(N) stamped toroidal spatial-hash shelter solver', () =>
       assertMatchesOracle(`arbitrary-C=${C}`, tricky, C);
     }
 
+    // Removing the last anchor must also clear both the record and instance flags.
+    const wall = makePart(1, 'stone-wall', 0, 0, 0, 0);
+    wall.enclosed = true;
+    assertMatchesOracle('no remaining anchor', [wall], SMALL_C);
+
     // Invalid circumference & empty inputs clear previous enclosed state cleanly.
     const clearedPart = makePart(1, 'roof-slate', 0, 0, 0, 0);
     clearedPart.enclosed = true;

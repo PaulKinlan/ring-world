@@ -253,6 +253,20 @@ export function evaluateEnclosedShelterGrid(
     return out;
   }
 
+  // Only beacons and slate roofs can anchor a shelter. Without either, clearing
+  // the previous result is sufficient; no spatial hash or scratch growth is needed.
+  let hasAnchor = false;
+  for (let i = 0; i < count; i++) {
+    const p = parts[i];
+    if (!p) continue;
+    if (p.kind === 'shelter-beacon' || p.kind === 'roof-slate') {
+      hasAnchor = true;
+      break;
+    }
+    p.enclosed = false;
+  }
+  if (!hasAnchor) return out;
+
   ensureScratch(count);
   const rMax = BUILDING_SHELTER_RADIUS_M;
   const rMaxSq = rMax * rMax;
