@@ -23,6 +23,7 @@ import { describe, expect, it } from 'vitest';
 import {
   getBuildingLog,
   placeWorldBuildingPart,
+  removeWorldBuildingPart,
   rollbackWorldBuildingByAuthor,
 } from '../building/system.ts';
 import { BUDGET_BUILDING_TICK_MS, BUILDING_STEP_H_M } from '../building/types.ts';
@@ -89,6 +90,116 @@ function makeTowerBlueprint(layers: number, cols = 2, rows = 2): Blueprint {
 function droneAt(pos = anchor, grounded = true): SidekickBuildDronePose {
   return { pos: { ...pos }, grounded };
 }
+
+describe('solo refinement binding', () => {
+  const address = { ownerId: OWNER, sidekick: SIDEKICK, taskId: 'make-tower' };
+
+  function setup(sharedWorld = false) {
+    const world = makeWorld();
+    let selectionReads = 0;
+    bindSidekickBuild(world, {
+      ...address,
+      featureSource: noFeatures,
+      sharedWorld,
+      canBuild: () => true,
+      resolveSelected: () => {
+        selectionReads++;
+        return 2;
+      },
+    });
+    function build(id: string, u: number) {
+      enqueueSidekickBuild(world, {
+        ...address,
+        id,
+        blueprint: makeTowerBlueprint(2, 2, 1),
+        at: { ...anchor, u },
+      });
+      const tick = stepWorldSidekickBuild(world, DT);
+      expect(tick.phase).toBe('done');
+      return tick.statesEmitted.flatMap((state) => state.receipt?.parts.map((p) => p.partId) ?? []);
+    }
+    const partIds = build('original', anchor.u);
+    const other = build('other', anchor.u + 6);
+    const msg: SidekickBuildJobMessage = {
+      v: 1,
+      type: 'sidekickBuildJob',
+      job: { ...address, id: 'fix' },
+      refineOf: { jobId: 'original', partIds },
+      step: { kind: 'modify', target: '@selected', op: 'taller', cells: 1 },
+    };
+    return { world, msg, partIds, other, reads: () => selectionReads };
+  }
+
+  it('follows the committed job across passes, not the newly selected owned tower', () => {
+    const { world, msg, other, reads } = setup();
+    expect(handleSidekickBuildMessage(world, msg)).toBe(true);
+    expect(stepWorldSidekickBuild(world, DT).phase).toBe('done');
+    const updated = getSidekickBuildInstance(world, 1)?.partIds ?? [];
+    expect(updated).toHaveLength(6);
+    const next = { ...msg, job: { ...address, id: 'next' } };
+    expect(handleSidekickBuildMessage(world, next)).toBe(false);
+    expect(
+      handleSidekickBuildMessage(world, {
+        ...next,
+        job: { ...address, id: 'fresh' },
+        refineOf: { jobId: 'original', partIds: [...updated].reverse() },
+      }),
+    ).toBe(true);
+    expect(stepWorldSidekickBuild(world, DT).phase).toBe('done');
+    expect(getSidekickBuildInstance(world, 1)?.partIds).toHaveLength(8);
+    expect(getSidekickBuildInstance(world, 2)?.partIds).toEqual(other);
+    expect(reads()).toBe(0);
+  });
+
+  it('rejects mismatched, missing, replayed and undone bindings without selection fallback', () => {
+    const { world, msg, partIds, other, reads } = setup();
+    let attempt = 0;
+    for (const refineOf of [
+      { jobId: 'unknown', partIds },
+      { jobId: 'original', partIds: other },
+      { jobId: 'original', partIds: partIds.map(() => partIds[0] ?? 0) },
+      { jobId: 'original', partIds: [] },
+      null,
+    ]) {
+      const job = { ...address, id: `attempt-${attempt++}` };
+      expect(
+        handleSidekickBuildMessage(world, { ...msg, job, refineOf } as SidekickBuildJobMessage),
+      ).toBe(false);
+    }
+    expect(
+      handleSidekickBuildMessage(world, { ...msg, job: { ...msg.job, taskId: 'wrong' } }),
+    ).toBe(false);
+    expect(handleSidekickBuildMessage(world, { ...msg, job: { ...address, id: 'original' } })).toBe(
+      false,
+    );
+    expect(undoWorldSidekickBuildJob(world, { ...address, jobId: 'original' }).ok).toBe(true);
+    expect(handleSidekickBuildMessage(world, { ...msg, job: { ...address, id: 'after' } })).toBe(
+      false,
+    );
+    expect(reads()).toBe(0);
+  });
+
+  it('refuses a replacement part even when its numeric id is reused', () => {
+    const { world, msg } = setup();
+    const { parts } = getBuildingLog(world);
+    const first = parts[0];
+    if (!first) throw new Error('missing committed part');
+    parts[0] = { ...first, author: 'local', authorKind: 'human' };
+    expect(handleSidekickBuildMessage(world, msg)).toBe(false);
+  });
+
+  it('rechecks live parts after enqueue and refuses shared refinements', () => {
+    const shared = setup(true);
+    expect(handleSidekickBuildMessage(shared.world, shared.msg)).toBe(false);
+    const { world, msg, partIds } = setup();
+    expect(handleSidekickBuildMessage(world, msg)).toBe(true);
+    expect(removeWorldBuildingPart(world, partIds[0] ?? 0)).toBe(true);
+    expect(handleSidekickBuildMessage(world, { ...msg, job: { ...address, id: 'after' } })).toBe(
+      false,
+    );
+    expect(stepWorldSidekickBuild(world, DT)).toMatchObject({ phase: 'failed', opsThisTick: 0 });
+  });
+});
 
 describe('sim-sidekick-build (#7194)', () => {
   it('mirrors contract constants, type guards, and validator consistently', () => {
