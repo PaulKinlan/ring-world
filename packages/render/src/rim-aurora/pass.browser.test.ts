@@ -306,7 +306,6 @@ describe('RimAuroraPass (WebGPU, ?flags=rim-aurora)', () => {
     // 10. Both pure-f32 and conditional shader-f16 WGSL compile cleanly with 0 errors.
     const ad32 = await navigator.gpu.requestAdapter();
     expect(ad32).not.toBeNull();
-    const isSw = ad32 ? isSoftwareWebGpuAdapter(ad32) : true;
     const hasF16 = Boolean(ad32?.features.has('shader-f16'));
     if (ad32) {
       const dev32 = await ad32.requestDevice();
@@ -327,8 +326,8 @@ describe('RimAuroraPass (WebGPU, ?flags=rim-aurora)', () => {
     }
 
     const m = await measureBudget(() => rCoal.frame(), { rounds: 5, warmups: 1, pauseMs: 10 });
-    // Real budget < 0.25 ms; Rule-9 10x cap = 5.0 ms HW / 50.0 ms SwiftShader
-    expect(m.normalisedMs).toBeLessThan(isSw ? 50.0 : 5.0);
+    // Real budget < 0.25 ms; Rule-9 10x cap = 2.5 ms on every adapter.
+    expect(m.normalisedMs).toBeLessThan(2.5);
   });
 
   it('meets GPU timestamp budget at 1080p high on hardware GPUs (with SwiftShader CI guard)', async () => {
@@ -408,7 +407,7 @@ describe('RimAuroraPass (WebGPU, ?flags=rim-aurora)', () => {
       const p50 = hist.percentile(0.5);
       const p95 = hist.percentile(0.95);
       // Real budget: <= 0.50 ms standalone 8-curtain 1080p stress (< 0.15 ms coalesced; ~0.404 ms isolated);
-      // Rule-9 10x CI cap = 5.0 ms HW / 25.0 ms SwiftShader.
+      // Rule-9 10x CI cap = 5.0 ms on hardware GPUs.
       console.info(
         `gpu.rim-aurora ${isSoftware ? '320x180' : '1080p'} high (f16=${benchPass.lastUsedF16}, sw=${isSoftware}, instances=${benchPass.lastInstanceCount}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );

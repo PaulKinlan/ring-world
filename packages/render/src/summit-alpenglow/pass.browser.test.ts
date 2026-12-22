@@ -334,7 +334,7 @@ describe('SummitAlpenglowPass (WebGPU browser, ?flags=summit-alpenglow)', () => 
       );
       await r1080.device?.queue.onSubmittedWorkDone();
 
-      const capMs = isSoftware ? 50.0 : 2.5;
+      const capMs = 2.5;
       console.info(
         `[summit-alpenglow] 1080p high warm encode: normalised=${budget.normalisedMs.toFixed(3)} ms, f16=${pass.usedF16}, summits=${pass.lastSummitCount}, cacheHit=${pass.lastCacheHit}, probes=${pass.lastProbes}, software=${isSoftware}, cap=${capMs} ms`,
       );

@@ -219,7 +219,7 @@ export class TerrainPass implements RenderPass {
     );
   }
 
-  /** Attaches or replaces the worldgen JobPool<GenJob, GenResult> (workaround for #148). */
+  /** Attaches or replaces the worldgen tile job pool (wired by `apps/web` worldgen-link). */
   setJobPool(pool: TileJobClient | null, ringKey?: RingKey): void {
     if (ringKey !== undefined) {
       this.#explicitRingKey = ringKey;

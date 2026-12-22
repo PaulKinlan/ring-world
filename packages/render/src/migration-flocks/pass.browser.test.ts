@@ -290,7 +290,7 @@ describe('MigrationFlocksPass (WebGPU, ?flags=migration-flocks)', () => {
     if (timestampsSupported && hist.count > 0) {
       const p50 = hist.percentile(0.5);
       const p95 = hist.percentile(0.95);
-      // Real budget: <= 0.10 ms on hardware GPU (10x CI cap = 1.00 ms; SwiftShader cap = 25.0 ms).
+      // Real budget: <= 0.10 ms on hardware GPU (10x CI cap = 1.00 ms).
       console.info(
         `gpu.migration-flocks ${isSoftware ? '320x180' : '1080p'} high (f16=${stats.usingF16}, sw=${isSoftware}, birds=${stats.visibleCount}, skeins=${stats.skeinCount}, thermals=${stats.thermalCount}, calls=${stats.drawCalls}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );
