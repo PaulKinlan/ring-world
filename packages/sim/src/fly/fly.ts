@@ -10,6 +10,7 @@ import {
 } from '@arcward/core';
 import { wrapPos } from '../core/pos.ts';
 import type { FlyState, TickInput, View } from '../core/types.ts';
+import { boundedStep, boundedStepAbs, type InteriorBounds } from './interior.ts';
 
 export const MIN_SPEED_LOG10 = 0; // 1 m/s
 export const MAX_SPEED_LOG10 = 6; // 1,000 km/s
@@ -231,7 +232,8 @@ function flightArc(
 /**
  * Moves the view one tick. Forward follows the look direction, pitch included; strafe
  * is level; jump and crouch move straight up and down (along h). The move vector is
- * limited to length 1 so diagonals are not faster.
+ * limited to length 1 so diagonals are not faster. `bounds` stops the step at the end caps and
+ * spin axis of a closed cylinder.
  */
 export function flyStep(
   view: View,
@@ -241,6 +243,7 @@ export function flyStep(
   dtS: number,
   ground?: Ground | null,
   frame?: FlyFrame,
+  bounds?: Readonly<InteriorBounds>,
 ): void {
   if (
     !view ||
@@ -293,8 +296,8 @@ export function flyStep(
   const len = Math.hypot(vS, vU, vH);
   if (!Number.isFinite(len) || len === 0) return;
   const k = (flySpeed(fly) * run * dtS) / Math.max(1, len);
-  const dU = vU * k;
-  const dH = vH * k;
+  const dU = bounds ? boundedStepAbs(view.pos.u, vU * k, bounds.maxAbsU) : vU * k;
+  const dH = bounds ? boundedStep(view.pos.h, vH * k, bounds.maxH) : vH * k;
   const dS = flightArc(frame, view.pos.h, vS * k, dH, dtS);
   if (!Number.isFinite(dS) || !Number.isFinite(dU) || !Number.isFinite(dH)) return;
 
@@ -333,7 +336,8 @@ export function resetFlyDampedVelocity(vel: FlyDampedVelocity): void {
  * Smoothly damped variant of `flyStep` used when `?flags=traversal-feel` is active.
  * Approaches the target velocity vector with exponential rate `dampingRatePerS` (tau ~= 118 ms)
  * so Free-Fly glides cleanly to a stop instead of hard-braking on key release.
- * Returns the live 3D speed in m/s (for dynamic FOV).
+ * `bounds` stops the step at the end caps and spin axis of a closed cylinder, and the velocity
+ * into them. Returns the live 3D speed in m/s (for dynamic FOV).
  */
 export function flyStepSmooth(
   view: View,
@@ -345,6 +349,7 @@ export function flyStepSmooth(
   dampingRatePerS: number,
   ground?: Ground | null,
   frame?: FlyFrame,
+  bounds?: Readonly<InteriorBounds>,
 ): number {
   if (
     !view ||
@@ -438,8 +443,10 @@ export function flyStepSmooth(
     return 0;
   }
 
-  const dU = vel.velU * dtS;
-  const dH = vel.velH * dtS;
+  const dU = bounds ? boundedStepAbs(view.pos.u, vel.velU * dtS, bounds.maxAbsU) : vel.velU * dtS;
+  const dH = bounds ? boundedStep(view.pos.h, vel.velH * dtS, bounds.maxH) : vel.velH * dtS;
+  if (dU !== vel.velU * dtS) vel.velU = 0;
+  if (dH !== vel.velH * dtS) vel.velH = 0;
   const dS = flightArc(frame, view.pos.h, vel.velS * dtS, dH, dtS);
   // Unlike instant flight (a fresh velocity command each tick), damped flight
   // carries the integrated tangential velocity into the next controller step.

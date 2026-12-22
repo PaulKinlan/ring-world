@@ -25,10 +25,12 @@ import {
   flyStepSmooth,
   resetFlyDampedVelocity,
 } from './fly.ts';
+import { type InteriorBounds, interiorBoundsInto } from './interior.ts';
 
 interface FlyFeelRuntime {
   vel: FlyDampedVelocity;
   frame: FlyFrame;
+  bounds: InteriorBounds;
   speedSeeded: boolean;
   wasFlying: boolean;
   lastRing: RingSpec | null;
@@ -44,6 +46,7 @@ function getOrCreateFlyFeel(world: World): FlyFeelRuntime {
     rt = {
       vel: { velS: 0, velU: 0, velH: 0 },
       frame: { radiusM: 0, omegaRadS: 0, velS: 0 },
+      bounds: { maxAbsU: Number.POSITIVE_INFINITY, maxH: Number.POSITIVE_INFINITY },
       speedSeeded: false,
       wasFlying: false,
       lastRing: null,
@@ -173,8 +176,9 @@ export const system: System = {
     frame.radiusM = ring.radiusM;
     frame.omegaRadS = world.spin.omegaRadS;
     frame.velS = 0;
+    const bounds = interiorBoundsInto(ring, rt.bounds);
     if (!feelEnabled) {
-      flyStep(view, fly, input, C, dtS, getPlayerGround(world, ring), frame);
+      flyStep(view, fly, input, C, dtS, getPlayerGround(world, ring), frame, bounds);
     } else {
       const speedMps = flyStepSmooth(
         view,
@@ -186,6 +190,7 @@ export const system: System = {
         TRAVERSAL_FEEL.flyDampingRatePerS,
         getPlayerGround(world, ring),
         frame,
+        bounds,
       );
       stepDynamicFov(
         view,
