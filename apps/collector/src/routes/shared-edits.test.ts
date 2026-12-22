@@ -35,6 +35,7 @@ function makeSqliteD1(): { db: D1Database; raw: DatabaseSync } {
   const raw = new DatabaseSync(':memory:');
   raw.exec(sharedWorldMigrationSql);
   raw.exec(sharedEditsMigrationSql);
+  raw.exec(readFileSync(join(here, '../../migrations/2026-12-21-land-claims.sql'), 'utf8'));
 
   const makeStatement = (sql: string, params: SQLInputValue[] = []): D1PreparedStatement =>
     ({
@@ -119,6 +120,87 @@ function makeBuildOp(overrides: Record<string, unknown> = {}): Record<string, un
     ...overrides,
   };
 }
+
+describe('shared land permissions', () => {
+  const url = 'https://arcward.app/_/w/amber-hollow/edits';
+  it('filters the snapshot by verified player and enforces it at insert, including agents and brush overlap', async () => {
+    const { db, raw } = makeSqliteD1();
+    const env = makeEnv(db);
+    const owner = await testSession(env);
+    const visitor = await testSession(env);
+    const guest = await testSession(env);
+    const add = raw.prepare(`INSERT INTO land_claims
+      (ring_key, tiles, ts0, s, u, half_m, owner_id, editors, expires_ms)
+      VALUES (?, 4096, 4, 50, 120, 1, ?, ?, ?)`);
+    add.run('amber-hollow', owner.playerId, JSON.stringify([guest.playerId]), Date.now() + 60000);
+    add.run('amber-hollow', visitor.playerId, '[]', 1);
+    add.run('another-ring', visitor.playerId, '[]', Date.now() + 60000);
+    const snapshot = async (Cookie: string) =>
+      handleSharedEdits(new Request(`${url}/claims`, { headers: { Cookie } }), env);
+    const response = await snapshot(visitor.human.Cookie);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      ringKey: 'amber-hollow',
+      owner: visitor.playerId,
+      denied: [{ ts0: 4, s: 50, u: 120, halfM: 1 }],
+    });
+    expect(await (await snapshot(owner.human.Cookie)).json()).toMatchObject({ denied: [] });
+    const submit = (headers: Record<string, string>, op: unknown) =>
+      handleSharedEdits(postAs(headers)(url, op), env);
+    expect((await submit(visitor.human, makeBuildOp({ authorId: owner.playerId }))).status).toBe(
+      403,
+    );
+    expect((await submit(visitor.agent, makeDigOp())).status).toBe(403);
+    expect(raw.prepare('SELECT count(*) AS n FROM shared_edit_ops').get()).toMatchObject({ n: 0 });
+    expect((await submit(owner.agent, makeBuildOp())).status).toBe(201);
+    expect((await submit(guest.human, makeDigOp())).status).toBe(201);
+  });
+
+  it('never treats an unauthenticated or truncated snapshot as permission', async () => {
+    const { db, raw } = makeSqliteD1();
+    const env = makeEnv(db);
+    const path = `${url}/claims`;
+    expect((await handleSharedEdits(new Request(path), env)).status).toBe(401);
+    raw.exec(`WITH RECURSIVE parcels(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM parcels WHERE x<1025)
+      INSERT INTO land_claims (ring_key,tiles,ts0,s,u,half_m,owner_id,expires_ms)
+      SELECT 'amber-hollow',4096,x,0,100,1,'other',500 FROM parcels`);
+    const headers = (await testSession(env)).agent;
+    const get = (time: number) =>
+      handleSharedEdits(new Request(path, { headers }), env, { now: () => time });
+    expect((await get(499)).status).toBe(503);
+    expect(await (await get(500)).json()).toMatchObject({ denied: [] });
+  });
+
+  it('checks both old and new sites across the seam even for the part owner', async () => {
+    const { db, raw } = makeSqliteD1();
+    const env = makeEnv(db);
+    const post = postAs((await testSession(env)).human);
+    const submit = (op: unknown) =>
+      handleSharedEdits(post(url, op), env, { circumferenceM: CIRC_M });
+    const pos = { ...SAFE_POS, ts0: -1, s: 63.5 };
+    expect(
+      (
+        await submit(
+          makeBuildOp({ payload: { pos, partKind: 'wall', material: 'stone', yawDeg: 90 } }),
+        )
+      ).status,
+    ).toBe(201);
+    raw
+      .prepare(`INSERT INTO land_claims (ring_key,tiles,ts0,s,u,half_m,owner_id,expires_ms)
+      VALUES ('amber-hollow',4096,0,1,120,1,'someone',?)`)
+      .run(Date.now() + 60000);
+    expect((await submit(makeBuildOp({ clientOpId: 'move' }))).status).toBe(403);
+    const { chunk, rs, ru } = chunkAndRegionForPos(SAFE_POS, CIRC_M);
+    expect(
+      (
+        await submit(
+          makeBuildOp({ action: 'remove', clientOpId: 'delete', ...chunk, rs, ru, payload: {} }),
+        )
+      ).status,
+    ).toBe(403);
+    expect((await submit(makeDigOp())).status).toBe(201);
+  });
+});
 
 describe('verified build owners', () => {
   it('ignores claimed authors, including a copied real id, before ownership and replay checks', async () => {

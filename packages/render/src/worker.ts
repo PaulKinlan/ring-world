@@ -51,6 +51,7 @@ import { outputRangeFor } from './hdr/range.ts';
 import type { SeasonLookTarget } from './season-preview/channel.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from './sky/cylinder-sources.ts';
 import { cylinderSourcesLightFill, skyLightFill } from './sky/light-compat.ts';
+import { createWorkerBuildCapture } from './worker-build-capture.ts';
 
 export interface RenderWorker {
   /** Set once `init` has been handled. */
@@ -140,6 +141,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   let lastViewTick = -1;
   // Messages that arrive while the device is still being created are applied after it.
   const waterHouse = createWaterHouseBridge();
+  let buildCapture: ReturnType<typeof createWorkerBuildCapture> | undefined;
   const early: MainToRender[] = [];
 
   const enqueueEarly = (msg: MainToRender): void => {
@@ -165,6 +167,8 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   };
 
   const releaseInitResources = (): void => {
+    buildCapture?.setRing();
+    buildCapture = undefined;
     waterHouse.reset();
     early.length = 0;
     const stopListen = stopViewListen;
@@ -355,11 +359,13 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         }
         case 'setRing':
+          buildCapture?.setRing();
           waterHouse.setRing(m.spec, activeFlags);
           r.uniforms.artificialRepairs = 0;
           pendingHullView = null;
           activeHullPass?.setHullView(null);
           r.setRing(m.spec);
+          buildCapture?.setRing(m);
           break;
         case 'setWaterHouseSite':
           waterHouse.apply(m);
@@ -579,6 +585,16 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       }
       if (failed) return;
       renderer = r;
+      buildCapture = createWorkerBuildCapture({
+        renderer: r,
+        view,
+        input,
+        canvas: m.canvas,
+        flags,
+        quality: () => activeQuality,
+        preset: () => activePreset,
+        post,
+      });
       const isFallbackAdapter = Boolean(
         (gpu.adapter as { isFallbackAdapter?: boolean } | undefined)?.isFallbackAdapter ??
           (gpu.adapter?.info as { isFallbackAdapter?: boolean } | undefined)?.isFallbackAdapter,
@@ -617,6 +633,12 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     if (msg.type === 'setRing') {
       callHook(() => onRingHook?.(msg.spec), 'render.onRing');
       if (stopped || failed) return;
+    }
+    // Never replay a request against a context installed later during startup.
+    if (msg.type === 'captureSidekickBuild') {
+      if (buildCapture) void buildCapture.handle(msg);
+      else post({ type: 'sidekickBuildCapture', v: PROTOCOL_VERSION, id: msg.id, webps: null });
+      return;
     }
     if (msg.type === 'init') {
       if (initializing || renderer || running) return;

@@ -265,15 +265,32 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
       ],
       'sess-agent',
     );
-    // An older headless session, before `automated` existed: SwiftShader gives it away.
+    // Headless without webdriver: only the GPU marker reveals the agent.
+    await post(
+      [
+        {
+          k: 'event',
+          n: 'obs.start',
+          th: 'main',
+          t: 1000,
+          d: { automated: false, webdriver: false },
+        },
+        { k: 'event', n: 'gpu', th: 'render', t: 1100, d: { isSoftware: true } },
+        { k: 'error', t: 2500, msg: 'swiftshader boom', th: 'render' },
+      ],
+      'sess-swiftshader',
+    );
+    // Legacy software markers work independently, even without an automated flag.
     await post(
       [
         { k: 'event', n: 'obs.start', th: 'main', t: 1000, d: { telemetry: true } },
         { k: 'event', n: 'perf.device', th: 'render', t: 1100, d: { arch: 'SwiftShader' } },
-        { k: 'event', n: 'render.adapter', th: 'render', t: 1100, d: { isFallbackAdapter: true } },
-        { k: 'error', t: 2500, msg: 'swiftshader boom', th: 'render' },
       ],
-      'sess-swiftshader',
+      'sess-legacy',
+    );
+    await post(
+      [{ k: 'event', n: 'render.adapter', th: 'render', t: 1100, d: { isFallbackAdapter: true } }],
+      'sess-fallback',
     );
     // Reduced telemetry must also work without the legacy arch or render.adapter marker.
     await post(
@@ -295,7 +312,7 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
 
   it('keeps everyone without the filter', async () => {
     const { body } = await get(w, '/admin/api/summary?since=1h');
-    expect(body.totals.sessions).toBe(4);
+    expect(body.totals.sessions).toBe(6);
     expect(body.totals.errors).toBe(3);
   });
 
@@ -308,18 +325,38 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
       webdriver: 1,
       hardwareConcurrency: 16,
     };
-    for (const path of ['errors', 'events']) {
-      const result = await get(w, `/admin/api/${path}?automation=agent&limit=1`);
-      expect(result.body.rows).toMatchObject([agent]);
-    }
-    const slow = (await get(w, '/admin/api/slow?automation=agent')).body;
-    expect(slow.frames).toMatchObject([agent]);
-    expect(slow.hists).toMatchObject([agent]);
-    expect((await get(w, '/admin/api/errors?automation=human')).body.rows).toMatchObject([
-      { session: 'sess-player' },
+    const [latestError, latestEvent, events, errors, slow, human, all, invalid] = await Promise.all(
+      [
+        get(w, '/admin/api/errors?automation=agent&limit=1'),
+        get(w, '/admin/api/events?automation=agent&limit=1'),
+        get(w, '/admin/api/events?automation=agent'),
+        get(w, '/admin/api/errors?automation=agent'),
+        get(w, '/admin/api/slow?automation=agent'),
+        get(w, '/admin/api/errors?automation=human'),
+        get(w, '/admin/api/errors?automation=all'),
+        get(w, '/admin/api/errors?automation=maybe'),
+      ],
+    );
+    const software = { session: 'sess-swiftshader', automation: 'agent', webdriver: 0 };
+    expect(latestError.body.rows).toMatchObject([software]);
+    expect(latestEvent.body.rows).toMatchObject([
+      { session: 'sess-coarse-software', automation: 'agent' },
     ]);
-    expect((await get(w, '/admin/api/errors?automation=all')).body.rows).toHaveLength(3);
-    expect((await get(w, '/admin/api/errors?automation=maybe')).res.status).toBe(400);
+    expect(new Set(events.body.rows.map((r: { session: string }) => r.session))).toEqual(
+      new Set([
+        'sess-agent',
+        'sess-swiftshader',
+        'sess-legacy',
+        'sess-fallback',
+        'sess-coarse-software',
+      ]),
+    );
+    expect(errors.body.rows).toMatchObject([software, agent]);
+    expect(slow.body.frames).toMatchObject([agent]);
+    expect(slow.body.hists).toMatchObject([agent]);
+    expect(human.body.rows).toMatchObject([{ session: 'sess-player' }]);
+    expect(all.body.rows).toHaveLength(3);
+    expect(invalid.res.status).toBe(400);
   });
 
   it('drops automated and software-GPU sessions from lists, sessions, frames and summary', async () => {

@@ -8,6 +8,7 @@ import {
   type WorkerScope,
 } from '@arcward/core';
 import { flushObs, initObs, obs, stopObs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from './debug/ring.ts';
 import { NoWebGpuError } from './device/device.ts';
@@ -1161,6 +1162,118 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
     } as unknown as Awaited<ReturnType<Renderer['start']>>);
   }
 
+  it.each([
+    { flags: ['sidekick'] },
+    { flags: ['sidekick-build'] },
+    { flags: ['sidekick', 'sidekick-build'] },
+  ])('gates build views through delivery with $flags', async ({ flags }) => {
+    stubOffscreenWebp();
+    mockRendererStart();
+    vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
+    const frame = { width: 256, height: 128, rgba: new Uint8Array(256 * 128 * 4) };
+    const capture = vi.spyOn(Renderer.prototype, 'captureOneShot').mockResolvedValue(frame);
+    const scope = makeFakeScope();
+    const handle = startRenderWorker(scope as unknown as WorkerScope);
+    const snap = new MessageChannel();
+    const telemetry = new MessageChannel();
+    const send = (data: object) =>
+      scope.dispatch('message', { data: { v: PROTOCOL_VERSION, ...data } });
+    const spec = debugRing();
+    const solo = { solo: true, pathname: '/' };
+    const setRing = (buildCaptureContext?: typeof solo) =>
+      send({ type: 'setRing', spec, buildCaptureContext });
+    const request = (id: number, key = ringKey(spec)) =>
+      send({
+        type: 'captureSidekickBuild',
+        id,
+        ringKey: key,
+        job: { id: 'build', phase: 'checking', partsPlaced: 1 },
+        parts: [{ ts0: 0, s: 1, u: 2, h: 3, radius: 1 }],
+      });
+    const wait = (check: () => void) => vi.waitFor(check, { interval: 1 });
+    const denied = (id: number) =>
+      expect(scope.posted).toContainEqual({
+        v: PROTOCOL_VERSION,
+        type: 'sidekickBuildCapture',
+        id,
+        webps: null,
+      });
+    try {
+      send({
+        type: 'init',
+        flags,
+        quality: 'low',
+        dpr: 1,
+        canvas: { width: 800, height: 400 },
+        snapshots: { input: null, view: null },
+        worldgen: [],
+        snapshotPort: snap.port2,
+        obs: telemetry.port2,
+      });
+      request(0);
+      await wait(() => expect(handle.renderer).not.toBeNull());
+      denied(0);
+      setRing(solo);
+      request(1, 'wrong-key');
+      setRing();
+      request(2);
+      setRing({ solo: false, pathname: '/' });
+      request(3);
+      setRing({ solo: true, pathname: '/w/shared' });
+      request(4);
+      await wait(() => [1, 2, 3, 4].forEach(denied));
+      expect(capture).not.toHaveBeenCalled();
+      setRing(solo);
+      request(5);
+      if (flags.length === 1) {
+        await wait(() => denied(5));
+        expect(capture).not.toHaveBeenCalled();
+        return;
+      }
+      // A same-key replacement must revoke the old request even after returning to solo.
+      setRing();
+      setRing(solo);
+      await wait(() => denied(5));
+      // Denied after the capture module loads, before any view is read back.
+      expect(capture).not.toHaveBeenCalled();
+      capture.mockResolvedValueOnce(frame).mockImplementationOnce(async () => {
+        setRing({ solo: false, pathname: '/w/shared' });
+        return frame;
+      });
+      request(6);
+      request(7);
+      await wait(() => {
+        denied(6);
+        denied(7);
+      });
+      expect(capture).toHaveBeenCalledTimes(2);
+      expect(scope.transfers).toHaveLength(0);
+      setRing(solo);
+      request(8);
+      await wait(() => expect(scope.transfers).toHaveLength(1));
+      expect(capture).toHaveBeenCalledTimes(4);
+      expect(capture).toHaveBeenLastCalledWith({ scale: 1, maxDim: 256 }, expect.any(Function));
+      const { webps } = scope.posted.at(-1) as { webps: ArrayBuffer[] };
+      expect(scope.posted.at(-1)).toMatchObject({ type: 'sidekickBuildCapture', id: 8 });
+      expect(webps).toEqual([expect.any(ArrayBuffer), expect.any(ArrayBuffer)]);
+      expect(webps[0]).not.toBe(webps[1]);
+      expect(scope.transfers[0]?.[0]).toBe(webps[0]);
+      expect(scope.transfers[0]?.[1]).toBe(webps[1]);
+      const received = structuredClone(webps, { transfer: scope.transfers[0] as ArrayBuffer[] });
+      expect(received.map((webp) => webp.byteLength)).toEqual([24, 24]);
+      expect(webps.map((webp) => webp.byteLength)).toEqual([0, 0]);
+    } finally {
+      handle.stop();
+      stopObs();
+      for (const channel of [snap, telemetry]) {
+        channel.port1.close();
+        channel.port2.close();
+      }
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('answers captureForSidekick with WebP sidekickCapture reply + transfer and tracks setQuality tier', async () => {
     stubOffscreenWebp();
     const scope = makeFakeScope();
@@ -1563,7 +1676,25 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
     }
   });
 
-  it('tears down rAF loop, listeners, snapshotPort, and renderer when onFatal fires after start() (#7221)', async () => {
+  it('tears down rAF loop, listeners, snapshotPort, and renderer when onFatal fires after start() (#7221)', () =>
+    checkFatalLosses(
+      'destroyed',
+      'Device was destroyed.',
+      'GPU device lost 4 times; last: destroyed Device was destroyed.',
+    ));
+
+  it('keeps the initial instance loss when replacement devices report destruction (#7407)', () =>
+    checkFatalLosses(
+      'unknown',
+      'A valid external Instance reference no longer exists.',
+      'GPU device lost 4 times; first: unknown A valid external Instance reference no longer exists. (last: destroyed Device was destroyed.)',
+    ));
+
+  async function checkFatalLosses(
+    firstReason: GPUDeviceLostReason,
+    firstMessage: string,
+    expected: string,
+  ) {
     const scope = makeFakeScope() as ReturnType<typeof makeFakeScope> & {
       requestAnimationFrame: (cb: (t: number) => void) => number;
       cancelAnimationFrame: (id: number) => void;
@@ -1708,22 +1839,24 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
           obs: obsCh.port2,
         },
       });
-      await vi.waitFor(() => expect(handle.renderer).not.toBeNull());
+      await vi.waitFor(() => expect(handle.renderer).not.toBeNull(), { interval: 1 });
       expect(rafQueue.size).toBe(1);
       expect(scope.listenerCount('message')).toBe(1);
       expect(portClosed).toBe(false);
 
       // Trigger 4 consecutive device losses (recoveries 1..3 + fatal 4th loss).
       for (let i = 0; i < 4; i++) {
-        await vi.waitFor(() => expect(lostTriggers.length).toBe(i + 1));
+        await vi.waitFor(() => expect(lostTriggers.length).toBe(i + 1), { interval: 1 });
         lostTriggers[i]?.({
-          reason: 'destroyed',
-          message: 'Device was destroyed.',
+          reason: i === 0 ? firstReason : 'destroyed',
+          message: i === 0 ? firstMessage : 'Device was destroyed.',
         } as GPUDeviceLostInfo);
       }
 
-      await vi.waitFor(() =>
-        expect(scope.posted.some((m) => (m as { type?: string }).type === 'fatal')).toBe(true),
+      await vi.waitFor(
+        () =>
+          expect(scope.posted.some((m) => (m as { type?: string }).type === 'fatal')).toBe(true),
+        { interval: 1 },
       );
       const fatals = scope.posted.filter(
         (m) => (m as { type?: string }).type === 'fatal',
@@ -1732,9 +1865,7 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
         reason: string;
       }>;
       expect(fatals).toHaveLength(1);
-      expect(fatals[0]?.reason).toBe(
-        'GPU device lost 4 times; last: destroyed Device was destroyed.',
-      );
+      expect(fatals[0]?.reason).toBe(expected);
       expect(deviceNum).toBe(4);
       expect(handle.renderer).toBeNull();
       expect(rafQueue.size).toBe(0);
@@ -1762,5 +1893,5 @@ describe('startRenderWorker captureForSidekick wiring (#6455)', () => {
       obsCh.port1.close();
       obsCh.port2.close();
     }
-  });
+  }
 });

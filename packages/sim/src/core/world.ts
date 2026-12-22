@@ -225,6 +225,7 @@ export function setRing(
   altM?: number,
 ): void {
   if (!world || !spec || typeof spec !== 'object' || Array.isArray(spec)) return;
+  if (world.ring !== spec) delete world.canBuildOnLand;
   world.ring = spec;
   spinRingCache.delete(world);
   initSpinFromSpec(world.spin, spec);

@@ -37,6 +37,12 @@ export const GPU_FRAME_METRIC = 'gpu.frame';
  * `gpu.*` so naive `name.startsWith('gpu.')` pass-summing consumers never double-count it.
  */
 export const GPU_SPAN_METRIC = 'render.gpu_span';
+/**
+ * Structured boot/fallback telemetry event emitted once per session by the renderer
+ * (`78-non-webgpu-mobile-fallback.md` §3.6, `32-telemetry-privacy.md`).
+ * Event name only — never a render CPU phase histogram.
+ */
+export const RENDER_BACKEND_EVENT = 'render.backend';
 
 export const frameMetric = (thread: ThreadId): FrameMetricName => `${thread}.frame`;
 export const tickMetric = (thread: ThreadId): TickMetricName => `${thread}.tick`;
@@ -51,9 +57,9 @@ export function gpuPassMetric(pass: string): GpuPassMetricName {
   return `gpu.${pass}`;
 }
 /**
- * `frame`, `tick`, `interval` and `gpu_span` are reserved: `render.frame` is the render
- * thread's whole frame, `render.interval` is `FRAME_INTERVAL_METRIC`, and
- * `render.gpu_span` is `GPU_SPAN_METRIC`.
+ * `frame`, `tick`, `interval`, `gpu_span` and `backend` are reserved: `render.frame` is the
+ * render thread's whole frame, `render.interval` is `FRAME_INTERVAL_METRIC`,
+ * `render.gpu_span` is `GPU_SPAN_METRIC`, and `render.backend` is `RENDER_BACKEND_EVENT`.
  */
 export function renderPhaseMetric(phase: string): RenderPhaseMetricName {
   if (
@@ -61,6 +67,7 @@ export function renderPhaseMetric(phase: string): RenderPhaseMetricName {
     phase === 'tick' ||
     phase === 'interval' ||
     phase === 'gpu_span' ||
+    phase === 'backend' ||
     phase === ''
   ) {
     throw new RangeError(`render phase name is reserved or empty: "${phase}"`);
@@ -107,6 +114,7 @@ export function classifyMetric(
   if (name === GPU_FRAME_METRIC || name === GPU_SPAN_METRIC) {
     return thread === 'render' ? { group: 'thread', budget: 'gpu' } : null;
   }
+  if (name === RENDER_BACKEND_EVENT) return null;
   // Whole-thread names belong to the thread in their prefix and to nothing else, so a
   // `render.tick` or `render.frame` from another thread is never taken for a phase.
   if (name.endsWith('.frame') || name.endsWith('.tick')) {

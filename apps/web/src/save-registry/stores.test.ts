@@ -6,7 +6,7 @@ import { ATLAS_DB_NAME, ATLAS_DB_VERSION, ATLAS_STORE_NAME } from '../atlas-stor
 import { CAIRNS_IDB_NAME, CAIRNS_IDB_STORE, CAIRNS_OPFS_DIR } from '../cairns/store.ts';
 import { DIGGING_IDB_NAME, DIGGING_IDB_STORE, DIGGING_OPFS_DIR } from '../digging/store.ts';
 import { locationMatches } from './registry.ts';
-import { SAVE_SPECS } from './stores.ts';
+import { listSaves, SAVE_SPECS } from './stores.ts';
 import type { SaveArea } from './types.ts';
 
 // Every source file of the page and the packages, as text. Tests and this folder are left out.
@@ -102,6 +102,14 @@ describe('the table matches what the owners export', () => {
     expect(idb(DIGGING_IDB_NAME)?.stores[0]?.name).toBe(DIGGING_IDB_STORE);
     expect(claimed(CAIRNS_OPFS_DIR, ['opfs'])).toBe(true);
     expect(claimed(DIGGING_OPFS_DIR, ['opfs'])).toBe(true);
+  });
+
+  it('keeps the private blueprint library on this device and out of world files', () => {
+    const owner = 'apps/web/src/sidekick/library';
+    const library = SAVE_SPECS.filter((spec) => spec.owner === owner);
+    expect(library).toMatchObject([{ kind: 'device', holdsText: true }]);
+    expect(library[0]?.locations).toEqual([{ area: 'local', name: 'arcward.blueprints.v1' }]);
+    expect(listSaves({ exportedOnly: true }).some((save) => save.owner === owner)).toBe(false);
   });
 
   it('no name is listed twice', () => {

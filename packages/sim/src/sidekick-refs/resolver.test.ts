@@ -2,6 +2,13 @@ import { type Feature, fromAbsS, type SidekickRef } from '@arcward/core';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, raycastGround, sectorFeatures } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
+import {
+  getBuildingLog,
+  placeWorldBuildingPart,
+  removeWorldBuildingPart,
+  setBuildingGround,
+} from '../building/system.ts';
+import type { World } from '../core/types.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import { createHeightFieldGround } from '../player/capsule.ts';
 import { setPlayerGround } from '../player/system.ts';
@@ -9,6 +16,12 @@ import { viewDirection } from '../survey/arch.ts';
 import { groundSurveyRangeM } from '../survey/survey.ts';
 import { setWorldWater, sharedRingContext } from '../water/state.ts';
 import { createRefResolver } from './resolver.ts';
+
+// Unit tests of dispatch treat each loose part as its own build; production groups tracked
+// sidekick build instances (getSidekickBuildInstances).
+const eachPartABuild = {
+  builds: (w: World) => new Map(getBuildingLog(w).parts.map((p) => [p.id, [p]] as const)),
+};
 
 const { spec } = ringSpecFromName('sidekick-refs', presets.small);
 const ctx = sharedRingContext(spec);
@@ -171,5 +184,133 @@ describe('bound sidekick references', () => {
     world.flags = new Set();
     expect(resolver.handle(world, msg)).toBeNull();
     expect(resolver.handle(createWorld(['sidekick']), msg)).toBeNull();
+  });
+
+  it('dispatches @selected via explicit selection or reticle fallback, strips instanceId, clears stale state, and omits misses (#7298)', () => {
+    const flatH = heightAt(ctx, 0, 2, 0);
+    const flatGround = createHeightFieldGround(() => flatH, spec.circumferenceM);
+    const viewPos = { ts0: 0, s: 2, u: 0, h: flatH + 1.5 };
+    const world = createWorld(['sidekick', 'sidekick-build', 'building', 'no-sim-water']);
+    setRing(world, spec, viewPos, [0, 0]);
+    setPlayerGround(world, flatGround);
+    setBuildingGround(world, flatGround);
+
+    // Place a real building part directly in front of the player (+s direction at yaw=0)
+    const placedA = placeWorldBuildingPart(world, {
+      kind: 'stone-wall',
+      pos: { ts0: 0, s: 10, u: 0, h: flatH },
+      yawRad: 0,
+      author: 'hostile-author-name',
+    });
+    const placedB = placeWorldBuildingPart(world, {
+      kind: 'alloy-strut',
+      pos: { ts0: 0, s: 18, u: 8, h: flatH },
+      yawRad: 0,
+    });
+    expect(placedA.placed).toBe(true);
+    expect(placedB.placed).toBe(true);
+    if (!placedA.part || !placedB.part) throw new Error('expected placed parts');
+
+    const resolver = createRefResolver(owner, undefined, eachPartABuild);
+
+    // Reticle fallback hits placedA along +s ray
+    const reticleReply = resolver.handle(world, request('@selected'));
+    expect(reticleReply?.refs).toHaveLength(1);
+    const first = reticleReply?.refs[0];
+    expect(first).toEqual({
+      ref: '@selected',
+      pos: {
+        ts0: placedA.part.pos.ts0,
+        s: placedA.part.pos.s,
+        u: placedA.part.pos.u,
+        h: placedA.part.pos.h + 1.2,
+      },
+      radiusM: 6,
+      surface: expect.any(Number),
+      slopeDeg: 0,
+      selected: {
+        bounds: {
+          sizeS: expect.closeTo(2.0, 6),
+          sizeU: expect.closeTo(0.45, 6),
+          heightM: expect.closeTo(2.4, 6),
+        },
+        partCount: 1,
+      },
+    });
+    expect('instanceId' in (first ?? {})).toBe(false);
+    expect(JSON.stringify(reticleReply)).not.toContain('hostile-author-name');
+
+    // Explicit selection wins over reticle even when looking at placedA
+    resolver.selection.select(world, placedB.part.id);
+    const explicitReply = resolver.handle(world, request('@selected'));
+    expect(explicitReply?.refs[0]?.selected).toEqual({
+      bounds: {
+        sizeS: expect.closeTo(0.4, 6),
+        sizeU: expect.closeTo(0.4, 6),
+        heightM: expect.closeTo(3.0, 6),
+      },
+      partCount: 1,
+    });
+    expect(explicitReply?.refs[0]?.pos.u).toBeCloseTo(placedB.part.pos.u, 4);
+
+    // Removing explicitly selected build clears stale selection and falls back to reticle
+    expect(removeWorldBuildingPart(world, placedB.part.id)).toBe(true);
+    const afterRemove = resolver.handle(world, request('@selected'));
+    expect(afterRemove?.refs[0]?.selected).toEqual({
+      bounds: {
+        sizeS: expect.closeTo(2.0, 6),
+        sizeU: expect.closeTo(0.45, 6),
+        heightM: expect.closeTo(2.4, 6),
+      },
+      partCount: 1,
+    });
+
+    // Looking away from any build omits @selected cleanly
+    world.view.yaw = Math.PI;
+    expect(resolver.handle(world, request('@selected'))?.refs).toEqual([]);
+
+    // Flag off suppresses @selected completely
+    world.view.yaw = 0;
+    world.flags = new Set(['sidekick', 'building', 'no-sim-water']);
+    expect(resolver.handle(world, request('@selected'))?.refs).toEqual([]);
+
+    // Never spreads extra/hostile fields or instanceId from an injected selection binding
+    world.flags = new Set(['sidekick', 'sidekick-build', 'building', 'no-sim-water']);
+    const hostileResolver = createRefResolver(owner, undefined, {
+      selection: {
+        select() {},
+        resolve() {
+          return {
+            ref: '@selected',
+            instanceId: 999,
+            pos: { ...viewPos, label: 'hostile-pos' } as unknown as typeof viewPos,
+            bounds: { sizeS: 4, sizeU: 6, heightM: 3, label: 'hostile-bounds' } as unknown as {
+              sizeS: number;
+              sizeU: number;
+              heightM: number;
+            },
+            partCount: 5,
+            author: 'hostile-binding',
+          } as unknown as {
+            ref: '@selected';
+            instanceId: number;
+            pos: typeof viewPos;
+            bounds: { sizeS: number; sizeU: number; heightM: number };
+            partCount: number;
+          };
+        },
+      },
+    });
+    const clean = hostileResolver.handle(world, request('@selected'))?.refs[0];
+    expect(clean).toEqual({
+      ref: '@selected',
+      pos: viewPos,
+      radiusM: 6,
+      surface: expect.any(Number),
+      slopeDeg: 0,
+      selected: { bounds: { sizeS: 4, sizeU: 6, heightM: 3 }, partCount: 5 },
+    });
+    expect(JSON.stringify(clean)).not.toContain('999');
+    expect(JSON.stringify(clean)).not.toContain('hostile');
   });
 });
