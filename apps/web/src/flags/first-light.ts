@@ -1,9 +1,9 @@
 // ?flags=first-light (docs/design/31-onboarding.md, Lens 1 #2):
-// Activates the reactive first-30s arrival experience behind a lazy dynamic import so bare `/`
-// pays zero startup bundle bytes and zero CPU overhead when disabled.
+// Load the reactive arrival sequence only when the flag is enabled.
 
 import type { FirstLightController } from '../first-light/boot.ts';
 import type { ArrivalTitle } from '../first-light/title.ts';
+import { trackPlay } from '../lazy-input.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
@@ -26,25 +26,13 @@ const flag: FeatureFlag = {
     const page = typeof document !== 'undefined' ? document.documentElement : null;
     if (!app.spec || page?.dataset.cameHome !== undefined) return undefined;
     let stopped = false;
-    let userActed = arrivedApps.has(app);
+    const arrived = arrivedApps.has(app);
     arrivedApps.add(app);
+    const localPlay = !app.play && app.ringReady ? trackPlay() : undefined;
+    const play = app.play ?? localPlay;
+    const userActed = () => arrived || play?.hasActed() === true;
     let controller: FirstLightController | undefined;
     let title: ArrivalTitle | undefined;
-    const win = typeof window !== 'undefined' ? window : null;
-    const removeInputListeners = () => {
-      win?.removeEventListener('keydown', onUserInput);
-      win?.removeEventListener('pointerdown', onUserInput);
-    };
-    const onUserInput = (e: Event) => {
-      // The tap that opens the game on a phone is not yet play.
-      if ((e.target as Element | null)?.closest?.('.aw-mobile-start')) return;
-      userActed = true;
-      removeInputListeners();
-    };
-    if (app.ringReady && win) {
-      win.addEventListener('keydown', onUserInput, { passive: true });
-      win.addEventListener('pointerdown', onUserInput, { passive: true });
-    }
 
     mountLazyFlag(
       async () => {
@@ -52,29 +40,23 @@ const flag: FeatureFlag = {
         return mod;
       },
       ({ attachFirstLight, attachArrivalTitle, FIRST_LIGHT_EVENT }) => {
-        if (stopped) {
-          removeInputListeners();
-          return;
-        }
+        if (stopped) return;
         // First, because First Light can start while it attaches.
-        title = attachArrivalTitle(app, FIRST_LIGHT_EVENT, () => userActed);
+        title = attachArrivalTitle(app, FIRST_LIGHT_EVENT, userActed);
         controller = attachFirstLight(app, {
-          skipArrivalFraming: userActed,
-          shouldSkipArrivalFraming: () => userActed,
+          skipArrivalFraming: userActed(),
+          shouldSkipArrivalFraming: userActed,
         });
       },
       {
         isStopped: () => stopped,
-        onError: () => {
-          removeInputListeners();
-          // Optional onboarding flag: dynamic load failure never blocks the page.
-        },
+        onError: () => localPlay?.stop(),
       },
     );
 
     return () => {
       stopped = true;
-      removeInputListeners();
+      localPlay?.stop();
       title?.stop();
       controller?.stop();
       controller = undefined;
