@@ -391,7 +391,7 @@ export async function submitSharedEditOp(
       ok: false,
       status: 403,
       code: 'forbidden_owner',
-      error: 'cannot modify a build part without ownership',
+      error: 'edit requires land permission and ownership of any existing build part',
     };
   const seq = inserted.seq;
   const threshold = opts.compactionThreshold ?? SHARED_EDIT_COMPACTION_THRESHOLD;
