@@ -1,16 +1,16 @@
 // Where a mark is and how to come back to it: the saved address of a home, and distances and directions on the ring.
 import { formatAddress } from '@arcward/address';
 import { deltaPosS, normalisePos, type RingPos, type RingSpec } from '@arcward/core';
-import { spectacleDayFraction } from '@arcward/light';
+import { ringSpectacles } from '@arcward/light';
 import type { App } from '../app.ts';
-import { addressFromView } from '../world.ts';
+import { addressFromView, tAt, timeForT } from '../world.ts';
 import type { MarkPos } from './marks.ts';
 
 /** How far ahead of the player an offered fire is lit, metres. */
-export const FIRE_AHEAD_M = 3.5;
-/** Seconds of ring time before dusk that a fire's home opens at, so its light shows. */
-const BEFORE_DUSK_S = 20;
-const LOOK_DOWN_RAD = -0.12;
+export const FIRE_AHEAD_M = 5;
+/** How far through dusk a fire's home opens: dark enough for its light to show on the ground. */
+const DUSK_SHARE = 0.75;
+const LOOK_DOWN_RAD = -0.1;
 
 export function distanceM(a: MarkPos, b: MarkPos, spec: Pick<RingSpec, 'circumferenceM'>): number {
   return Math.hypot(deltaPosS(a, b, spec.circumferenceM), b.u - a.u);
@@ -27,6 +27,13 @@ export function pointAlong(pos: RingPos, yaw: number, metres: number, spec: Ring
     },
     spec.circumferenceM,
   );
+}
+
+function duskT(spec: RingSpec, pos: RingPos, flags: readonly string[]): number | undefined {
+  const dusk = ringSpectacles(spec, 0).find((x) => x.kind === 'dusk');
+  if (!dusk) return undefined;
+  const startS = timeForT(spec, pos, dusk.dayFraction, flags);
+  return tAt(spec, pos, startS + DUSK_SHARE * dusk.durationS, flags);
 }
 
 /**
@@ -54,7 +61,7 @@ export function homePath(
   const a = addressFromView(spec, address, { pos, look, timeS: view.timeS }, app.flags);
   a.flags = [];
   if (app.ringRealTime) delete a.t;
-  else if (mark.kind === 'fire') a.t = spectacleDayFraction(spec, 'dusk', BEFORE_DUSK_S);
+  else if (mark.kind === 'fire') a.t = duskT(spec, pos, app.flags);
   const path = formatAddress(a);
   // The page keeps these two beside the address: they choose the ring's shape and its ground.
   const from = new URLSearchParams(search);

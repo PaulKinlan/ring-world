@@ -32,7 +32,7 @@ const TICK_MS = 1000;
 const SAVE_SEEN_MS = 60_000;
 /** Walking this far from where the card appeared closes it. */
 const CARD_REACH_M = 100;
-const AT_FIRE_M = 6;
+const AT_FIRE_M = 8;
 const AT_GROVE_M = 40;
 /** Prompts of other features that a fire offer waits for. */
 const OTHER_PROMPTS = '.aw-first-light:not([hidden]), .aw-fl-next:not([hidden])';

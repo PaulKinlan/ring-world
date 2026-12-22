@@ -1,10 +1,10 @@
-// The day thread's one card, low in the middle of the view: the note on return, and the offer of a fire. One at a time, never modal, plain text only.
+// The day thread's one card, low on the left, clear of what it talks about: the note on return, and the offer of a fire. One at a time, never modal, plain text only.
 
 export const DAY_THREAD_STYLE_ID = 'aw-day-thread-style';
 
 const CSS = `
-section.aw-day-thread{position:fixed;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);
-  z-index:var(--aw-z-hud-pill, 15);box-sizing:border-box;width:max-content;max-width:min(460px,calc(100dvw - 24px));padding:10px 14px 12px;
+section.aw-day-thread{position:fixed;left:12px;bottom:64px;
+  z-index:var(--aw-z-hud-pill, 15);box-sizing:border-box;width:max-content;max-width:min(385px,calc(100dvw - 24px));padding:10px 14px 12px;
   font:14px/1.45 system-ui,sans-serif;color:#f6ead9;background:rgb(20 15 12 / .88);
   border:1px solid rgb(255 190 120 / .3);border-radius:14px;box-shadow:0 8px 22px rgb(0 0 0 / .38);pointer-events:auto}
 .aw-day-thread .aw-day-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -20,8 +20,9 @@ section.aw-day-thread{position:fixed;left:50%;bottom:max(16px,env(safe-area-inse
 .aw-day-thread button:focus-visible{outline:2px solid #ffd9a8;outline-offset:2px}
 .aw-day-thread kbd{font:inherit;opacity:.75}
 html.aw-clean .aw-day-thread,body.aw-clean .aw-day-thread,body:has(.aw-ui.aw-clean) .aw-day-thread{display:none}
+@media (pointer:coarse){section.aw-day-thread{top:12px;bottom:auto;max-width:285px}}
+@media (max-width:640px){section.aw-day-thread{top:300px;bottom:auto;max-width:calc(100dvw - 24px)}}
 @media (pointer:coarse),(max-width:640px){
-  section.aw-day-thread{top:120px;bottom:auto;width:calc(100dvw - 24px)}
   .aw-day-thread button,.aw-day-thread button.aw-day-close{min-height:44px;min-width:44px}
 }
 @media (prefers-reduced-motion:no-preference){
