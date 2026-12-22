@@ -54,6 +54,7 @@ import {
   userMessageForError,
   validateSandboxBlueprint,
 } from './index.ts';
+import { SANDBOX_COLD_START_GRACE_MS } from './limits.ts';
 import { quickJsRuntimeLoader } from './quickjs-engine.ts';
 
 const SANDBOX_DIR = import.meta.dirname;
@@ -511,10 +512,22 @@ describe('sidekick layout sandbox (#7196, Design 77 §6)', () => {
       const host = createLayoutWorkerHost(async () => createNodeVmTestRuntime());
       const workers = createFakeWorkerHarness(host, { hang: true });
 
-      const res = await runLayoutScript(
-        { source: 'while (true) {}', input: makeFlatSiteInput(8, 8) },
-        { timeoutMs: 40, createWorker: () => workers.createWorker() },
-      );
+      const timeoutMs = 40;
+      vi.useFakeTimers();
+      let res: SandboxResult;
+      try {
+        const pending = runLayoutScript(
+          { source: 'while (true) {}', input: makeFlatSiteInput(8, 8) },
+          { timeoutMs, createWorker: () => workers.createWorker() },
+        );
+        await vi.advanceTimersByTimeAsync(timeoutMs + SANDBOX_COLD_START_GRACE_MS - 1);
+        expect(workers.terminated).toBe(0);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(workers.terminated).toBe(1);
+        res = await pending;
+      } finally {
+        vi.useRealTimers();
+      }
 
       expect(res.ok).toBe(false);
       if (!res.ok) {
