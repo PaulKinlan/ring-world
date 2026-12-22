@@ -37,7 +37,7 @@ struct AvatarInstanceData {
   posScale: vec4<f32>,
   // x: yawRad, y: pitchRad, z: speedMps, w: accentHue
   motion: vec4<f32>,
-  // x: mode (0=explorer, 1=flycycle, 2=ship, 3=agent-emblem), y: isAgent (0|1), z: alpha, w: idx
+  // x: mode (0=explorer, 1=flycycle, 2=ship, 3=agent-emblem, 4=light held up), y: isAgent (0|1), z: alpha, w: idx
   flags: vec4<f32>,
 };
 
@@ -50,7 +50,7 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: avvec2,
   @location(1) @interpolate(flat, either) color: avvec3,
-  // x: mode (0..3), y: isAnimatedAgent (0|1), z: alpha * breathe, w: wrapped phase [0, 2*pi)
+  // x: mode (0..4), y: isAnimatedAgent (0|1), z: alpha * breathe, w: wrapped phase [0, 2*pi)
   @location(2) @interpolate(flat, either) info: avvec4,
 };
 
@@ -63,6 +63,10 @@ fn avSafeNorm(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 }
 
 fn avPalette(isAgent: bool, mode: f32, hue: avf16) -> avvec3 {
+  if (mode > 3.5) {
+    // A light held up in greeting: lamplight, warmer and paler than any suit.
+    return avvec3(avf16(1.00), avf16(0.80), avf16(0.46));
+  }
   if (mode > 2.5) {
     // AI-Agent geometric diamond/halo emblem: unmistakable electric cyan-violet.
     return mix(
@@ -180,7 +184,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   out.uv = avvec2(avf16(uCoord), avf16(vSigned));
   out.color = avPalette(isAgent, mode, avf16(clamp(inst.motion.w, 0.0, 1.0)));
   out.info = avvec4(
-    avf16(clamp(mode, 0.0, 3.0)),
+    avf16(clamp(mode, 0.0, 4.0)),
     avf16(isAnimAgent),
     avf16(clamp(alpha * vsBreathe, 0.0, 4.0)),
     avf16(vsPhase),
@@ -278,6 +282,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let aura = exp2(max(-rad2 * avf16(3.5 * AV_LOG2E), minExpH)) * avf16(0.32);
     glowH = wing * avf16(0.85) + wingRim * avf16(0.90) + (nacL + nacR) * avf16(1.25) + aura;
     coreHighlightH = min(avf16(1.0), wingRim * avf16(0.45) + nacL + nacR) * avf16(0.65);
+  } else if (modeH > avf16(3.5)) {
+    // Mode 4: a small bright lamp in a wide soft glow.
+    let lamp = exp2(max(-rad2 * avf16(60.0 * AV_LOG2E), minExpH));
+    let halo = exp2(max(-rad2 * avf16(9.0 * AV_LOG2E), minExpH));
+    let edge = max(avf16(1.0) - rad2, avf16(0.0));
+    glowH = lamp * avf16(2.4) + halo * avf16(0.55) + edge * edge * avf16(0.12);
+    coreHighlightH = lamp * avf16(0.7);
   } else {
     // Mode 3: Distinct glowing geometric AI-Agent Diamond + Outer Halo Emblem!
     let rad = sqrt(max(rad2, avf16(0.0)));

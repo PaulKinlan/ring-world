@@ -19,7 +19,7 @@ struct SuitInstanceData {
   posScale: vec4<f32>,
   // x: yawRad, y: pitchRad, z: speedMps, w: accentHue
   motion: vec4<f32>,
-  // x: velH, y: isAgent (0|1), z: alpha, w: idx
+  // x: velH, y: isAgent (0|1) + 2 * gesture (1 wave, 2 light) + 0.9 * raise (see gesture.ts), z: alpha, w: idx
   flags: vec4<f32>,
 };
 
@@ -86,6 +86,38 @@ fn distalJointWeight(y: f32, pivotY: f32, halfBand: f32) -> f32 {
   return 1.0 - smoothstep(pivotY - halfBand, pivotY + halfBand, y);
 }
 
+fn rotAroundZ(v: vec3<f32>, pivot: vec3<f32>, angle: f32) -> vec3<f32> {
+  let p = v - pivot;
+  let c = cos(angle);
+  let s = sin(angle);
+  return pivot + vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
+}
+
+fn rotVecZ(n: vec3<f32>, angle: f32) -> vec3<f32> {
+  let c = cos(angle);
+  let s = sin(angle);
+  return vec3<f32>(n.x * c - n.y * s, n.x * s + n.y * c, n.z);
+}
+
+fn suitIsAgent(actor: f32) -> bool {
+  return fract(floor(actor) * 0.5) > 0.25;
+}
+
+// The arm of a gesture (bones 6 and 7). x: shoulder angle, y: forearm angle, z: how far up it is (0..1).
+fn suitArm(actor: f32, t: f32) -> vec3<f32> {
+  let gesture = floor(actor * 0.5);
+  if (gesture < 0.5) {
+    return vec3<f32>(0.0);
+  }
+  let raw = clamp(fract(actor) / 0.9, 0.0, 1.0);
+  let raise = raw * raw * (3.0 - 2.0 * raw);
+  // A wave swings the forearm about once a second; a light is held still, straight up.
+  let swing = select(0.0, 0.42 * sin(t * 6.4), gesture < 1.5);
+  let shoulder = select(-2.95, -2.35, gesture < 1.5);
+  let forearm = select(0.0, -0.45, gesture < 1.5);
+  return vec3<f32>(shoulder * raise, (forearm + swing) * raise, raise);
+}
+
 fn poseExplorerVertex(
   inPos: vec3<f32>,
   inNorm: vec3<f32>,
@@ -95,6 +127,17 @@ fn poseExplorerVertex(
   var p = inPos;
   var n = inNorm;
   let reduced = suitAv.info.z > 0.5;
+  let isRightArm = boneId == 6 || boneId == 7;
+  let shR = vec3<f32>(-0.22, 1.40, 0.0);
+  let elbR = vec3<f32>(-0.272, 1.15, 0.014);
+  let arm = suitArm(inst.flags.y, select(suitAv.info.y, 0.0, reduced));
+  if (isRightArm && arm.z > 0.0) {
+    let forearm = arm.y * distalJointWeight(inPos.y, elbR.y, 0.05);
+    p = rotAroundZ(p, elbR, forearm);
+    n = rotVecZ(n, forearm);
+    p = rotAroundZ(p, shR, arm.x);
+    n = rotVecZ(n, arm.x);
+  }
   if (reduced) {
     return PosedSuit(p, n);
   }
@@ -150,13 +193,13 @@ fn poseExplorerVertex(
     }
     p = rotAroundX(p, shL, armAng);
     n = rotVecX(n, armAng);
-  } else if (boneId == 6 || boneId == 7) {
-    let shR = vec3<f32>(-0.22, 1.40, 0.0);
-    let elbR = vec3<f32>(-0.272, 1.15, 0.014);
-    let armAng = sWalk * 0.36 * walkWeight - 0.12 * flyWeight;
+  } else if (isRightArm) {
+    // A raised arm leaves the walking swing behind.
+    let swing = 1.0 - arm.z;
+    let armAng = (sWalk * 0.36 * walkWeight - 0.12 * flyWeight) * swing;
     let elbW = distalJointWeight(inPos.y, elbR.y, 0.05);
     if (elbW > 0.0) {
-      let bend = ((0.18 + max(0.0, -sWalk) * 0.32) * walkWeight + 0.24 * flyWeight) * elbW;
+      let bend = ((0.18 + max(0.0, -sWalk) * 0.32) * walkWeight + 0.24 * flyWeight) * elbW * swing;
       p = rotAroundX(p, elbR, -bend);
       n = rotVecX(n, -bend);
     }
@@ -266,7 +309,7 @@ fn placeSuitVertex(
   let pulseHz = select(clamp(suitAv.info.w, 0.0, 0.35), 0.0, reduced);
   let phase = fract((suitAv.info.y * pulseHz * SUIT_TWO_PI + inst.flags.w * 0.73) / SUIT_TWO_PI) * SUIT_TWO_PI;
   out.agentHue = avvec4(
-    avf16(inst.flags.y),
+    avf16(select(0.0, 1.0, suitIsAgent(inst.flags.y))),
     avf16(clamp(inst.motion.w, 0.0, 1.0)),
     avf16(clamp(inst.flags.z, 0.0, 2.0)),
     avf16(phase),

@@ -258,7 +258,7 @@ afterEach(() => {
 });
 
 describe('web shared-world entry (#5909)', () => {
-  it('switches /r/ -> /w/ and 1-click /w/ -> /r/ preserving exact ring, sector, coords, look, and t', () => {
+  it('switches /r/ -> /w/ and 1-click /w/ -> /r/ preserving exact ring, sector, coords and look, and t on the way back', () => {
     const soloApp = makeFakeApp({
       ring: 'amber-hollow',
       shared: false,
@@ -291,7 +291,8 @@ describe('web shared-world entry (#5909)', () => {
       expect(parsedShared.sector).toBe(soloApp.expectedSector);
       expect(parsedShared.x).toBeCloseTo(expectedFromView.x ?? 0, 2);
       expect(parsedShared.y).toBeCloseTo(expectedFromView.y ?? 0, 2);
-      expect(parsedShared.t).toBeCloseTo(0.675, 2);
+      // Everyone in a shared world is at its own time (design 79).
+      expect(parsedShared.t).toBeUndefined();
       expect(parsedShared.look?.[0]).toBeCloseTo(215.5, 0);
       expect(parsedShared.look?.[1]).toBeCloseTo(14.5, 0);
     }
@@ -432,7 +433,7 @@ describe('web shared-world entry (#5909)', () => {
       expect(parsedDest.shared).toBe(true);
       expect(parsedDest.ring).toBe('amber-hollow');
       expect(parsedDest.sector).toBe(app.expectedSector);
-      expect(parsedDest.t).toBeCloseTo(0.35, 2);
+      expect(parsedDest.t).toBeUndefined();
     }
 
     // Escape closes the open card cleanly and restores focus to trigger.

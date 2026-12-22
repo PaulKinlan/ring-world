@@ -85,7 +85,7 @@ at the same coordinates. Private `/r/` saves are never merged into `/w/`.
 - **Compact 44-byte binary pose packet** (with JSON mirror for MCP debug):
   `u8 ver|flags(actorKind,mode,emote)`, `u16 entityId`, `f64 s_region_m`, `f32 u_region_m`,
   `f32 h`, `i16 yaw_q/pitch_q/vx_q/vy_q/vz_q`, `u32 simTick` (`10 Hz` walk/glide, `15 Hz`
-  craft, `0 Hz` idle -> DO hibernates).
+  craft, `0.25 Hz` idle, so someone standing still stays visible, 79).
 - **Interest management (`MP3`):** nearest 16 actors at `10 Hz`, actors 17–32 at `2 Hz`,
   beyond 32 as `0.5 Hz` distant silhouettes — always one canonical ring, never split instances.
 - **Render (`packages/render/src/avatars/`):** instanced explorer + Flycycle/Ship silhouettes
