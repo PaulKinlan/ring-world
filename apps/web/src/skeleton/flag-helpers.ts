@@ -329,6 +329,8 @@ interface PendingBootPortEntry {
 }
 
 export interface BootHostMeta {
+  /** The sim worker may be created after startApp returns. */
+  readonly getSimWorker?: () => Worker | null;
   readonly canvas?: HTMLElement;
   readonly hasWebGPU?: boolean;
 }
@@ -518,7 +520,12 @@ export function configureDeclarativeBoot(
 }
 
 /** Links boot-configured declarative ports, host metadata, and initial query search onto the started `App`. */
-export function linkBootPortsToApp(boot: AppOptions, app: App, resolvedSearch?: string): void {
+export function linkBootPortsToApp(
+  boot: AppOptions,
+  app: App,
+  resolvedSearch?: string,
+  getSimWorker?: () => Worker | null,
+): void {
   const hostMap = portsByHost.get(boot);
   if (hostMap) portsByHost.set(app, hostMap);
   const search = resolvedSearch ?? initialSearchByHost.get(boot) ?? boot.location?.search;
@@ -527,13 +534,14 @@ export function linkBootPortsToApp(boot: AppOptions, app: App, resolvedSearch?: 
     const canvas = (boot as { readonly canvas?: HTMLElement }).canvas;
     const hasWebGPU = (boot as { readonly hasWebGPU?: boolean }).hasWebGPU;
     hostMetaByApp.set(app, {
+      ...(getSimWorker ? { getSimWorker } : {}),
       ...(canvas ? { canvas } : {}),
       ...(hasWebGPU !== undefined ? { hasWebGPU } : {}),
     });
   }
 }
 
-/** Returns host `canvas` / `hasWebGPU` captured from `startSkeleton(opts)` for `app`. */
+/** Returns host metadata captured by the skeleton that started `app`. */
 export function getBootHostMeta(app: App | null | undefined): BootHostMeta | undefined {
   return app && typeof app === 'object' ? hostMetaByApp.get(app) : undefined;
 }
