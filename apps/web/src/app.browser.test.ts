@@ -224,7 +224,7 @@ describe('startApp', () => {
     expect(e.message.dataset.kind).toBe('warning');
     expect(e.message.textContent).toContain('unknown sector');
     expect(await a.started).toBe(true);
-    // Match the shared CI SwiftShader GPU-loss guard in lines 117-120 above: only a fatal
+    // Same headless GPU-loss allowance as the first boot test in this file: only a fatal
     // renderer drop may replace the synchronous step-3 address warning while awaiting startup.
     if (e.message.dataset.kind !== 'warning') {
       expect(e.message.textContent).toMatch(/^The renderer stopped:/);

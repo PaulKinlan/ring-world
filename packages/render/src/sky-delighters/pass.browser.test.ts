@@ -509,7 +509,7 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
     console.log(
       `[sky-delighters-dusk] f16=${pass.usingF16} sw=${tier.software} size=${tier.width}x${tier.height} frames=${n} draws=${pass.lastDrawCalls} frameRawMs=${frameRawMs.toFixed(3)} frameNormMs=${frameNormMs.toFixed(3)} factor=${m.runnerFactor.toFixed(2)}x`,
     );
-    expect(frameRawMs).toBeLessThan(tier.software ? 200 : 12);
+    expect(frameRawMs).toBeLessThan(12);
 
     r.destroy();
     expect(pass.usingF16).toBe(false);

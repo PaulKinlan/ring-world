@@ -509,7 +509,7 @@ describe('GeothermalPlumesPass (WebGPU, ?flags=geothermal-plumes)', () => {
             `[geothermal-plumes] gpu.geothermal-plumes ${width}x${height} high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
           // Real Metal 3 budget is <= 0.20 ms standalone 1080p high (< 0.08 ms coalesced; ~0.101 ms isolated);
-          // Rule-9 10x hardware cap = 2.0 ms (SwiftShader software cap = 25 ms).
+          // Rule-9 10x hardware cap = 2.0 ms.
           assertHardwareGpuTimestampBudget({
             label: 'gpu.geothermal-plumes',
             p50Ms: p50,
