@@ -18,7 +18,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import {
   getBuildingLog,
@@ -177,6 +177,7 @@ describe('sim-sidekick-build (#7194)', () => {
     // Zero parts placed by the refused job; original blocker untouched.
     expect(log.parts).toHaveLength(1);
     expect(log.ops).toHaveLength(1);
+    expect(observed.every((m) => !m.receipt)).toBe(true);
     expect(observed.some((m) => m.phase === 'failed' && m.reason === 'occupied')).toBe(true);
   });
 
@@ -334,11 +335,44 @@ describe('sim-sidekick-build (#7194)', () => {
     }
     // Verify emitted phase progression includes checking -> building -> done
     const states = drainSidekickBuildStates(world);
+    const receipts = states.flatMap((s) => s.receipt ?? []);
+    expect(receipts.map((r) => r.parts.length)).toEqual([8, 8, 8]);
+    for (const receipt of receipts) {
+      expect(receipt).toMatchObject({ ...msg.job, ringKey: ringKey(ring), removedPartIds: [] });
+    }
+    const spheres = receipts.flatMap((r) => r.parts);
+    expect(spheres.map((p) => p.partId)).toEqual(log.parts.map((p) => p.id));
+    for (const [i, part] of log.parts.entries()) {
+      if (part.kind !== 'stone-wall') continue;
+      expect(spheres[i]).toEqual({
+        ...part.pos,
+        partId: part.id,
+        h: part.pos.h + 1.2 * part.scaleZ,
+        radius: Math.hypot(part.scaleX, 0.225 * part.scaleY, 1.2 * part.scaleZ),
+      });
+    }
     const phases = states.map((s) => s.phase);
     expect(phases).toContain('checking');
     expect(phases).toContain('building');
     expect(phases[phases.length - 1]).toBe('done');
     expect(getSidekickBuildInstances(world).size).toBe(1);
+  });
+
+  it('does not release queued receipts or undo a previous ring after travel', () => {
+    const world = makeWorld();
+    const address = { ownerId: OWNER, sidekick: SIDEKICK };
+    bindSidekickBuild(world, { ...address, featureSource: noFeatures });
+    enqueueSidekickBuild(world, {
+      ...address,
+      id: 'old',
+      taskId: 't',
+      blueprint: makeTowerBlueprint(1),
+      at: anchor,
+    });
+    expect(stepWorldSidekickBuild(world, DT).opsThisTick).toBe(4);
+    setRing(world, { ...ring, name: 'destination' }, { ...anchor }, [0, 0]);
+    expect(drainSidekickBuildStates(world)).toEqual([]);
+    expect(undoWorldSidekickBuildJob(world, { ...address, jobId: 'old' }).reason).toBe('disabled');
   });
 
   it('stop keeps already-placed parts; undo by job restores exact pre-job world without clobbering unrelated edits', () => {
@@ -411,6 +445,22 @@ describe('sim-sidekick-build (#7194)', () => {
     stepWorldSidekickBuild(world, DT, droneAt({ ...anchor, u: anchor.u + 8 }));
     expect(getBuildingLog(world).parts).toHaveLength(10); // 1 human + 8 job-stop + 1 job-keep
 
+    const stopParts = drainSidekickBuildStates(world)
+      .filter((s) => s.id === 'job-stop')
+      .flatMap((s) => s.receipt?.parts ?? []);
+    expect(stopParts).toHaveLength(8);
+    // A rejected command with the same id cannot redirect undo receipts.
+    expect(
+      enqueueSidekickBuild(world, {
+        id: 'job-stop',
+        taskId: 'wrong-task',
+        ownerId: 'intruder',
+        sidekick: 'intruder:1',
+        blueprint: makeTowerBlueprint(1),
+        at: anchor,
+      }).accepted,
+    ).toBe(false);
+    expect(drainSidekickBuildStates(world).every((s) => !s.receipt)).toBe(true);
     // Wrong owner cannot undo job-stop
     const badUndo = undoWorldSidekickBuildJob(world, {
       ownerId: 'intruder',
@@ -434,6 +484,15 @@ describe('sim-sidekick-build (#7194)', () => {
       removedParts: 8,
       restoredParts: 0,
     });
+    expect(drainSidekickBuildStates(world).map((s) => s.receipt)).toEqual([
+      expect.objectContaining({
+        id: 'job-stop',
+        ownerId: OWNER,
+        sidekick: SIDEKICK,
+        parts: [],
+        removedPartIds: stopParts.map((p) => p.partId),
+      }),
+    ]);
     const remaining = getBuildingLog(world).parts;
     expect(remaining).toHaveLength(2);
     expect(remaining.map((p) => p.author).sort()).toEqual([
@@ -475,6 +534,8 @@ describe('sim-sidekick-build (#7194)', () => {
     selectedInstanceId = instanceId;
     expect(getBuildingLog(world).parts).toHaveLength(4);
 
+    const original = getBuildingLog(world).parts.map((p) => p.id);
+    drainSidekickBuildStates(world);
     // 1. Modify: taller by 1 layer -> lifts roof from h=1 to h=2 and adds 2 wall parts at h=1 (6 parts total)
     const tallerMsg: SidekickBuildJobMessage = {
       v: 1,
@@ -488,6 +549,14 @@ describe('sim-sidekick-build (#7194)', () => {
     expect(getBuildingLog(world).parts).toHaveLength(6);
     expect(getSidekickBuildInstance(world, instanceId)?.blueprint.parts).toHaveLength(6);
 
+    const modifications = drainSidekickBuildStates(world).flatMap((s) => s.receipt ?? []);
+    const live = getBuildingLog(world).parts.map((p) => p.id);
+    expect(modifications.flatMap((r) => r.removedPartIds).sort()).toEqual(
+      original.filter((id) => !live.includes(id)).sort(),
+    );
+    expect(modifications.flatMap((r) => r.parts.map((p) => p.partId)).sort()).toEqual(
+      live.filter((id) => !original.includes(id)).sort(),
+    );
     // Undo mod-taller -> restores exact 4-part original structure including roof at h=1!
     const undoTaller = undoWorldSidekickBuildJob(world, {
       ownerId: OWNER,
@@ -807,6 +876,7 @@ describe('sim-sidekick-build (#7194)', () => {
 
     const p2 = stepWorldSidekickBuild(world, DT, dObs);
     expect(p2.phase).toBe('partial');
+    expect(p2.statesEmitted.every((s) => !s.receipt)).toBe(true);
     expect(getSidekickBuildJobState(world, 'j-partial')).toMatchObject({
       phase: 'partial',
       partsPlaced: 8,
