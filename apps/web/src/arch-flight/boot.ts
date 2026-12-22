@@ -3,7 +3,8 @@
 //
 // The page plans the whole flight and hands it to the sim as one `followPath`; nothing here
 // runs per frame except the ring drawn round the starting place.
-import { PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
+import { featureName } from '@arcward/address';
+import { type AtlasEntry, PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { DEFAULT_FOV_RAD, horizontalFovDegToVerticalRad, TICK_S } from '@arcward/sim';
 import type { App } from '../app.ts';
@@ -21,6 +22,13 @@ import {
   planLanding,
   projectToScreen,
 } from './aim.ts';
+import {
+  bearingWords,
+  LANDMARKS_TO_EARN,
+  type LandmarkLog,
+  nextLandmark,
+  watchLandmarks,
+} from './earn.ts';
 import { type ArchFlightPath, directionTo, isOnPath, planArchFlight } from './path.ts';
 import { createArchFlightUi } from './ui.ts';
 
@@ -32,6 +40,12 @@ export const HOLD_MS = 700;
 const HOME_MARK_S = 25;
 /** The HUD stays away this long after the camera has settled on the start. */
 export const QUIET_MS = 3500;
+/** A line about landmarks stays this long. */
+export const TELL_MS = 8000;
+/** Looking up again within this time does not repeat what is still to be done. */
+const REMIND_MS = 60_000;
+/** A landmark stays marked this long, or until the player reaches it. */
+const LANDMARK_MARK_S = 180;
 const VEIL_MS = 280;
 /** The survey button on a standard gamepad (X). */
 const PAD_SURVEY = 2;
@@ -64,7 +78,10 @@ export interface ArchFlightController {
   stop(): void;
 }
 
-export function attachArchFlight(app: App): ArchFlightController {
+export function attachArchFlight(
+  app: App,
+  watch: (onReached: (entry: AtlasEntry) => void) => LandmarkLog = (on) => watchLandmarks(app, on),
+): ArchFlightController {
   const doc = document;
   const win = window;
   let spec: RingSpec | undefined = app.spec;
@@ -78,7 +95,11 @@ export function attachArchFlight(app: App): ArchFlightController {
   let surveyKeys: readonly string[] = ['KeyE'];
   let flight: Flight | null = null;
   let home: RingPos | null = null;
-  let homeUntil = 0;
+  /** What the gold ring is drawn round: the start of the last flight, or the next landmark. */
+  let marked: RingPos | null = null;
+  let markedUntil = 0;
+  let toldAt = Number.NEGATIVE_INFINITY;
+  let tellTimer: ReturnType<typeof setTimeout> | undefined;
   let raf = 0;
   let veilTimer: ReturnType<typeof setTimeout> | undefined;
   let quietTimer: ReturnType<typeof setTimeout> | undefined;
@@ -86,7 +107,9 @@ export function attachArchFlight(app: App): ArchFlightController {
 
   const ui = createArchFlightUi(doc, { accept: () => launch(), skip: () => skip() });
 
+  /** Clean view for the flight; `data-flying` keeps the flight's own words and Skip on screen. */
   const hideHud = (hide: boolean): void => {
+    ui.root.dataset.flying = String(hide);
     if (hide) {
       for (const el of [doc.documentElement, ...doc.querySelectorAll('.aw-ui')]) {
         if (el.classList.contains('aw-clean')) continue;
@@ -108,6 +131,8 @@ export function attachArchFlight(app: App): ArchFlightController {
 
   const canOffer = (): boolean => {
     if (hasOpenModalDialog(doc) || isCleanViewActive(doc)) return false;
+    // The ring's name is on the screen, and the page hides the rest (`first-light/title.ts`).
+    if (doc.documentElement.classList.contains('aw-arriving')) return false;
     const craft = readLatestCraftTelemetry(app);
     return !craft || craft.tier === 'none';
   };
@@ -115,6 +140,68 @@ export function attachArchFlight(app: App): ArchFlightController {
   const keyLabel = (): string => {
     if (win.matchMedia('(pointer: coarse)').matches) return '';
     return (surveyKeys[0] ?? '').replace(/^(Key|Digit)/, '');
+  };
+
+  const mark = (pos: RingPos, seconds: number): void => {
+    marked = pos;
+    markedUntil = performance.now() + seconds * 1000;
+    if (!raf) raf = win.requestAnimationFrame(drawMark);
+  };
+
+  const unmark = (): void => {
+    marked = null;
+    markedUntil = 0;
+    ui.setHome(null);
+  };
+
+  const tell = (text: string): void => {
+    if (isCleanViewActive(doc)) return;
+    ui.setLine(text);
+    clearTimeout(tellTimer);
+    tellTimer = setTimeout(() => {
+      if (!flight) ui.setLine('');
+    }, TELL_MS);
+  };
+
+  /** Marks the next landmark to walk to and says where it is. */
+  const pointOutLandmark = (): string => {
+    const view = app.readLiveView();
+    const next = spec && view ? nextLandmark(spec, contextFor(spec), view.pos, log) : null;
+    if (!spec || !view || !next) {
+      unmark();
+      return '';
+    }
+    mark({ ...next.pos, h: next.pos.h + 2 }, LANDMARK_MARK_S);
+    const metres = Math.max(10, Math.round(next.distanceM / 10) * 10);
+    return ` The nearest is ${metres.toLocaleString('en')} m ${bearingWords(spec, view.pos, view.look[0], next.pos)}.`;
+  };
+
+  const onReached = (entry: AtlasEntry): void => {
+    if (stopped || log.reached > LANDMARKS_TO_EARN) return;
+    const left = LANDMARKS_TO_EARN - log.reached;
+    const name = featureName(entry.kind, entry.nameSeed);
+    obs.event('arch-flight.landmark', { reached: log.reached });
+    if (left > 0) {
+      const where = pointOutLandmark();
+      tell(`You found ${name}. ${left} more and you can fly to the arch.${where}`);
+      return;
+    }
+    unmark();
+    const key = keyLabel();
+    tell(
+      `You found ${name}. Now you can fly anywhere on the arch: look up and ${key ? `hold ${key}` : 'tap the name'}.`,
+    );
+  };
+  const log = watch(onReached);
+
+  /** What the player sees at the arch before they have earned the flight. */
+  const tellWhatIsLeft = (now: number): void => {
+    if (now - toldAt < REMIND_MS) return;
+    toldAt = now;
+    const left = LANDMARKS_TO_EARN - log.reached;
+    tell(
+      `Walk to ${left} landmark${left === 1 ? '' : 's'} and you can fly up there.${pointOutLandmark()}`,
+    );
   };
 
   const poll = (): void => {
@@ -132,7 +219,11 @@ export function attachArchFlight(app: App): ArchFlightController {
     }
     if (!aim) aimSince = now;
     aim = next;
-    if (now - aimSince < DWELL_MS) return;
+    if (now - aimSince < DWELL_MS || !log.ready) return;
+    if (log.reached < LANDMARKS_TO_EARN) {
+      tellWhatIsLeft(now);
+      return;
+    }
     if (!offered || (holdFrom === null && now - describedAt > 400)) {
       describedAt = now;
       offered = true;
@@ -197,8 +288,9 @@ export function attachArchFlight(app: App): ArchFlightController {
       startedAt: performance.now(),
       landed: false,
     };
-    homeUntil = 0;
-    ui.setHome(null);
+    clearTimeout(tellTimer);
+    ui.setLine('');
+    unmark();
     hideHud(true);
     obs.event('arch-flight.start', {
       ringClass: spec.ringClass,
@@ -223,8 +315,7 @@ export function attachArchFlight(app: App): ArchFlightController {
 
   const markHome = (f: Flight): void => {
     home = f.from;
-    homeUntil = performance.now() + HOME_MARK_S * 1000;
-    if (!raf) raf = win.requestAnimationFrame(drawHome);
+    mark(f.from, HOME_MARK_S);
   };
 
   const land = (f: Flight): void => {
@@ -246,7 +337,7 @@ export function attachArchFlight(app: App): ArchFlightController {
       return;
     }
     if (!f.landed && t >= f.path.landS) land(f);
-    if (t >= f.path.endS - 1.5 && homeUntil === 0) {
+    if (t >= f.path.endS - 1.5 && markedUntil === 0) {
       markHome(f);
       ui.setLine(`You started there, ${formatJumpDistance(f.distanceM)} away`);
     }
@@ -256,7 +347,7 @@ export function attachArchFlight(app: App): ArchFlightController {
   const finish = (f: Flight, watched: boolean): void => {
     if (flight !== f) return;
     if (!f.landed) land(f);
-    if (homeUntil === 0) markHome(f);
+    if (markedUntil === 0) markHome(f);
     flight = null;
     ui.setFlying(false);
     // The player has the controls back, but the view stays clear while they take it in.
@@ -309,9 +400,9 @@ export function attachArchFlight(app: App): ArchFlightController {
     finish(f, false);
   };
 
-  const drawHome = (): void => {
+  const drawMark = (): void => {
     raf = 0;
-    if (stopped || !home || !spec || performance.now() > homeUntil) {
+    if (stopped || !marked || !spec || performance.now() > markedUntil) {
       ui.setHome(null);
       return;
     }
@@ -322,13 +413,13 @@ export function attachArchFlight(app: App): ArchFlightController {
           spec,
           view.pos,
           view.look,
-          home,
+          marked,
           win.innerWidth,
           win.innerHeight,
           app.fovDeg ? horizontalFovDegToVerticalRad(app.fovDeg) : DEFAULT_FOV_RAD,
         ),
     );
-    raf = win.requestAnimationFrame(drawHome);
+    raf = win.requestAnimationFrame(drawMark);
   };
 
   const onKeyDown = (e: KeyboardEvent): void => {
@@ -354,15 +445,16 @@ export function attachArchFlight(app: App): ArchFlightController {
   const abandon = (): void => {
     clearTimeout(veilTimer);
     clearTimeout(quietTimer);
+    clearTimeout(tellTimer);
     ui.setVeil(false);
     ui.setLine('');
     ui.setFlying(false);
-    ui.setHome(null);
+    unmark();
     hideHud(false);
     withdraw();
     flight = null;
     home = null;
-    homeUntil = 0;
+    toldAt = Number.NEGATIVE_INFINITY;
   };
   const offRing = app.onRingChange?.((next) => {
     abandon();
@@ -387,6 +479,7 @@ export function attachArchFlight(app: App): ArchFlightController {
       if (stopped) return;
       abandon();
       stopped = true;
+      log.stop();
       clearInterval(timer);
       win.cancelAnimationFrame(raf);
       win.removeEventListener('keydown', onKeyDown, true);
