@@ -11,6 +11,14 @@ export function bootSimWorker(scope: WorkerScope): SimWorkerHandle {
     const data = ev?.data as Record<string, unknown> | null | undefined;
     if (
       data &&
+      Object.hasOwn(data, '__arcwardServerOffsetMs') &&
+      typeof data.__arcwardServerOffsetMs === 'number'
+    ) {
+      handle.setServerOffsetMs(data.__arcwardServerOffsetMs);
+      return;
+    }
+    if (
+      data &&
       Object.hasOwn(data, '__arcwardWingPort') &&
       data.__arcwardWingPort === true &&
       data.port instanceof MessagePort

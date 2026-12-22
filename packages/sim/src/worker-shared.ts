@@ -62,6 +62,8 @@ export const IN_TYPES: readonly MainToSim['type'][] = [
 export interface SimWorkerHandle {
   /** The live world, for tests and tools in the same thread. Null until `init`. */
   readonly world: World | null;
+  /** Server minus local wall time for ring time; zero on leaving a shared world. */
+  setServerOffsetMs(offsetMs: number): void;
   stop(): void;
 }
 

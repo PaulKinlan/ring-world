@@ -111,6 +111,7 @@ type TelescopeApp = Pick<
   | 'flags'
   | 'fovDeg'
   | 'ringRealTime'
+  | 'ringNowMs'
   | 'readLiveView'
   | 'readCurrentView'
   | 'onRingChange'
@@ -364,7 +365,7 @@ export function attachArchTelescope(
   const ringTime = (spec: RingSpec): number => {
     if (app.ringRealTime) {
       try {
-        return ringTimeS(spec, now());
+        return ringTimeS(spec, (opts.now ?? app.ringNowMs ?? now)());
       } catch {
         // Fall through to the sim's clock.
       }

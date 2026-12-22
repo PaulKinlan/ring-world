@@ -51,6 +51,7 @@ import {
   saveQualityPreset,
   scaledCanvasSizeForPreset,
 } from './quality.ts';
+import { createServerClock } from './ring-real-time/server-clock.ts';
 import { realGen0Host, seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
 import { createTrustedModuleWorker } from './skeleton/trusted-types.ts';
@@ -184,6 +185,8 @@ export interface App {
   readonly dev: boolean;
   /** True when the ring keeps real time (`AppOptions.ringRealTime`, design 61). */
   readonly ringRealTime?: boolean;
+  /** Unix milliseconds for ring time, calibrated to the server in shared worlds. */
+  readonly ringNowMs?: () => number;
   /** The address the page was opened at, corrected; then the latest written one. */
   readonly address: WorldAddress;
   readonly spec: RingSpec | undefined;
@@ -561,10 +564,12 @@ export function startApp(opts: AppOptions): App {
 
   let sendCameraFov: ((fovDeg: number) => void) | undefined;
   const initialFovDeg = readSavedCameraFovDeg();
+  let ringClock: ReturnType<typeof createServerClock> | undefined;
   const app = {
     hub,
     dev,
     ringRealTime: opts.ringRealTime === true,
+    ringNowMs: () => ringClock?.now() ?? Date.now(),
     address: { ring: '', overrides: {}, flags: [] } as WorldAddress,
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
@@ -1015,6 +1020,13 @@ export function startApp(opts: AppOptions): App {
       });
       const simWorker = workers('sim', 0);
       live.push(simWorker);
+      if (opts.ringRealTime === true) {
+        ringClock = createServerClock((offsetMs) => {
+          if (!stopped) simWorker.postMessage({ __arcwardServerOffsetMs: offsetMs });
+        });
+        ringClock.setShared(app.address.shared === true);
+        stops.push(() => ringClock?.setShared(false));
+      }
       const onSimError = onWorkerError('sim');
       simWorker.addEventListener('error', onSimError);
       stops.push(() => simWorker.removeEventListener('error', onSimError));
@@ -1069,7 +1081,7 @@ export function startApp(opts: AppOptions): App {
         sim.send(setRing);
         if (opts.ringRealTime === true) {
           // Ring time (61): the ring is at now; a time in the link is a preview of it.
-          sim.send({ v: 1, type: 'setClockMode', mode: 'real', nowMs: Date.now() });
+          sim.send({ v: 1, type: 'setClockMode', mode: 'real', nowMs: app.ringNowMs() });
           if (app.address.t !== undefined) sim.send({ v: 1, type: 'setTime', timeS });
         } else {
           sim.send({ v: 1, type: 'setTime', timeS });
@@ -1077,6 +1089,7 @@ export function startApp(opts: AppOptions): App {
       };
       sendRingUpdate = (next: AppRingUpdate) => {
         if (stopped) return;
+        ringClock?.setShared(next.address.shared === true);
         render.send({ v: 1, type: 'setRing', spec: next.spec });
         const simMsg: Extract<MainToSim, { type: 'setRing' }> = {
           v: 1,

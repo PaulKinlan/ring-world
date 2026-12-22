@@ -208,7 +208,7 @@ export function attachRingRealTime(
       send({
         v: PROTOCOL_VERSION,
         type: 'setTime',
-        timeS: ringTimeS(ringSpec, now()) + offsetS * (1 - eased),
+        timeS: ringTimeS(ringSpec, (options.now ?? app.ringNowMs ?? now)()) + offsetS * (1 - eased),
       });
       raf(frame);
     };
