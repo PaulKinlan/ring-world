@@ -1,8 +1,6 @@
 // Deterministic `build(blueprint, at)` and `modify(instance, step)` sidekick queue (#7194, design 77 §3).
 import type { RingPos, SidekickRef } from '@arcward/core';
 import {
-  type Blueprint,
-  type BuildJobPhase,
   isBuildStep,
   type SidekickBuildJobMessage,
   type SidekickJobStateMessage,
@@ -22,6 +20,7 @@ import type { BuildingPartRecord, BuildingPlaceRequest } from '../building/types
 import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { isValidSidekickIdentifier } from '../sidekick-terraform/undo.ts';
+import { type QueuedBuildJob, type Refinement, resolveRefinement, waitingJob } from './jobs.ts';
 import { planModifyOps } from './modify.ts';
 import {
   type BuildEnqueueRequest,
@@ -38,7 +37,6 @@ import {
   SIDEKICK_BUILD_MAX_QUEUE,
   SIDEKICK_SHARED_AGENT_BURST_PARTS,
   SIDEKICK_SHARED_AGENT_PARTS_PER_MINUTE,
-  type SidekickBuildBehaviour,
   type SidekickBuildDronePose,
   type SidekickBuildSessionConfig,
 } from './types.ts';
@@ -49,29 +47,6 @@ import {
   type JobUndoRecord,
 } from './undo.ts';
 import { type CommitDelta, committedSphere, jobStateMessage, stepResult } from './updates.ts';
-
-interface QueuedBuildJob {
-  readonly id: string;
-  readonly taskId: string;
-  readonly ownerId: string;
-  readonly sidekick: string;
-  readonly author: string;
-  readonly behaviour: SidekickBuildBehaviour;
-  readonly anchor: RingPos;
-  phase: BuildJobPhase;
-  partsPlaced: number;
-  stepsSkipped: number;
-  reason?: string;
-  instanceId?: number;
-  preflightDone: boolean;
-  removeQueue: number[];
-  removeIndex: number;
-  placeQueue: BuildingPlaceRequest[];
-  placeIndex: number;
-  placedPartIds: number[];
-  retainedPartIds: number[];
-  nextBlueprint?: Blueprint;
-}
 
 function isRingPos(value: SidekickRef | RingPos): value is RingPos {
   return typeof value === 'object' && value !== null && isPosFinite(value);
@@ -176,7 +151,9 @@ export class SidekickBuildQueue {
     if (!isValidSidekickIdentifier(req.taskId)) return { ok: false, reason: 'missing-task-id' };
     const author = formatSidekickBuildAuthor(req.ownerId, req.id);
     if (!author) return { ok: false, reason: 'invalid-author' };
-    if (this.#active?.id === req.id || this.#pending.some((j) => j.id === req.id)) {
+    // Accepted jobs own their rollback author for the session. Immediate rejections have no behaviour.
+    const previous = this.#history.get(req.id);
+    if (previous && 'behaviour' in previous) {
       return { ok: false, reason: 'duplicate-job' };
     }
     if (this.#pending.length >= SIDEKICK_BUILD_MAX_QUEUE) {
@@ -201,30 +178,40 @@ export class SidekickBuildQueue {
     if (!resolved || !isPosFinite(resolved)) return this.#failImmediate(req, 'unresolved');
 
     const job: QueuedBuildJob = {
-      id: req.id,
-      taskId: req.taskId,
-      ownerId: req.ownerId,
-      sidekick: req.sidekick,
-      author: common.author,
+      ...waitingJob(req, common.author),
       behaviour: { kind: 'build', blueprint: cloneBlueprint(validated.blueprint), at: req.at },
       anchor: snapBuildingGridPos(resolved, ring.circumferenceM),
-      phase: 'waiting',
-      partsPlaced: 0,
-      stepsSkipped: 0,
-      preflightDone: false,
-      removeQueue: [],
-      removeIndex: 0,
-      placeQueue: [],
-      placeIndex: 0,
-      placedPartIds: [],
-      retainedPartIds: [],
     };
     this.#pending.push(job);
     this.#emitState(job, []);
     return { accepted: true };
   }
 
+  #resolveRefinement(
+    world: World,
+    job: SidekickBuildJobMessage['job'],
+    binding: Refinement,
+  ): number | null {
+    if (this.#isSharedWorld(world)) return null;
+    return resolveRefinement(
+      world,
+      job,
+      binding,
+      this.#history.get(binding.jobId),
+      this.#instances,
+      this.#modifyAuthors,
+    );
+  }
+
   enqueueModify(world: World, req: ModifyEnqueueRequest): BuildEnqueueResult {
+    return this.#enqueueModify(world, req);
+  }
+
+  #enqueueModify(
+    world: World,
+    req: ModifyEnqueueRequest,
+    refineOf?: Refinement,
+  ): BuildEnqueueResult {
     const common = this.#validateCommonEnqueue(world, req);
     if (!common.ok) return this.#failImmediate(req, common.reason);
     if (!isBuildStep(req.step) || req.step.kind !== 'modify') {
@@ -235,24 +222,11 @@ export class SidekickBuildQueue {
     if (instance.ownerId !== req.ownerId) return this.#failImmediate(req, 'forbidden-owner');
 
     const job: QueuedBuildJob = {
-      id: req.id,
-      taskId: req.taskId,
-      ownerId: req.ownerId,
-      sidekick: req.sidekick,
-      author: common.author,
+      ...waitingJob(req, common.author),
       behaviour: { kind: 'modify', instanceId: req.instanceId, step: req.step },
+      ...(refineOf ? { refineOf: { jobId: instance.jobId, partIds: [...instance.partIds] } } : {}),
       anchor: { ...instance.anchor },
-      phase: 'waiting',
-      partsPlaced: 0,
-      stepsSkipped: 0,
       instanceId: instance.instanceId,
-      preflightDone: false,
-      removeQueue: [],
-      removeIndex: 0,
-      placeQueue: [],
-      placeIndex: 0,
-      placedPartIds: [],
-      retainedPartIds: [],
     };
     this.#pending.push(job);
     this.#modifyAuthors.set(job.id, { instanceId: instance.instanceId, author: job.author });
@@ -264,6 +238,15 @@ export class SidekickBuildQueue {
     if (msg?.v !== 1) return false;
     if (msg.type === 'sidekickJobStop') return this.stopJob(msg.ownerId, msg.sidekick, msg.jobId);
     if (msg.type !== 'sidekickBuildJob' || !msg.job || !msg.step) return false;
+    if ('refineOf' in msg) {
+      const instanceId = msg.refineOf && this.#resolveRefinement(world, msg.job, msg.refineOf);
+      if (msg.step.kind !== 'modify' || !instanceId || this.#history.has(msg.job.id)) {
+        this.#failImmediate(msg.job, 'invalid-refinement');
+        return false;
+      }
+      return this.#enqueueModify(world, { ...msg.job, instanceId, step: msg.step }, msg.refineOf)
+        .accepted;
+    }
     if (msg.step.kind === 'place') {
       return this.enqueueBuild(world, {
         ...msg.job,
@@ -307,7 +290,10 @@ export class SidekickBuildQueue {
     }
 
     const instance = this.#instances.get(job.behaviour.instanceId);
-    if (!instance) {
+    if (
+      !instance ||
+      (job.refineOf && this.#resolveRefinement(world, job, job.refineOf) !== instance.instanceId)
+    ) {
       job.phase = 'failed';
       job.reason = 'unknown-instance';
       this.#emitState(job, emitted);
