@@ -1,6 +1,6 @@
 # Flying along the arch needs no unlock
 
-- Status: proposed
+- Status: superseded by [2026-12-22-arch-flight-is-earned](2026-12-22-arch-flight-is-earned.md)
 - Date: 2026-12-22
 - Decided by: Claude Code (arch flight thread), from Paul's request of 2026-12-22
 
