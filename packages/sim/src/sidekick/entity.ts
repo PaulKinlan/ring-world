@@ -129,7 +129,16 @@ function emit(
   });
 }
 
-export function handleSidekick(world: World, message: Command): boolean {
+export function handleSidekick(
+  world: World,
+  message: Command,
+  undoBuild?: (
+    world: World,
+    ownerId: string,
+    sidekick: string,
+    jobId: string,
+  ) => boolean | undefined,
+): boolean {
   const session = sessionFor(world);
   if (!session || message?.v !== 1) return false;
   const address = message.type === 'sidekickTask' ? message.task : message;
@@ -158,8 +167,10 @@ export function handleSidekick(world: World, message: Command): boolean {
   if (message.type === 'sidekickUndo') {
     const { taskId } = message;
     if (!isValidSidekickIdentifier(taskId)) return false;
-    const { ok } = handleWorldSidekickUndo(world, message);
-    if (ok && drone.terrain?.task.id === taskId) {
+    // A known build owns this id even when rollback fails. Only unmatched ids reach digging.
+    const buildResult = undoBuild?.(world, session.ownerId, drone.id, taskId);
+    const ok = buildResult ?? handleWorldSidekickUndo(world, message).ok;
+    if (buildResult === undefined && ok && drone.terrain?.task.id === taskId) {
       drone.terrain = null;
       drone.queue.shift();
       drone.status = drone.queue.length ? 'running' : 'idle';
