@@ -331,10 +331,13 @@ describe('boot in ring time', () => {
     );
     vi.stubGlobal('fetch', fetch);
     cleanups.push(() => vi.unstubAllGlobals());
-    await boot('?class=small', true);
+    const solo = attachRingRealTime((await boot('?class=small', true)).app);
+    cleanups.push(() => solo.stop());
     await boot('?class=small', false, true);
     expect(fetch).not.toHaveBeenCalled();
     const { app, sim } = await boot('?class=small', true, true);
+    const shared = attachRingRealTime(app);
+    cleanups.push(() => shared.stop());
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
     const sample = sim?.sent.find((m) => Object.hasOwn(m as object, '__arcwardServerOffsetMs')) as {
       __arcwardServerOffsetMs: number;

@@ -14,6 +14,7 @@ import { obs } from '@arcward/obs';
 import { ringTimeS } from '@arcward/sim';
 import type { App } from '../app.ts';
 import { type ArrivalStorage, arrivedBeforeThisLoad, markArrived } from './arrival.ts';
+import { createServerClock } from './server-clock.ts';
 
 export const RING_TIME_EVENT = 'arcward:ring-time';
 export const RING_TIME_STYLE_ID = 'aw-ring-time-style';
@@ -133,6 +134,9 @@ export function attachRingRealTime(
   root.append(label, button);
   doc.body.append(root);
 
+  const clock = app.setServerOffsetMs ? createServerClock(app.setServerOffsetMs) : undefined;
+  clock?.setShared(app.address.shared === true);
+  const offRing = app.onRingChange?.(({ address }) => clock?.setShared(address.shared === true));
   const spec = (): RingSpec | undefined => app.spec;
 
   const draw = (): void => {
@@ -274,6 +278,8 @@ export function attachRingRealTime(
       stopped = true;
       if (arrivalTimer !== undefined) clearTimeout(arrivalTimer);
       offView?.();
+      offRing?.();
+      clock?.setShared(false);
       win.removeEventListener(FIRST_LIGHT_EVENT, onFirstLight);
       button.removeEventListener('click', onClick);
       root.remove();

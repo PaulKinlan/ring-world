@@ -54,7 +54,6 @@ import {
 import { sendSimRing } from './ring-real-time/sim-ring.ts';
 import { realGen0Host, seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
-import type { createServerClock } from './skeleton/server-clock.ts';
 import { createTrustedModuleWorker } from './skeleton/trusted-types.ts';
 import { spawnWorldgenPool, startBareRingView } from './skeleton/worldgen-pool-spawn.ts';
 import { type Throttle, throttle } from './url-sync.ts';
@@ -188,6 +187,7 @@ export interface App {
   readonly ringRealTime?: boolean;
   /** Unix milliseconds for ring time, calibrated to the server in shared worlds. */
   readonly ringNowMs?: () => number;
+  setServerOffsetMs?(offsetMs: number): void;
   /** The address the page was opened at, corrected; then the latest written one. */
   readonly address: WorldAddress;
   readonly spec: RingSpec | undefined;
@@ -565,12 +565,13 @@ export function startApp(opts: AppOptions): App {
 
   let sendCameraFov: ((fovDeg: number) => void) | undefined;
   const initialFovDeg = readSavedCameraFovDeg();
-  let ringClock: ReturnType<typeof createServerClock> | undefined;
+  let serverOffsetMs = 0;
   const app = {
     hub,
     dev,
     ringRealTime: opts.ringRealTime === true,
-    ringNowMs: () => ringClock?.now() ?? Date.now(),
+    ringNowMs: () => Date.now() + serverOffsetMs,
+    setServerOffsetMs: undefined as App['setServerOffsetMs'],
     address: { ring: '', overrides: {}, flags: [] } as WorldAddress,
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
@@ -1021,18 +1022,12 @@ export function startApp(opts: AppOptions): App {
       });
       const simWorker = workers('sim', 0);
       live.push(simWorker);
-      if (opts.ringRealTime === true) {
-        void import('./skeleton/server-clock.ts').then(
-          ({ createServerClock }) => {
-            if (stopped) return;
-            ringClock = createServerClock((offsetMs) => {
-              if (!stopped) simWorker.postMessage({ __arcwardServerOffsetMs: offsetMs });
-            });
-            ringClock.setShared(app.address.shared === true);
-            stops.push(() => ringClock?.setShared(false));
-          },
-          (error: unknown) => obs.error(error, { kind: 'ring-clock.load' }),
-        );
+      if (app.ringRealTime) {
+        app.setServerOffsetMs = (offsetMs) => {
+          if (stopped) return;
+          serverOffsetMs = offsetMs;
+          simWorker.postMessage({ __arcwardServerOffsetMs: offsetMs });
+        };
       }
       const onSimError = onWorkerError('sim');
       simWorker.addEventListener('error', onSimError);
@@ -1083,7 +1078,6 @@ export function startApp(opts: AppOptions): App {
       };
       sendRingUpdate = (next: AppRingUpdate) => {
         if (stopped) return;
-        ringClock?.setShared(next.address.shared === true);
         render.send({ v: 1, type: 'setRing', spec: next.spec });
         const clock = app.ringRealTime ? {} : { timeS: next.timeS };
         sendSimRing(sim, next.spec, next.spawn, next.look, next.altM, clock);
