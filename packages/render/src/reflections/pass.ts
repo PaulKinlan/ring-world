@@ -600,9 +600,9 @@ export class ReflectionsPass implements FrameHookPass {
       opts.skyViewRevision ?? 0,
     );
 
-    if (noWaterDryExit) {
+    if (noWaterDryExit || skipWetDry) {
       ssr.drainRetired();
-      ssr.resetHistory();
+      if (noWaterDryExit) ssr.resetHistory();
       if (probe.pendingDispatch) {
         const pass = opts.encoder.beginComputePass(this.#classifyPassDesc);
         try {
@@ -610,19 +610,7 @@ export class ReflectionsPass implements FrameHookPass {
         } finally {
           pass.end();
         }
-      }
-      this.#frameCounter++;
-      return;
-    }
-    if (skipWetDry) {
-      ssr.drainRetired();
-      if (probe.pendingDispatch) {
-        const pass = opts.encoder.beginComputePass(this.#classifyPassDesc);
-        try {
-          probe.encodeIntoPass(pass);
-        } finally {
-          pass.end();
-        }
+        probe.finishBake(opts.encoder);
       }
       this.#frameCounter++;
       return;
@@ -665,6 +653,7 @@ export class ReflectionsPass implements FrameHookPass {
     } finally {
       classifyPass.end();
     }
+    probe.finishBake(opts.encoder);
 
     const pass = opts.encoder.beginComputePass(this.#computePassDesc);
     try {

@@ -3,6 +3,7 @@
 // Runs at order 245 (`PASS_ORDER.groundcover + 5`): strictly after opaque terrain/digging/trees/
 // groundcover and strictly before sky/scene-copy/reflections/water/atmosphere/clouds/resolve/post
 // so markings appear in water reflections, refraction, aerial perspective, TAA, and HDR bloom.
+
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -11,8 +12,14 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
+import { featureLevelOf } from '../device/device.ts';
 import { AuthoredVisibility } from '../frame/authored-visibility.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
@@ -327,13 +334,8 @@ export class WorldMarkingsPass implements RenderPass {
             visibility: vfStage,
             buffer: { type: 'read-only-storage' },
           },
-          {
-            binding: 2,
-            // VERTEX | FRAGMENT visibility allows the #5060 TBDR vertex fence to order vs
-            // cleanly behind upstream opaque/prepass writes to depthTex.
-            visibility: vfStage,
-            texture: { sampleType: 'depth' },
-          },
+          // Vertex visibility orders the TBDR vertex fence after prepass depth writes.
+          sceneDepthLayoutEntry(device, 2, vfStage),
           {
             binding: 3,
             // VERTEX | FRAGMENT visibility orders vs behind normalRoughTex when WM_HAS_NR = true.
@@ -367,7 +369,11 @@ export class WorldMarkingsPass implements RenderPass {
       ): Promise<{ module: GPUShaderModule; pipeline: GPURenderPipeline; usedF16: boolean }> => {
         const shaderModule = device.createShaderModule({
           label: 'world-markings',
-          code: tryF16 ? WORLD_MARKINGS_SHADER_F16_WGSL : WORLD_MARKINGS_SHADER_WGSL,
+          code: adaptSceneDepthWgsl(
+            tryF16 ? WORLD_MARKINGS_SHADER_F16_WGSL : WORLD_MARKINGS_SHADER_WGSL,
+            featureLevelOf(device),
+            ['depthTex'],
+          ),
         });
         const desc = this.#buildPipelineDescriptor(shaderModule, pipelineLayout, DEFAULT_SPEC_KEY);
         const compiled =
@@ -633,7 +639,7 @@ export class WorldMarkingsPass implements RenderPass {
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: this.#decalBuffer } },
-          { binding: 2, resource: ctx.depthView },
+          { binding: 2, resource: sceneDepthView(this.#device, ctx.depthView) },
           { binding: 3, resource: activeNrView },
           { binding: 4, resource: this.#atlasView },
           { binding: 5, resource: this.#atlasSampler },

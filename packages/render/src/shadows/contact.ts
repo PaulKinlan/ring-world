@@ -4,7 +4,14 @@
 //
 // Intended to run after the depth prepass (`PASS_ORDER.prepass`) and before the lit passes
 // (`200/220/240`), binding the resulting `rgba8unorm` texture into `ShadowResources.setContactShadow(...)`.
+
 import { FRAME_UNIFORMS_WGSL, QUALITY_LEVEL_OF, QUALITY_TIERS, type Quality } from '@arcward/core';
+import { featureLevelOf } from '../device/device.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { DEPTH_RECONSTRUCT_WGSL } from '../wgsl/depth.ts';
 import contactBodyWgsl from './contact.wgsl?raw';
 import { CONTACT_FADE_END_M, CONTACT_FADE_START_M, CONTACT_SHADOW_FORMAT } from './contact-math.ts';
@@ -82,11 +89,7 @@ export class ContactShadowPass {
       label: 'contact shadows',
       entries: [
         { binding: 0, visibility: computeVisibility, buffer: { type: 'uniform' } },
-        {
-          binding: 1,
-          visibility: computeVisibility,
-          texture: { sampleType: 'depth', viewDimension: '2d' },
-        },
+        sceneDepthLayoutEntry(device, 1, computeVisibility),
         {
           binding: 2,
           visibility: computeVisibility,
@@ -115,7 +118,7 @@ export class ContactShadowPass {
       try {
         module = device.createShaderModule({
           label: 'contact shadows',
-          code: CONTACT_SHADER_F16_WGSL,
+          code: adaptSceneDepthWgsl(CONTACT_SHADER_F16_WGSL, featureLevelOf(device), ['depthTex']),
         });
         pipeline = device.createComputePipeline({
           label: 'contact shadows',
@@ -126,7 +129,7 @@ export class ContactShadowPass {
         usingF16 = false;
         module = device.createShaderModule({
           label: 'contact shadows',
-          code: CONTACT_SHADER_WGSL,
+          code: adaptSceneDepthWgsl(CONTACT_SHADER_WGSL, featureLevelOf(device), ['depthTex']),
         });
         pipeline = device.createComputePipeline({
           label: 'contact shadows',
@@ -137,7 +140,7 @@ export class ContactShadowPass {
     } else {
       module = device.createShaderModule({
         label: 'contact shadows',
-        code: CONTACT_SHADER_WGSL,
+        code: adaptSceneDepthWgsl(CONTACT_SHADER_WGSL, featureLevelOf(device), ['depthTex']),
       });
       pipeline = device.createComputePipeline({
         label: 'contact shadows',
@@ -307,7 +310,7 @@ export class ContactShadowPass {
         layout: this.#layout,
         entries: [
           { binding: 0, resource: { buffer: frameUniforms } },
-          { binding: 1, resource: depthView },
+          { binding: 1, resource: sceneDepthView(this.#device, depthView) },
           { binding: 2, resource: nr },
           { binding: 3, resource: this.#view as GPUTextureView },
         ],

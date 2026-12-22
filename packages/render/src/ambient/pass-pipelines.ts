@@ -1,7 +1,10 @@
 // WebGPU shader/pipeline compilation (`f16` fallback + direct `r8unorm` storage + `csPackR8` + blit) for AmbientPass.
+
 import type { RingSpec } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import { supportsR8UnormStorage } from '../device/capabilities.ts';
+import { featureLevelOf } from '../device/device.ts';
+import { adaptSceneDepthWgsl, sceneDepthLayoutEntry } from '../frame/scene-depth.ts';
 import {
   AMBIENT_BLIT_WGSL,
   AMBIENT_PACK_R8_WGSL,
@@ -59,7 +62,7 @@ export async function initAmbientPipelineResources(
     const computeEntries: GPUBindGroupLayoutEntry[] = [
       { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'depth' } },
+      sceneDepthLayoutEntry(device, 2, GPU_STAGE_COMPUTE),
       {
         binding: 3,
         visibility: GPU_STAGE_COMPUTE,
@@ -126,7 +129,11 @@ export async function initAmbientPipelineResources(
     ): Promise<[GPUComputePipeline, GPUComputePipeline]> => {
       const computeModule = device.createShaderModule({
         label: useF16 ? 'ambient gtao.f16' : 'ambient gtao',
-        code: useF16 ? GTAO_SHADER_F16_WGSL : GTAO_SHADER_WGSL,
+        code: adaptSceneDepthWgsl(
+          useF16 ? GTAO_SHADER_F16_WGSL : GTAO_SHADER_WGSL,
+          featureLevelOf(device),
+          ['depthTex'],
+        ),
       });
       const gtaoDesc: GPUComputePipelineDescriptor = {
         label: 'ambient csGtao',
@@ -196,7 +203,9 @@ export async function initAmbientPipelineResources(
         });
         const directMod = device.createShaderModule({
           label: usingF16 ? 'ambient gtao.f16.r8' : 'ambient gtao.r8',
-          code: buildGtaoShaderWgsl(usingF16, true),
+          code: adaptSceneDepthWgsl(buildGtaoShaderWgsl(usingF16, true), featureLevelOf(device), [
+            'depthTex',
+          ]),
         });
         const directDesc: GPUComputePipelineDescriptor = {
           label: 'ambient csTemporalBilateral.r8',

@@ -1,6 +1,8 @@
 // Quarter-res render target, tile-buffer, bind-group, deferred-retirement, and teardown helpers for `CloudsPass`.
+
 import { renderTargetExtent } from '@arcward/core';
 import type { HifiAtmosphereResources } from '../atmosphere-hifi/tiers.ts';
+import { sceneDepthView } from '../frame/scene-depth.ts';
 import type { CloudNoise } from './noise.ts';
 import {
   type CloudRuntimeState,
@@ -210,7 +212,7 @@ export function ensureCloudBindGroups(
     entries: [
       { binding: 0, resource: { buffer: frameUniforms } },
       { binding: 1, resource: { buffer: uBuf } },
-      { binding: 2, resource: depthView },
+      { binding: 2, resource: sceneDepthView(device, depthView) },
       { binding: 3, resource: noise.shapeView },
       { binding: 4, resource: noise.detailView },
       { binding: 5, resource: noise.weatherView },
@@ -250,7 +252,7 @@ export function ensureCloudBindGroups(
       entries: [
         { binding: 0, resource: { buffer: frameUniforms } },
         { binding: 1, resource: { buffer: uBuf } },
-        { binding: 2, resource: depthView },
+        { binding: 2, resource: sceneDepthView(device, depthView) },
         { binding: 3, resource: hc[readIdx] },
         { binding: 4, resource: hd[readIdx] },
         { binding: 5, resource: shadowView },
