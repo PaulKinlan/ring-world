@@ -190,6 +190,8 @@ export default defineConfig(({ command }) => {
     build: {
       target: 'es2023',
       sourcemap: 'hidden',
+      // Every browser with WebGPU preloads modules itself; elsewhere a preload is only skipped.
+      modulePreload: { polyfill: false },
       // The game, phone report (/bench/phone/), and standalone /benchmarks page (#5630).
       rolldownOptions: {
         input: {

@@ -55,18 +55,21 @@ export function homeFromFrontPage(
   }
 }
 
-let arrivedHome = false;
-
-/** True when this page load took a returning player home, so it needs no first-steps guide. */
-export const cameHome = (): boolean => arrivedHome;
-
-/** Moves the page's address from the front page to the player's home, before the game reads it. */
-export function goHome(loc: Location = location, hist: History = history): void {
+/**
+ * Moves the page's address from the front page to the player's home, before the game reads it.
+ * `data-came-home` on the page tells `flags/first-light.ts` that no first-steps guide is needed,
+ * without it having to load this file.
+ */
+export function goHome(
+  loc: Location = location,
+  hist: History = history,
+  root: HTMLElement = document.documentElement,
+): void {
   const flags = parseFlags(loc.search);
   if (['no-', '-'].some((off) => flags.has(`${off}day-thread`))) return;
   const saved = localStorage.getItem(DAY_THREAD_STORAGE_KEY);
   const home = homeFromFrontPage(stripBase(loc.pathname), loc.search, saved, Date.now());
   if (!home) return;
   hist.replaceState(hist.state, '', withBase(home));
-  arrivedHome = true;
+  root.dataset.cameHome = '';
 }

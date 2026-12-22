@@ -121,13 +121,14 @@ export class LazyEcology {
     passes: readonly RenderPass[],
     slots: readonly T[],
   ): T[] | null {
-    const pending = [] as T[];
+    let pending: T[] | null = null;
     if (this.#late.size > 0) {
-      for (const slot of slots) if (this.#late.delete(slot.id)) pending.push(slot);
+      pending = slots.filter((slot) => this.#late.has(slot.id));
       this.#late.clear();
     }
     const mask = this.#director?.frame(ctx, passes);
-    if (!mask) return pending.length ? pending : null;
+    if (!mask) return pending?.length ? pending : null;
+    pending ??= [];
     for (let i = 0; i < ids.length; i++) {
       if (!(mask & (1 << i))) continue;
       const id = ids[i];

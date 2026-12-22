@@ -12,3 +12,5 @@ Checked in the running game (Chromium, software GPU): a first visit, the offer a
 A test that speeds up the clock must not leave a fire lit in the future: the fire log refuses it on load, and the fire looks broken.
 
 The first download had about 155 bytes left before its limit, so the code that takes a player home is not in it. `main.ts` checks for a saved record on the front page and only then fetches `day-thread/home.ts`, a file of about 1 KB, before the game starts. A new player downloads nothing extra.
+
+After main grew, about 60 bytes were left, so the build no longer includes Vite's `modulepreload` polyfill (448 bytes gzipped). Every browser with WebGPU has it built in.

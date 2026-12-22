@@ -13,6 +13,7 @@ import { storageKeyFor as seedsKeyFor } from '../seed-carrying/keys.ts';
 import type { SignalFiresController } from '../signal-fires/boot.ts';
 import { storageKeyFor as firesKeyFor } from '../signal-fires/keys.ts';
 import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
+import { isFlagDisabled } from '../skeleton/wire.ts';
 import { createSurvivalSurfaceSampler } from '../survival/surface-sampler.ts';
 import { createDayCard } from './card.ts';
 import { withPageSwitches } from './home.ts';
@@ -63,6 +64,8 @@ export function attachDayThread(app: App, opts: AttachDayThreadOptions = {}): Da
   const storage = opts.storage === undefined ? browserStorage() : opts.storage;
   const timing = new OfferTiming();
   const surfaceAt = createSurvivalSurfaceSampler();
+  /** `?flags=no-signal-fires` in the link: draw, mention and offer no fire. */
+  const firesOff = isFlagDisabled(new Set(app.address?.flags), 'signal-fires');
 
   let stopped = false;
   let fires: Promise<SignalFiresController | null> | null = null;
@@ -72,7 +75,8 @@ export function attachDayThread(app: App, opts: AttachDayThreadOptions = {}): Da
   let noteDue = true;
   let seenSavedMs = 0;
   /** The record as the previous visit left it. */
-  const before = loadRecord(storage);
+  const saved = loadRecord(storage);
+  const before: DayThreadRecord = firesOff ? { ...saved, fire: undefined } : saved;
 
   const update = (change: (r: DayThreadRecord) => DayThreadRecord): void =>
     saveRecord(change(loadRecord(storage)), storage);
@@ -94,6 +98,7 @@ export function attachDayThread(app: App, opts: AttachDayThreadOptions = {}): Da
 
   /** Null when another part of the page already runs signal fires. */
   const useFires = (): Promise<SignalFiresController | null> => {
+    if (firesOff) return Promise.resolve(null);
     fires ??= doc.querySelector('.aw-signal-fires')
       ? Promise.resolve(null)
       : import('../signal-fires/boot.ts').then(
@@ -269,6 +274,7 @@ export function attachDayThread(app: App, opts: AttachDayThreadOptions = {}): Da
     }
     if (card.shown && cardAt && distanceM(cardAt, at.pos, spec) > CARD_REACH_M) card.hide();
     if (t - seenSavedMs >= SAVE_SEEN_MS) markSeen();
+    if (firesOff) return;
 
     const busy =
       card.shown ||

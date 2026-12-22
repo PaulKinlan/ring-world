@@ -108,6 +108,16 @@ describe('the day thread', () => {
     expect(card()).toBeNull();
   });
 
+  it('offers no fire when the link switches signal fires off', async () => {
+    const w = setUp();
+    Object.assign(w.app, { address: { ...address, flags: ['no-signal-fires'] } });
+    const c = w.start();
+    play(w, c, 1000);
+    expect(card()).toBeNull();
+    await c.openFires();
+    expect(document.querySelector('.aw-signal-fires')).toBeNull();
+  });
+
   it('offers a fire, lights it ahead, feeds it to a full day, and opens one render port', async () => {
     const { port1 } = new MessageChannel();
     const openFiresPort = vi.fn(() => port1);

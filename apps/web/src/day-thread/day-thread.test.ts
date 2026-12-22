@@ -94,6 +94,7 @@ describe('where the front page leads', () => {
   it('moves the address before the game reads it, unless the flag is off', () => {
     const lit = { ...fire, endsMs: Date.now() + 1000 };
     vi.stubGlobal('localStorage', storageOf(JSON.stringify(rec({ fire: lit }))));
+    const root = { dataset: {} } as HTMLElement;
     const visit = (search: string): string[] => {
       const seen: string[] = [];
       goHome(
@@ -102,12 +103,15 @@ describe('where the front page leads', () => {
           state: null,
           replaceState: (_s: unknown, _t: string, url: string) => seen.push(url),
         } as unknown as History,
+        root,
       );
       return seen;
     };
     expect(visit('?flags=no-day-thread')).toEqual([]);
     expect(visit('?flags=-day-thread')).toEqual([]);
+    expect(root.dataset.cameHome).toBeUndefined();
     expect(visit('')).toEqual([fire.path]);
+    expect(root.dataset.cameHome).toBe('');
     vi.unstubAllGlobals();
   });
 
