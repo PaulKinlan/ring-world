@@ -236,8 +236,17 @@ export function isBuildStep(value: unknown): value is BuildStep {
       switch (value.op) {
         case 'taller':
         case 'shorter':
+          return (
+            count(value.cells) &&
+            value.cells > 0 &&
+            value.cells * BLUEPRINT_STEP_H_M <= BLUEPRINT_MAX_HEIGHT_M
+          );
         case 'wider':
-          return count(value.cells) && value.cells > 0;
+          return (
+            count(value.cells) &&
+            value.cells > 0 &&
+            value.cells * BLUEPRINT_GRID_M <= BLUEPRINT_MAX_FOOTPRINT_M
+          );
         case 'rotate':
           return count(value.turns) && value.turns > 0 && value.turns <= 3;
         case 'swap_material':
