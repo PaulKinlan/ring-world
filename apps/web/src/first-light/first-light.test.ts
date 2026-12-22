@@ -264,7 +264,10 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
       },
     });
     expect(st.step).toBe('look_up');
-    expect(formatFirstLightPrompt(st)).toMatch(/Look up.*Eclipse.*24 s/);
+    expect(formatFirstLightPrompt(st)).toMatch(/Look up.*Eclipse is near/);
+    expect(formatFirstLightPrompt(st, st.startedAtMs + 24_000)).toBe(
+      'Look up at the ring arch overhead',
+    );
 
     // Small flat look does not complete look_up.
     let tr = advanceFirstLightOnView(st, { pos: origin, look: [0.05, 0.05], mode: 'walk' }, circ);
@@ -623,7 +626,7 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
         },
       });
       expect(formatFirstLightPrompt(monumentState)).toBe(
-        'Look up at the arch · Approach the monolith ahead — Dawn in ~24 s',
+        'Look up at the arch · Approach the monolith ahead — Dawn is near',
       );
 
       // Zero spectacle lead leaves the calm discovery framing intact.

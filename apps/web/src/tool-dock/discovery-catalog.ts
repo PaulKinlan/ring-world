@@ -62,6 +62,15 @@ export const DISCOVERY_TOOL_CATALOG_ENTRIES: readonly ToolDockCatalogEntry[] = [
     selector: '.aw-fl-host',
   },
   {
+    id: 'ring-pulse',
+    label: 'Ring of Light',
+    description: 'Send light both ways round the ring and watch it climb the arch and come home.',
+    category: 'explore',
+    shortcut: 'Shift+O',
+    flag: 'ring-pulse',
+    openEvent: 'arcward:open-ring-pulse',
+  },
+  {
     id: 'waypoints',
     label: 'Landmarks & Waypoints',
     description: 'Curated ring landmarks, personal pins (Shift+M) & adaptive ETA.',
