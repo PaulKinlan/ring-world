@@ -98,7 +98,7 @@ export function watchLandmarks(
   };
 }
 
-export interface NextLandmark {
+interface NextLandmark {
   readonly pos: RingPos;
   readonly distanceM: number;
 }
