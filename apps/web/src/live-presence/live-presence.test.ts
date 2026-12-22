@@ -1,5 +1,6 @@
 import { TILE_BASE_M } from '@arcward/core';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { EYE_HEIGHT_M } from '@arcward/sim';
 import { computeReconnectDelayMs } from '@arcward/transport';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -193,12 +194,11 @@ describe('web/live-presence — 44-byte binary pose codec & region geometry', ()
     expect(back.sRegionM).toBeCloseTo(1984.25, 4);
     expect(back.uRegionM).toBeCloseTo(102.5, 3);
 
-    // Adaptive send cadence rates (10 Hz walk, 15 Hz craft, 0 Hz idle).
+    // Adaptive send cadence rates (10 Hz walk, 15 Hz craft, one pose every 4 s when still).
     expect(poseSendRateHz('walk', true)).toBe(10);
     expect(poseSendRateHz('flycycle', true)).toBe(15);
     expect(poseSendRateHz('ship', true)).toBe(15);
-    expect(poseSendRateHz('walk', false)).toBe(0);
-    expect(poseSendIntervalMs('walk', false)).toBe(Number.POSITIVE_INFINITY);
+    expect(poseSendIntervalMs('walk', false)).toBe(4_000);
   });
 });
 
@@ -299,7 +299,7 @@ describe('web/live-presence — shard routing, privacy defaults, cadence & hideA
     client.tick({ ...cornerSample, mode: 'flycycle', vx: 30 });
     expect(activeShardWs?.sentBinary).toHaveLength(3);
 
-    // Idle hibernation (> 1,500 ms motionless) drops send rate to 0 Hz.
+    // Standing still (> 1,500 ms motionless) repeats the pose only every 4 s.
     const stillSample = { pos: { ts0: 0, s: 20, u: 20, h: 12 }, yaw: 0.2, pitch: 0, vx: 0 };
     now += 200;
     client.tick(stillSample); // resets lastLocalSample at stillSample
@@ -308,6 +308,26 @@ describe('web/live-presence — shard routing, privacy defaults, cadence & hideA
     client.tick(stillSample);
     expect(client.status().idling).toBe(true);
     expect(activeShardWs?.sentBinary.length).toBe(countBeforeIdle);
+    // The repeat keeps a still player on others' screens, well inside their 10 s timeout.
+    now += 2_100;
+    client.tick(stillSample);
+    expect(activeShardWs?.sentBinary.length).toBe(countBeforeIdle + 1);
+    // A gesture goes out at once, and so does its end.
+    const lastEmote = () => {
+      const bytes = activeShardWs?.sentBinary.at(-1);
+      return bytes ? decodePosePacket(bytes)?.emote : undefined;
+    };
+    now += 70;
+    client.tick({ ...stillSample, emote: 'wave' });
+    expect(activeShardWs?.sentBinary.length).toBe(countBeforeIdle + 2);
+    expect(lastEmote()).toBe('wave');
+    now += 70;
+    client.tick({ ...stillSample, emote: 'wave' });
+    expect(activeShardWs?.sentBinary.length).toBe(countBeforeIdle + 2);
+    now += 70;
+    client.tick(stillSample);
+    expect(activeShardWs?.sentBinary.length).toBe(countBeforeIdle + 3);
+    expect(lastEmote()).toBe('none');
 
     // Receive 1 remote human binary pose + 1 remote AI agent binary pose; verify hideAgents toggle.
     const remoteHuman = encodePosePacket({
@@ -383,6 +403,87 @@ describe('web/live-presence — shard routing, privacy defaults, cadence & hideA
 });
 
 describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars dispatch', () => {
+  it('announces mounted craft at body height on shard open and switches remote forms even at rest', () => {
+    let now = 1000;
+    let mode: 'walk' | 'fly' = 'walk';
+    const pos = { ts0: 0, s: 1000, u: 1024, h: 101.35 };
+    const look = [1, 0.25] as const;
+    type Mount = { mounted: boolean; tier: string };
+    let telemetry: (update: Mount) => void = () => {};
+    const unsubscribe = vi.fn();
+    const sockets: MockWebSocket[] = [];
+    const avatars: unknown[] = [];
+    const app = {
+      spec: ringSpecFromName('amber-hollow', presets.small).spec,
+      readLiveView: () => ({ tick: 7, pos, look }),
+      readCurrentView: () => ({ pos, look, mode, timeS: 1 }),
+      sim: {
+        on(type: string, listener: (update: Mount) => void) {
+          if (type === 'craft') telemetry = listener;
+          return unsubscribe;
+        },
+      } as unknown as App['sim'],
+    };
+    const ctrl = attachLivePresence(app, {
+      pathname: '/w/amber-hollow',
+      doc: {
+        dispatchEvent(event: CustomEvent) {
+          if (event.type === EXPLORER_AVATARS_EVENT) avatars.push(...event.detail.avatars);
+        },
+      } as unknown as Document,
+      win: null,
+      manualTickOnly: true,
+      nowMs: () => now,
+      localEntityId: 42,
+      initialVisibility: 'public',
+      createSocket(url) {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    telemetry({ mounted: true, tier: 'flycycle' });
+    ctrl.tickNow();
+    for (const ws of sockets) ws.open();
+    const shard = sockets.find((ws) => ws.sentBinary.length > 0);
+    if (!shard) throw new Error('Missing initial shard pose');
+    const checkPose = (index: number, expected: string, form: string, h: number) => {
+      const bytes = shard.sentBinary[index];
+      const packet = bytes && decodePosePacket(bytes);
+      if (!packet) throw new Error(`Missing or invalid pose ${index}`);
+      expect(packet.mode).toBe(expected);
+      expect(packet.h).toBeCloseTo(h);
+      shard.receiveBinary(encodePosePacket({ ...packet, entityId: 43 }));
+      const h0 = expected === 'walk' ? packet.h - EYE_HEIGHT_M : packet.h;
+      expect(avatars.at(-1)).toMatchObject({ form, pos: { h: h0 } });
+    };
+    checkPose(0, 'flycycle', 'flycycle', 100);
+    expect(pos.h).toBe(101.35);
+    now += 10_000;
+    pos.h = 101.8;
+    telemetry({ mounted: true, tier: 'ship' });
+    ctrl.tickNow();
+    checkPose(1, 'ship', 'ship', 100);
+    now += 200;
+    mode = 'fly';
+    ctrl.tickNow();
+    checkPose(2, 'fly', 'explorer', 101.8);
+    now += 200;
+    mode = 'walk';
+    telemetry({ mounted: false, tier: 'ship' });
+    ctrl.tickNow();
+    checkPose(3, 'walk', 'explorer', 101.8);
+    ctrl.setVisibility('stealth');
+    now += 200;
+    telemetry({ mounted: true, tier: 'ship' });
+    ctrl.tickNow();
+    expect(shard.sentBinary).toHaveLength(4);
+    ctrl.setVisibility('public');
+    checkPose(4, 'ship', 'ship', 100);
+    ctrl.stop();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it('enforces Alt+Shift+P guards, dispatches avatar & status events, resets on ring change, and cleans up on stop()', () => {
     const specA = ringSpecFromName('amber-hollow', presets.small).spec;
     const specB = ringSpecFromName('velvet-ridge', presets.small).spec;
@@ -440,7 +541,7 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
       simTick: 1,
       rs: 0,
       ru: 0,
-      sRegionM: 1000,
+      sRegionM: 864,
       uRegionM: 1024,
       h: 10,
       yaw: 0,
@@ -454,6 +555,7 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
     const avatarDetail = avatarEvent?.detail as {
       hideAgents?: boolean;
       clear?: boolean;
+      actors: Array<{ pos: { h: number } }>;
       avatars?: Array<{
         id: string;
         actorKind: string;
@@ -468,10 +570,13 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
     expect(avatarDetail.clear).toBe(false);
     expect(avatarDetail.hideAgents).toBe(false);
     expect(avatarDetail.avatars).toHaveLength(1);
+    // The roster keeps eye altitude; the distant billboard starts at the floor.
+    expect(avatarDetail.actors[0]?.pos.h).toBe(10);
     expect(avatarDetail.avatars?.[0]).toMatchObject({
       id: 'agent:501',
       actorKind: 'agent',
       form: 'explorer',
+      pos: { h: 8.35 },
       yawRad: 0,
       pitchRad: 0,
       velS: 0,
@@ -1090,7 +1195,7 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
     });
     expect(invite).toMatch(/^https:\/\/arcward\.app\/w\/amber-hollow\?/);
     expect(invite).toContain('gen=volcanic-caldera-v1');
-    expect(invite).toContain('live-presence');
+    expect(invite).not.toContain('flags=');
 
     // Rejects invalid/unsafe slugs cleanly
     expect(
@@ -1546,7 +1651,7 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
       search: '?gen=volcanic-caldera-v1',
     });
     expect(inviteUrl).toBe(
-      'https://arcward.app/w/amber-hollow/kalo/1.5,-2?gen=volcanic-caldera-v1&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+      'https://arcward.app/w/amber-hollow/kalo/1.5,-2?gen=volcanic-caldera-v1',
     );
 
     // Canonical signed decimal coordinates (negative x and negative x,y) must also preserve cleanly.
@@ -1556,25 +1661,21 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
       search: '?t=0.38',
     });
     expect(negXShared).toBe(
-      '/w/delvor-furraszen/ba-bil/-2.5,1?t=0.38&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+      '/w/delvor-furraszen/ba-bil/-2.5,1?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
     );
     const negXYInvite = buildSharedWorldInviteUrl({
       origin: 'https://arcward.app',
       pathname: '/w/kulnon-berosrus/ba-bil/-127.501,-11.763',
       search: '',
     });
-    expect(negXYInvite).toBe(
-      'https://arcward.app/w/kulnon-berosrus/ba-bil/-127.501,-11.763?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
-    );
+    expect(negXYInvite).toBe('https://arcward.app/w/kulnon-berosrus/ba-bil/-127.501,-11.763');
     expect(
       buildSharedWorldInviteUrl({
         origin: 'https://arcward.app',
         pathname: '/w/amber-hollow/--flag-inject',
         search: '',
       }),
-    ).toBe(
-      'https://arcward.app/w/amber-hollow?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
-    );
+    ).toBe('https://arcward.app/w/amber-hollow');
 
     // Path traversal segments in pathname are stripped cleanly instead of leaking into invite links.
     const traversalInvite = buildSharedWorldInviteUrl({
@@ -1582,9 +1683,7 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
       pathname: '/w/amber-hollow/../admin',
       search: '',
     });
-    expect(traversalInvite).toBe(
-      'https://arcward.app/w/amber-hollow?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
-    );
+    expect(traversalInvite).toBe('https://arcward.app/w/amber-hollow');
 
     // 2. Defaulted `oneill-banded-v1` (omitted `bands`) emits canonical 3L+3W `--ends caps --bands 6 --avoid-windows`.
     const defaultedOneillCli = buildAgentCliJoinCommand({
@@ -2001,9 +2100,7 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
     expect(isSafeRelativeWorldUrl('/w/amber-hollow?x=1\u0085')).toBe(false);
     expect(
       buildSharedWorldInviteUrl({ origin: 'http://evil..com', pathname: '/w/amber-hollow' }),
-    ).toBe(
-      'https://arcward.app/w/amber-hollow?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
-    );
+    ).toBe('https://arcward.app/w/amber-hollow');
     expect(buildRegionShardWsUrl('javascript:alert(1)', 'amber-hollow', { rs: 0, ru: 0 })).toBe(
       'wss://arcward.app/_/w/amber-hollow/shard/0/0/ws',
     );
@@ -2519,7 +2616,7 @@ describe('web/live-presence — @arcward/transport WebSocketDoAdapter unificatio
         search: '?t=0.38',
       }),
     ).toBe(
-      '/ring-world/w/amber-hollow/kalo/1.5,-2?t=0.38&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+      '/ring-world/w/amber-hollow/kalo/1.5,-2?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
     );
     expect(
       buildWorldModeToggleUrl({
@@ -2535,7 +2632,7 @@ describe('web/live-presence — @arcward/transport WebSocketDoAdapter unificatio
         search: '?gen=oneill-banded-v1',
       }),
     ).toBe(
-      'https://paulkinlan.github.io/ring-world/w/amber-hollow/kalo/1.5,-2?gen=oneill-banded-v1&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+      'https://paulkinlan.github.io/ring-world/w/amber-hollow/kalo/1.5,-2?gen=oneill-banded-v1',
     );
 
     vi.unstubAllEnvs();

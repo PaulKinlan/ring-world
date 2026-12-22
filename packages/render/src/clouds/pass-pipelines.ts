@@ -1,8 +1,11 @@
 // WebGPU bind-group layouts, async base march/reproject/composite pipeline compilation, and core resource initialization.
+
 import { QUALITY_TIERS, type RingSpec } from '@arcward/core';
 import { HIFI_ATMOS_UNIFORM_BYTES } from '../atmosphere-hifi/uniforms.ts';
+import { featureLevelOf } from '../device/device.ts';
 import { deviceHasSubgroups } from '../device/subgroups.ts';
 import { READ_ONLY_DEPTH_STENCIL } from '../frame/hifi-hooks.ts';
+import { adaptSceneDepthWgsl, sceneDepthLayoutEntry } from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { CloudNoise } from './noise.ts';
@@ -42,7 +45,7 @@ export async function initCloudGpuResources(
     entries: [
       { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'depth' } },
+      sceneDepthLayoutEntry(device, 2, GPU_STAGE_COMPUTE),
       { binding: 3, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '3d' } },
       { binding: 4, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '3d' } },
       { binding: 5, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '2d' } },
@@ -98,7 +101,7 @@ export async function initCloudGpuResources(
         visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
         buffer: { type: 'uniform' },
       },
-      { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
+      sceneDepthLayoutEntry(device, 2, GPU_STAGE_FRAGMENT),
       { binding: 3, visibility: GPU_STAGE_FRAGMENT, texture: { viewDimension: '2d' } },
       { binding: 4, visibility: GPU_STAGE_FRAGMENT, texture: { viewDimension: '2d' } },
       { binding: 5, visibility: GPU_STAGE_FRAGMENT, texture: { viewDimension: '2d' } },
@@ -138,11 +141,19 @@ export async function initCloudGpuResources(
   }> => {
     const marchMod = device.createShaderModule({
       label: f16 ? 'clouds march (f16)' : 'clouds march',
-      code: f16 ? CLOUD_MARCH_F16_WGSL : CLOUD_MARCH_WGSL,
+      code: adaptSceneDepthWgsl(
+        f16 ? CLOUD_MARCH_F16_WGSL : CLOUD_MARCH_WGSL,
+        featureLevelOf(device),
+        ['depthTex'],
+      ),
     });
     const compMod = device.createShaderModule({
       label: f16 ? 'clouds composite (f16)' : 'clouds composite',
-      code: f16 ? CLOUD_COMPOSITE_F16_WGSL : CLOUD_COMPOSITE_WGSL,
+      code: adaptSceneDepthWgsl(
+        f16 ? CLOUD_COMPOSITE_F16_WGSL : CLOUD_COMPOSITE_WGSL,
+        featureLevelOf(device),
+        ['depthTex'],
+      ),
     });
     const compPipeDesc: GPURenderPipelineDescriptor = {
       label: 'clouds composite',

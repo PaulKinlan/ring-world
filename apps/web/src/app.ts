@@ -51,6 +51,7 @@ import {
   saveQualityPreset,
   scaledCanvasSizeForPreset,
 } from './quality.ts';
+import { sendSimRing } from './ring-real-time/sim-ring.ts';
 import { realGen0Host, seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
 import { createTrustedModuleWorker } from './skeleton/trusted-types.ts';
@@ -184,8 +185,13 @@ export interface App {
   readonly dev: boolean;
   /** True when the ring keeps real time (`AppOptions.ringRealTime`, design 61). */
   readonly ringRealTime?: boolean;
+  /** Unix milliseconds for ring time, calibrated to the server in shared worlds. */
+  readonly ringNowMs?: () => number;
+  setServerOffsetMs?(offsetMs: number): void;
   /** The address the page was opened at, corrected; then the latest written one. */
   readonly address: WorldAddress;
+  /** The address the page was opened at, corrected, and never rewritten. */
+  readonly openedAddress?: WorldAddress | undefined;
   readonly spec: RingSpec | undefined;
   readonly flags: readonly string[];
   /** Active render quality tier (`'low'` or `'high'`). */
@@ -561,11 +567,15 @@ export function startApp(opts: AppOptions): App {
 
   let sendCameraFov: ((fovDeg: number) => void) | undefined;
   const initialFovDeg = readSavedCameraFovDeg();
+  let serverOffsetMs = 0;
   const app = {
     hub,
     dev,
     ringRealTime: opts.ringRealTime === true,
+    ringNowMs: () => Date.now() + serverOffsetMs,
+    setServerOffsetMs: undefined as App['setServerOffsetMs'],
     address: { ring: '', overrides: {}, flags: [] } as WorldAddress,
+    openedAddress: undefined as WorldAddress | undefined,
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
     quality: initialQuality.quality as Quality,
@@ -798,8 +808,15 @@ export function startApp(opts: AppOptions): App {
   }
 
   // (3) address and ring.
+  const initialPath = stripBase(loc.pathname);
+  const renderRing = (spec: RingSpec, pathname: string): MainToRender => ({
+    v: 1,
+    type: 'setRing',
+    spec,
+    buildCaptureContext: { solo: !app.address.shared, pathname },
+  });
   const place = step('address', (): Place => {
-    const { address, error } = readAddress(stripBase(loc.pathname), search, random);
+    const { address, error } = readAddress(initialPath, search, random);
     if (error) {
       show(
         opts.message,
@@ -818,11 +835,7 @@ export function startApp(opts: AppOptions): App {
       /^[a-z][a-z0-9-]*$/i.test(address.gen)
         ? address.gen.toLowerCase()
         : undefined;
-    const isFresh =
-      typeof loc.pathname !== 'string' ||
-      loc.pathname === '/' ||
-      loc.pathname === '' ||
-      error !== undefined;
+    const isFresh = error !== undefined || !loc.pathname || loc.pathname === '/';
     keptTerrainVersion =
       explicitTerrainVersion ?? (address.shared ? undefined : isFresh ? 2 : undefined);
     const { spec, corrected } = buildRing(
@@ -847,7 +860,8 @@ export function startApp(opts: AppOptions): App {
       p = placeFromAddress(spec, a) as Place;
     }
     app.spec = spec;
-    app.address = a;
+    app.address = opts.ringRealTime && a.shared ? { ...a, t: undefined } : a; // One sky (79).
+    app.openedAddress = a;
     app.flags = resolvedFlags;
     lastView = {
       pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
@@ -941,7 +955,7 @@ export function startApp(opts: AppOptions): App {
         obs: renderObs,
       };
       render.send(initMsg, [offscreen, ...genPorts, simRender.port2, renderObs]);
-      render.send({ v: 1, type: 'setRing', spec });
+      render.send(renderRing(spec, initialPath));
       let perfChain: Promise<void> = Promise.resolve();
       const qPerf = (fn: (m: typeof import('./skeleton/boot-deferred.ts')) => void): void => {
         perfChain = perfChain
@@ -1015,6 +1029,13 @@ export function startApp(opts: AppOptions): App {
       });
       const simWorker = workers('sim', 0);
       live.push(simWorker);
+      if (app.ringRealTime) {
+        app.setServerOffsetMs = (offsetMs) => {
+          if (stopped) return;
+          serverOffsetMs = offsetMs;
+          simWorker.postMessage({ __arcwardServerOffsetMs: offsetMs });
+        };
+      }
       const onSimError = onWorkerError('sim');
       simWorker.addEventListener('error', onSimError);
       stops.push(() => simWorker.removeEventListener('error', onSimError));
@@ -1057,38 +1078,16 @@ export function startApp(opts: AppOptions): App {
           timeS,
           mode: app.flags.includes('fly') ? 'fly' : 'walk',
         };
-        const setRing: MainToSim = {
-          v: 1,
-          type: 'setRing',
-          spec: activeSpec,
-          spawn: p.pos,
-          look: p.look,
-        };
-        // sim's player controller places the eye on the ground when the link has no altitude.
-        if (p.altM !== undefined) setRing.altM = p.altM;
-        sim.send(setRing);
-        if (opts.ringRealTime === true) {
-          // Ring time (61): the ring is at now; a time in the link is a preview of it.
-          sim.send({ v: 1, type: 'setClockMode', mode: 'real', nowMs: Date.now() });
-          if (app.address.t !== undefined) sim.send({ v: 1, type: 'setTime', timeS });
-        } else {
-          sim.send({ v: 1, type: 'setTime', timeS });
-        }
+        sendSimRing(sim, activeSpec, p.pos, p.look, p.altM, {
+          ...(app.ringRealTime ? { nowMs: app.ringNowMs() } : {}),
+          ...(!app.ringRealTime || app.address.t !== undefined ? { timeS } : {}),
+        });
       };
       sendRingUpdate = (next: AppRingUpdate) => {
         if (stopped) return;
-        render.send({ v: 1, type: 'setRing', spec: next.spec });
-        const simMsg: Extract<MainToSim, { type: 'setRing' }> = {
-          v: 1,
-          type: 'setRing',
-          spec: next.spec,
-          spawn: next.spawn,
-          look: [next.look[0], next.look[1]],
-        };
-        if (next.altM !== undefined) simMsg.altM = next.altM;
-        sim.send(simMsg);
-        // In ring time (61) the sim keeps the clock: a new ring is at its own now.
-        if (opts.ringRealTime !== true) sim.send({ v: 1, type: 'setTime', timeS: next.timeS });
+        render.send(renderRing(next.spec, stripBase(loc.pathname)));
+        const clock = app.ringRealTime ? {} : { timeS: next.timeS };
+        sendSimRing(sim, next.spec, next.spawn, next.look, next.altM, clock);
       };
       stops.push(() => {
         sendRingUpdate = undefined;

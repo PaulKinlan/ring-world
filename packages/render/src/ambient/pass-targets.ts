@@ -1,6 +1,8 @@
 // Half-res GTAO/history target allocation, 2-slot deferred GPU retirement, and bind group caching.
+
 import { memMetric } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { sceneDepthView } from '../frame/scene-depth.ts';
 import { GTAO_UNIFORM_BYTES, PACK_R8_UNIFORM_BYTES } from './gtao-shader.ts';
 import {
   AMBIENT_TARGET_FORMAT,
@@ -413,7 +415,7 @@ export function ensureAmbientBindGroups(
         entries: [
           { binding: 0, resource: { buffer: frameUniforms } },
           { binding: 1, resource: { buffer: uniformBuffer } },
-          { binding: 2, resource: depthView },
+          { binding: 2, resource: sceneDepthView(device, depthView) },
           { binding: 3, resource: normalRoughView },
           { binding: 4, resource: motionView },
           { binding: 5, resource: auxIn },
@@ -465,7 +467,7 @@ export function ensureAmbientBindGroups(
           entries: [
             { binding: 0, resource: { buffer: frameUniforms } },
             { binding: 1, resource: { buffer: uniformBuffer } },
-            { binding: 2, resource: depthView },
+            { binding: 2, resource: sceneDepthView(device, depthView) },
             { binding: 3, resource: normalRoughView },
             { binding: 4, resource: motionView },
             { binding: 5, resource: rawView },

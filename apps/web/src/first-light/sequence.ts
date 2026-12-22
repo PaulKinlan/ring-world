@@ -365,12 +365,17 @@ function isMonumentTarget(target: FirstLightTarget | null | undefined): boolean 
   );
 }
 
-/** Formats the single-line, non-blocking reactive prompt text for the active step. */
-export function formatFirstLightPrompt(state: FirstLightState): string {
+/**
+ * Formats the single-line, non-blocking reactive prompt text for the active step. The coming dawn
+ * or eclipse is named only until it arrives, so pass the time now.
+ */
+export function formatFirstLightPrompt(state: FirstLightState, nowMs = state.startedAtMs): string {
   switch (state.step) {
     case 'look_up': {
       const lead =
-        state.spectacleLeadS > 0 ? ` — ${state.spectacleLabel} in ~${state.spectacleLeadS} s` : '';
+        nowMs - state.startedAtMs < state.spectacleLeadS * 1000
+          ? ` — ${state.spectacleLabel} is near`
+          : '';
       if (isMonumentTarget(state.target)) {
         return `Look up at the arch · Approach the ${state.target?.label ?? 'monolith'} ahead${lead}`;
       }

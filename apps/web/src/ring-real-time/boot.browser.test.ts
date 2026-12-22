@@ -3,7 +3,7 @@
 // survive a reload.
 import type { MainToSim, RingPos, SimToMain } from '@arcward/core';
 import { ringTimeS } from '@arcward/sim';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type App, startApp, type WorkerFactory } from '../app.ts';
 import { attachUpcoming, UPCOMING_STYLE_ID } from '../upcoming/boot.ts';
 import { ringSpecFromName } from '../world.ts';
@@ -277,7 +277,7 @@ class FakeWorker {
 }
 
 describe('boot in ring time', () => {
-  async function boot(search: string, ringRealTime: boolean | undefined) {
+  async function boot(search: string, ringRealTime: boolean | undefined, shared = false) {
     const workers: FakeWorker[] = [];
     const factory: WorkerFactory = (kind) => {
       const w = new FakeWorker(kind);
@@ -291,7 +291,7 @@ describe('boot in ring time', () => {
     const app = startApp({
       canvas,
       message,
-      location: { pathname: '/r/kulnon-berosrus/ba-bil', search, hash: '' },
+      location: { pathname: `/${shared ? 'w' : 'r'}/kulnon-berosrus/ba-bil`, search, hash: '' },
       history: { state: null, replaceState: (_s, _t, url) => void urls.push(String(url)) },
       workers: factory,
       hasWebGPU: true,
@@ -322,6 +322,30 @@ describe('boot in ring time', () => {
     }
   });
 
+  it('calibrates the page and worker together only in shared real time', async () => {
+    const fetch = vi.fn(
+      async () =>
+        new Response(null, {
+          headers: { Date: new Date(Date.now() + 60_000).toUTCString() },
+        }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    cleanups.push(() => vi.unstubAllGlobals());
+    const solo = attachRingRealTime((await boot('?class=small', true)).app);
+    cleanups.push(() => solo.stop());
+    await boot('?class=small', false, true);
+    expect(fetch).not.toHaveBeenCalled();
+    const { app, sim } = await boot('?class=small', true, true);
+    const shared = attachRingRealTime(app);
+    cleanups.push(() => shared.stop());
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    const sample = sim?.sent.find((m) => Object.hasOwn(m as object, '__arcwardServerOffsetMs')) as {
+      __arcwardServerOffsetMs: number;
+    };
+    expect(sample.__arcwardServerOffsetMs).toBeGreaterThan(58_000);
+    expect(app.ringNowMs?.()).toBeCloseTo(Date.now() + sample.__arcwardServerOffsetMs, -2);
+  });
+
   it('a link with no time opens at now: real mode and no setTime', async () => {
     const before = Date.now();
     const { app, types, sim } = await boot('?class=small', true);
@@ -339,5 +363,12 @@ describe('boot in ring time', () => {
   it('a link with a time opens previewing it: real mode, then setTime', async () => {
     const { types } = await boot('?class=small&t=0.25', true);
     expect(types).toEqual(['setRing', 'setClockMode', 'setTime']);
+  });
+
+  it('a shared world opens at now whatever time its link has', async () => {
+    const { app, types } = await boot('?class=small&t=0.25', true, true);
+    expect(app.address.shared).toBe(true);
+    expect(app.address.t).toBeUndefined();
+    expect(types).toEqual(['setRing', 'setClockMode']);
   });
 });

@@ -1,5 +1,6 @@
-import type { RingSpec } from '@arcward/core';
+import type { MountedCraftTier, RingSpec } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
+import { DEFAULT_CRAFT_TUNING } from '@arcward/sim';
 import type { App } from '../../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../../keyboard-guards.ts';
 import type { CoExplorerActivityState } from '../activity.ts';
@@ -11,7 +12,7 @@ import type {
   LocalExplorerSample,
 } from '../client.ts';
 import type { CoExplorerRosterEntry, PresenceStripClassification } from '../coexplore.ts';
-import type { PresenceMoveMode } from '../wire.ts';
+import type { PresenceEmote, PresenceMoveMode } from '../wire.ts';
 import { LIVE_PRESENCE_HOTKEY_CODE } from './styles.ts';
 
 export interface AttachLivePresenceOptions
@@ -43,6 +44,8 @@ export interface LivePresenceController {
   status(): LivePresenceStatus;
   setVisibility(visibility: LivePresenceVisibility): void;
   setHideAgents(hide: boolean): void;
+  /** Show a gesture to others for `durationMs`, then stop. */
+  setEmote(emote: PresenceEmote, durationMs: number): void;
   isRosterOpen(): boolean;
   toggleRoster(): boolean;
   getModeToggleUrl(): string | null;
@@ -132,20 +135,19 @@ export function safeCall(fn: (() => void) | null | undefined): void {
 /** Reads the local player pose sample from `app.readLiveView` / `app.readCurrentView`. */
 export function readAppSample(
   app: Pick<App, 'readLiveView' | 'readCurrentView'> | null | undefined,
+  mounted: MountedCraftTier | null = null,
 ): LocalExplorerSample | null {
   if (!app) return null;
   let view: { pos?: LocalExplorerSample['pos']; look?: readonly number[]; mode?: unknown } | null =
     null;
-  if (typeof app.readLiveView === 'function') {
-    try {
-      view = app.readLiveView() ?? null;
-    } catch {
-      view = null;
-    }
+  try {
+    view = app.readCurrentView?.() ?? null;
+  } catch {
+    view = null;
   }
-  if (!view?.pos && typeof app.readCurrentView === 'function') {
+  if (!view?.pos) {
     try {
-      view = app.readCurrentView() ?? null;
+      view = app.readLiveView();
     } catch {
       view = null;
     }
@@ -154,12 +156,13 @@ export function readAppSample(
   const look = view.look;
   const yaw = Array.isArray(look) && Number.isFinite(look[0]) ? look[0] : 0;
   const pitch = Array.isArray(look) && Number.isFinite(look[1]) ? look[1] : 0;
-  return {
-    pos: view.pos,
-    yaw,
-    pitch,
-    mode: readMoveMode((view as { mode?: unknown }).mode),
-  };
+  const mode = readMoveMode(view.mode);
+  // Free flight pauses a mounted craft. Otherwise the view tracks its cockpit eye.
+  if (mounted && mode === 'walk') {
+    const h = view.pos.h - DEFAULT_CRAFT_TUNING[mounted].eyeOffsetM;
+    return { pos: { ...view.pos, h }, yaw, pitch, mode: mounted };
+  }
+  return { pos: view.pos, yaw, pitch, mode };
 }
 
 /** Removes all children from an element, supporting both native DOM and lightweight test stubs. */

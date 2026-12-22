@@ -15,6 +15,7 @@ import {
   type SeedSource,
 } from '@arcward/sim';
 import type { GroveLimitingFactor, GrovePos, GroveStage, RingContext } from '@arcward/worldgen';
+import { storageKeyFor } from './keys.ts';
 
 /** The part of `Storage` this needs; `localStorage` fits. */
 export interface SeedStorage {
@@ -23,9 +24,7 @@ export interface SeedStorage {
   removeItem(key: string): void;
 }
 
-export function storageKeyFor(ringKey: string): string {
-  return `arcward.seed-carrying.v1:${ringKey}`;
-}
+export { storageKeyFor };
 
 const DAY_S = 86_400;
 
@@ -127,12 +126,15 @@ export function formatDistance(metres: number): string {
   return `${Math.round(metres / 1000).toLocaleString('en-GB')} km`;
 }
 
+/** A place that suits a plant at least this well does not hold it back. */
+const THRIVES_FIT = 0.75;
+
 /** How a planting is doing, in a few words: the survey readout for the list. */
 export function describeFit(r: Pick<PlantingReadout, 'fit' | 'limitingFactor' | 'stage'>): string {
   const why = FACTORS[r.limitingFactor];
   if (r.stage === 'failed') return why ? `It was ${why}` : 'This place did not suit it';
   if (r.fit >= 0.999 || !why) return 'Suits it perfectly';
-  if (r.fit >= 0.75) return `Suits it well (a little ${why})`;
+  if (r.fit >= THRIVES_FIT) return `Suits it well (a little ${why})`;
   if (r.fit >= 0.25) return `Held back: ${why}`;
   return `Failing: ${why}`;
 }
@@ -198,6 +200,12 @@ export class SeedCarryingModel {
       name: plantName(e.speciesId),
       count: e.count,
     }));
+  }
+
+  /** Why a planting will not thrive where it is ("too dry here"), or empty when it will. */
+  trouble(id: string, atS: number): string {
+    const r = this.#log.readouts(atS).find((x) => x.planting.id === id);
+    return r && r.fit < THRIVES_FIT ? FACTORS[r.limitingFactor] : '';
   }
 
   /** The plantings as the sim keeps them (what a renderer would take). */

@@ -1,5 +1,5 @@
 // Live presence pill and roster (Alt+Shift+P). Remember /w/ visibility; keep /r/ silent.
-import type { RingSpec } from '@arcward/core';
+import type { MountedCraftTier, RingSpec } from '@arcward/core';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog } from '../keyboard-guards.ts';
 import { isSharedWorldPathname } from '../shared-world/types.ts';
@@ -17,6 +17,7 @@ import {
   TRANSIT_RELAY_REPAIRED_EVENT,
   TRANSIT_RIDE_EVENT,
 } from './activity.ts';
+import { presenceAvatar } from './avatar.ts';
 import { createLivePresenceDom } from './boot/dom.ts';
 import {
   type AttachLivePresenceOptions,
@@ -44,6 +45,7 @@ import {
   createLivePresenceClient,
   type ExplorerAvatarsPayload,
   type LivePresenceStatus,
+  type LocalExplorerSample,
 } from './client.ts';
 import {
   buildAgentCliJoinCommand,
@@ -64,6 +66,7 @@ import {
   type LivePresenceHealthDisplay,
   type LivePresenceHealthTone,
 } from './health.ts';
+import { LocalPose } from './local-pose.ts';
 
 export {
   type AttachLivePresenceOptions,
@@ -104,7 +107,8 @@ export {
 
 /** Mounts the live-presence privacy/sovereignty controller, pill UI, and event bindings. */
 export function attachLivePresence(
-  app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> &
+    Partial<Pick<App, 'sim'>>,
   opts: AttachLivePresenceOptions = {},
 ): LivePresenceController {
   const safeOpts: AttachLivePresenceOptions =
@@ -122,8 +126,18 @@ export function attachLivePresence(
       return Date.now();
     }
   };
-  const readSampleFn =
-    typeof safeOpts.readSample === 'function' ? safeOpts.readSample : () => readAppSample(app);
+  let mounted: MountedCraftTier | null = null;
+  const unsubCraft = safeOpts.readSample
+    ? undefined
+    : app?.sim?.on('craft', (m) => {
+        mounted = m.mounted && (m.tier === 'flycycle' || m.tier === 'ship') ? m.tier : null;
+      });
+  const localPose = new LocalPose();
+  const readSampleFn = (): LocalExplorerSample | null => {
+    if (typeof safeOpts.readSample === 'function') return safeOpts.readSample() ?? null;
+    const view = readAppSample(app, mounted);
+    return view && localPose.sample(view, nowFn(), currentCircumferenceM);
+  };
 
   let pillVisible = sharedMode || Boolean(safeOpts.startVisible);
   let rosterOpen = false;
@@ -157,7 +171,8 @@ export function attachLivePresence(
   const getInviteUrl = (): string | null =>
     buildSharedWorldInviteUrl({
       origin: resolveOrigin(safeOpts.origin, win),
-      pathname,
+      // The address bar follows the player: a friend opens the link and lands beside them.
+      pathname: resolvePathname(safeOpts.pathname),
       search: resolveSearch(safeOpts.search, win),
       hash: resolveHash(safeOpts.hash, win),
       ringKey: currentRingSlug || app?.spec?.name || null,
@@ -270,17 +285,7 @@ export function attachLivePresence(
       // When the dedicated `net` Web Worker already fed poses directly to `ExplorerAvatarsPass`,
       // skip the redundant main-thread DOM CustomEvent + object-mapping hop.
       if (!payload.fedDirectToRender) {
-        const avatars = payload.actors.map((a) => ({
-          id: `${a.actorKind}:${a.entityId}`,
-          actorKind: a.actorKind,
-          form: a.mode === 'flycycle' || a.mode === 'ship' ? a.mode : 'explorer',
-          pos: a.pos,
-          yawRad: a.yaw,
-          pitchRad: a.pitch,
-          velS: a.vx,
-          velU: a.vy,
-          velH: a.vz,
-        }));
+        const avatars = payload.actors.map(presenceAvatar);
         dispatchCustom(EXPLORER_AVATARS_EVENT, {
           ringKey: payload.ringKey,
           hideAgents: payload.hideAgents,
@@ -459,6 +464,7 @@ export function attachLivePresence(
     try {
       unsubRing = app.onRingChange((update: AppRingUpdate) => {
         if (stopped) return;
+        mounted = null;
         currentSpec = update?.spec;
         currentRingSlug = safeRingKey(update?.spec);
         currentCircumferenceM = update?.spec?.circumferenceM ?? 0;
@@ -485,6 +491,7 @@ export function attachLivePresence(
     status: () => client.status(),
     setVisibility: (v) => client.setVisibility(v),
     setHideAgents: (h) => client.setHideAgents(h),
+    setEmote: (emote, durationMs) => localPose.setEmote(emote, nowFn() + durationMs),
     isRosterOpen: () => rosterOpen,
     toggleRoster,
     getModeToggleUrl,
@@ -498,6 +505,7 @@ export function attachLivePresence(
     stop(): void {
       if (stopped) return;
       stopped = true;
+      safeCall(unsubCraft);
       activityTracker.reset();
       if (timerId !== null) {
         clearInterval(timerId);

@@ -12,6 +12,7 @@ import { obs } from '@arcward/obs';
 import { ringTimeS } from '@arcward/sim';
 import type { RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { announceMark } from '../day-thread/marks.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { plantName, SeedCarryingModel, type SeedStorage, seedReasonText } from './model.ts';
 import { mountSeedCarryingPanel, type SeedCarryingPanel } from './panel.ts';
@@ -32,6 +33,8 @@ export interface AttachSeedCarryingOptions {
   readonly contextFor?: (spec: RingSpec) => RingContext;
   /** Opens the panel disclosure immediately on attach (e.g. when launched from Tools). */
   readonly startOpen?: boolean;
+  /** Draws saved groves without showing the panel until something opens it. */
+  readonly startHidden?: boolean;
 }
 
 export interface SeedCarryingController {
@@ -50,11 +53,14 @@ function localStorageOrNull(): SeedStorage | null {
 }
 
 export function attachSeedCarrying(
-  app: Pick<App, 'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<
+    App,
+    'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange' | 'ringNowMs'
+  >,
   opts: AttachSeedCarryingOptions = {},
 ): SeedCarryingController {
   const doc = opts.doc ?? globalThis.document;
-  const nowMs = opts.nowMs ?? (() => Date.now());
+  const nowMs = opts.nowMs ?? app.ringNowMs ?? (() => Date.now());
   const storage = opts.storage === undefined ? localStorageOrNull() : opts.storage;
   const contextFor = opts.contextFor ?? sharedMainRingContext;
 
@@ -154,7 +160,20 @@ export function attachSeedCarrying(
     onPlant(speciesIndex) {
       const at = pose();
       if (!model || !at) return;
-      const out = model.plant(speciesIndex, at, now());
+      const t = now();
+      const out = model.plant(speciesIndex, at, t);
+      const planted = out.ok ? out.planting : null;
+      if (planted) {
+        announceMark({
+          kind: 'grove',
+          ringKey: model.ringKey,
+          id: planted.id,
+          pos: { ts0: planted.pos.ts0, s: planted.pos.s, u: planted.pos.u, h: at.h },
+          plant: plantName(planted.speciesId),
+          plantedMs: nowMs(),
+          trouble: model.trouble(planted.id, t),
+        });
+      }
       panel.say(
         out.ok && out.planting
           ? `Planted ${plantName(out.planting.speciesId)}. Come back in a week for saplings.`
@@ -181,6 +200,7 @@ export function attachSeedCarrying(
     onRemove(id) {
       if (!model) return;
       const out = model.remove(id);
+      if (out.ok) announceMark({ kind: 'grove-removed', ringKey: model.ringKey, id });
       panel.say(out.ok ? 'Planting removed.' : seedReasonText(out.reason));
       obs.event('seed-carrying.remove', { ok: out.ok });
       refresh();
@@ -193,8 +213,10 @@ export function attachSeedCarrying(
 
   useRing(app.spec);
   refresh();
+  if (opts.startHidden) panel.root.hidden = true;
   const setOpen = (open = true): void => {
     if (stopped) return;
+    if (open) panel.root.hidden = false;
     panel.setOpen(open);
   };
   if (opts.startOpen) setOpen(true);

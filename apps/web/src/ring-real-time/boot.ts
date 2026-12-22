@@ -14,6 +14,7 @@ import { obs } from '@arcward/obs';
 import { ringTimeS } from '@arcward/sim';
 import type { App } from '../app.ts';
 import { type ArrivalStorage, arrivedBeforeThisLoad, markArrived } from './arrival.ts';
+import { createServerClock } from './server-clock.ts';
 
 export const RING_TIME_EVENT = 'arcward:ring-time';
 export const RING_TIME_STYLE_ID = 'aw-ring-time-style';
@@ -44,7 +45,7 @@ const CSS = `
   cursor:pointer;background:#fbbf24;border:1px solid #fbbf24;border-radius:999px;white-space:nowrap}
 .aw-ring-time button:hover{background:#fcd34d}
 .aw-ring-time button:focus-visible{outline:2px solid #fff;outline-offset:2px}
-html.aw-clean .aw-ring-time,body.aw-clean .aw-ring-time,body:has(.aw-ui.aw-clean) .aw-ring-time{display:none}
+html.aw-clean .aw-ring-time,.aw-clean .aw-ring-time,body.aw-clean .aw-ring-time,body:has(.aw-ui.aw-clean) .aw-ring-time{display:none}
 @media (max-height:420px){.aw-ring-time{top:calc(env(safe-area-inset-top, 0px) + 52px)}}
 @media (forced-colors: active){.aw-ring-time button:focus-visible{outline:2px solid Highlight}}
 `;
@@ -133,6 +134,9 @@ export function attachRingRealTime(
   root.append(label, button);
   doc.body.append(root);
 
+  const clock = app.setServerOffsetMs ? createServerClock(app.setServerOffsetMs) : undefined;
+  clock?.setShared(app.address.shared === true);
+  const offRing = app.onRingChange?.(({ address }) => clock?.setShared(address.shared === true));
   const spec = (): RingSpec | undefined => app.spec;
 
   const draw = (): void => {
@@ -208,7 +212,7 @@ export function attachRingRealTime(
       send({
         v: PROTOCOL_VERSION,
         type: 'setTime',
-        timeS: ringTimeS(ringSpec, now()) + offsetS * (1 - eased),
+        timeS: ringTimeS(ringSpec, (options.now ?? app.ringNowMs ?? now)()) + offsetS * (1 - eased),
       });
       raf(frame);
     };
@@ -274,6 +278,8 @@ export function attachRingRealTime(
       stopped = true;
       if (arrivalTimer !== undefined) clearTimeout(arrivalTimer);
       offView?.();
+      offRing?.();
+      clock?.setShared(false);
       win.removeEventListener(FIRST_LIGHT_EVENT, onFirstLight);
       button.removeEventListener('click', onClick);
       root.remove();

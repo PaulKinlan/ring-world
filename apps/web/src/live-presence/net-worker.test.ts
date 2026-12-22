@@ -431,10 +431,10 @@ describe('dedicated multiplayer net Web Worker runtime (live-presence + direct a
         ru: 0,
         sRegionM: 120,
         uRegionM: 4,
-        h: 15,
+        h: 12,
         yaw: 0.5,
         pitch: 0,
-        vx: 2,
+        vx: 0,
         vy: 0,
         vz: 0,
         simTick: 10,
@@ -466,7 +466,12 @@ describe('dedicated multiplayer net Web Worker runtime (live-presence + direct a
       );
       const latestBatch = renderedBatches.at(-1) ?? [];
       expect(latestBatch.map((a) => a.id).sort()).toEqual(['agent:202', 'human:101']);
-      expect(latestBatch.find((a) => a.id === 'agent:202')?.form).toBe('flycycle');
+      // Both walkers' eyes are at 12 m; the near suit starts at the floor.
+      expect(latestBatch.find((a) => a.id === 'human:101')?.pos.h).toBeCloseTo(10.35, 5);
+      expect(latestBatch.find((a) => a.id === 'agent:202')).toMatchObject({
+        form: 'flycycle',
+        pos: { h: 22 },
+      });
 
       // ZERO redundant main-thread DOM CustomEvent('arcward:explorer-avatars') hops!
       expect(dispatchedAvatarEvents).toHaveLength(0);
