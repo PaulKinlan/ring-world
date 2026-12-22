@@ -51,10 +51,10 @@ import {
   saveQualityPreset,
   scaledCanvasSizeForPreset,
 } from './quality.ts';
-import { createServerClock } from './ring-real-time/server-clock.ts';
 import { sendSimRing } from './ring-real-time/sim-ring.ts';
 import { realGen0Host, seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
+import type { createServerClock } from './skeleton/server-clock.ts';
 import { createTrustedModuleWorker } from './skeleton/trusted-types.ts';
 import { spawnWorldgenPool, startBareRingView } from './skeleton/worldgen-pool-spawn.ts';
 import { type Throttle, throttle } from './url-sync.ts';
@@ -1022,11 +1022,17 @@ export function startApp(opts: AppOptions): App {
       const simWorker = workers('sim', 0);
       live.push(simWorker);
       if (opts.ringRealTime === true) {
-        ringClock = createServerClock((offsetMs) => {
-          if (!stopped) simWorker.postMessage({ __arcwardServerOffsetMs: offsetMs });
-        });
-        ringClock.setShared(app.address.shared === true);
-        stops.push(() => ringClock?.setShared(false));
+        void import('./skeleton/server-clock.ts').then(
+          ({ createServerClock }) => {
+            if (stopped) return;
+            ringClock = createServerClock((offsetMs) => {
+              if (!stopped) simWorker.postMessage({ __arcwardServerOffsetMs: offsetMs });
+            });
+            ringClock.setShared(app.address.shared === true);
+            stops.push(() => ringClock?.setShared(false));
+          },
+          (error: unknown) => obs.error(error, { kind: 'ring-clock.load' }),
+        );
       }
       const onSimError = onWorkerError('sim');
       simWorker.addEventListener('error', onSimError);

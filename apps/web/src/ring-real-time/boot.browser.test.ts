@@ -335,7 +335,7 @@ describe('boot in ring time', () => {
     await boot('?class=small', false, true);
     expect(fetch).not.toHaveBeenCalled();
     const { app, sim } = await boot('?class=small', true, true);
-    expect(fetch).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
     const sample = sim?.sent.find((m) => Object.hasOwn(m as object, '__arcwardServerOffsetMs')) as {
       __arcwardServerOffsetMs: number;
     };
