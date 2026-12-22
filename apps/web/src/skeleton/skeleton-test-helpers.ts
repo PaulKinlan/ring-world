@@ -164,14 +164,16 @@ export const distance = (a: View, b: View) => Math.hypot(a.pos.s - b.pos.s, a.po
 
 /**
  * The plumbing tests below check workers, input, snapshots and presenting, not the
- * picture: they draw the debug grid instead of terrain and aerial perspective, which in
- * software WebGPU slow the page's frames enough to time out a canvas screenshot. The
- * defaults themselves are covered under 'defaults'.
+ * picture. Draw the debug grid without terrain, sky or atmosphere so each canvas
+ * capture tracks the camera without paying for scenery. The defaults themselves
+ * are covered under 'defaults'.
  */
 export const PLUMBING = [
   'debug-grid',
   // Disables the entire default M1.5 visual stack (including atmo-hifi, micro-life, sky-delighters).
   'no-render-hifi',
+  // Turning off hifi leaves the baseline sky and atmosphere enabled.
+  'no-render-sky',
   'no-render-terrain',
   'no-render-atmosphere',
   // Opt out of all `defaultEnabled` page flags (`audio-soundscape`, `lighter-graphics-offer`,
@@ -204,7 +206,6 @@ export async function runWalkingSkeletonInputTest(
   flags: string[],
   shared: boolean,
 ): Promise<void> {
-  // Gamepad test verifies pad fly-toggle + stick movement/turning, not bare-ring start-view search.
   const present = await canPresent();
   const p = boot(state, [...flags, ...PLUMBING], `/r/${RING}/ba-bil`);
   expect(await p.sk.app.started).toBe(true);
