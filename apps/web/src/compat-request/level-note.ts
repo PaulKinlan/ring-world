@@ -9,7 +9,7 @@ export const COMPAT_LEVEL_NOTE_ID = 'aw-compat-level-note';
 export const COMPAT_LEVEL_NOTE_TEXT =
   'Simpler picture: this browser offers only a basic kind of WebGPU here, so some effects are off.';
 
-export interface CompatLevelNoteDeps {
+interface CompatLevelNoteDeps {
   readonly obs: { event(name: string, data?: Record<string, unknown>): void };
   /** Resolves with ms since navigation start when the first frame is drawn. */
   readonly drawn: Promise<number>;

@@ -13,6 +13,8 @@ import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 const flag: FeatureFlag = {
   name: 'compat-level',
   task: 'web-compat-level-offer',
+  stage: 'experimental',
+  ownerIssue: 7360,
   turnsOn:
     'starting the game with a simpler picture when this browser offers only the basic (compatibility) kind of WebGPU, with a short note saying so',
   apply(app) {
