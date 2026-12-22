@@ -25,6 +25,8 @@ stored data or default-on flag.
   together and showed "Dawn. You are watching it together." in the same second.
 - Avatars placed by hand in the real renderer: the arm goes up, and a light at 400 m is easy to
   see at dusk.
+- The other player stands on the ground, also on a slope, and stays drawn while standing still. On
+  the software GPU they can take a minute to appear, because a frame takes many seconds there.
 - Not checked: a real GPU, two real devices, or a phone.
 
 ## Found
