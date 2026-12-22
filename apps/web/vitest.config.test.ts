@@ -2,8 +2,18 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import vitestConfig from './vitest.config.ts';
+import copyConfig from './vitest.copy.config.ts';
 
 const WEB_ROOT = import.meta.dirname;
+
+it.each([
+  ['isolated', vitestConfig],
+  ['copy', copyConfig],
+] as const)('prebundles the layout worker dependencies before %s Chromium starts', (_, config) => {
+  expect(config.optimizeDeps?.include).toEqual(
+    expect.arrayContaining(['@jitl/quickjs-wasmfile-release-sync', 'quickjs-emscripten-core']),
+  );
+});
 
 it('runs production builds in serial, disposable forks outside the shared Node suite (#6936)', () => {
   const builds = ['dev/shared-workers.test.ts', 'dev/worklet-dist.test.ts'];
