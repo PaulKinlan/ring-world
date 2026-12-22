@@ -8,6 +8,7 @@ const ARCH_FLIGHT_CSS = `
   color: #fff; font: 500 14px/1.35 system-ui, -apple-system, sans-serif;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75); }
 .aw-af [hidden] { display: none; }
+:is(html.aw-clean, body.aw-clean, .aw-clean, body:has(.aw-ui.aw-clean)) .aw-af:not([data-flying='true']) { display: none; }
 .aw-af-offer { position: absolute; left: 50%; top: calc(50% + 34px); transform: translateX(-50%);
   display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 32px); padding: 7px 14px 7px 8px;
   border: 0; border-radius: 999px; background: rgba(10, 13, 20, 0.55); color: inherit; font: inherit;
@@ -19,7 +20,7 @@ const ARCH_FLIGHT_CSS = `
     conic-gradient(#ffc872 calc(var(--aw-af-held, 0) * 1turn), rgba(255, 255, 255, 0.28) 0); }
 .aw-af-sub { display: block; font-size: 12px; font-weight: 400; opacity: 0.86;
   font-variant-numeric: tabular-nums; }
-.aw-af-line { position: absolute; left: 50%; bottom: max(12vh, 64px); transform: translateX(-50%);
+.aw-af-line { position: absolute; left: 50%; bottom: max(16vh, 96px); transform: translateX(-50%);
   width: max-content; max-width: calc(100vw - 48px); text-align: center; font-size: 17px;
   transition: opacity 600ms ease; }
 .aw-af-line[data-shown='false'] { opacity: 0; }
