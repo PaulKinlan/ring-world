@@ -4,7 +4,7 @@ import { featuresNear } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
-import { bearingWords, nextLandmark, watchLandmarks } from './earn.ts';
+import { bearingWords, nextLandmark, POINT_OUT_M, watchLandmarks } from './earn.ts';
 
 const { spec } = ringSpecFromName('amber-hollow');
 const C = spec.circumferenceM;
@@ -96,12 +96,13 @@ describe('earning the arch flight', () => {
       (p) => featuresNear(ctx, p, 900).filter((f) => f.pos.h > 1).length > 5,
     );
     if (!eye) throw new Error('no land with landmarks');
-    const first = nextLandmark(spec, ctx, eye, none);
+    const near = featuresNear(ctx, eye, POINT_OUT_M);
+    const first = nextLandmark(spec, near, eye, none);
     if (!first) throw new Error('no landmark near the test place');
-    const f = featuresNear(ctx, eye, 1_800).find((x) => x.pos === first.pos);
+    const f = near.find((x) => x.pos === first.pos);
     expect(first.distanceM).toBeGreaterThan(f?.sizeM ?? Number.POSITIVE_INFINITY);
     expect(first.pos.h).toBeGreaterThan(0);
-    const second = nextLandmark(spec, ctx, eye, { has: (_, x) => x.nameSeed === f?.nameSeed });
+    const second = nextLandmark(spec, near, eye, { has: (_, x) => x.nameSeed === f?.nameSeed });
     expect(second?.distanceM ?? Number.POSITIVE_INFINITY).toBeGreaterThanOrEqual(first.distanceM);
     expect(second?.pos).not.toEqual(first.pos);
   });

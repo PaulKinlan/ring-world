@@ -65,7 +65,7 @@ export interface FlagDefaults {
 }
 
 export interface BootWorkerPortSpec {
-  readonly worker: 'render' | 'sim';
+  readonly worker: 'render' | 'sim' | 'worldgen';
   readonly token: string;
   readonly unlessFlag?: string;
 }
@@ -447,7 +447,7 @@ export function configureDeclarativeBoot(
 
   const created: Array<{
     readonly token: string;
-    readonly worker: 'render' | 'sim';
+    readonly worker: BootWorkerPortSpec['worker'];
     readonly entry: PendingBootPortEntry;
   }> = [];
   let hostMap = typeof boot === 'object' && boot !== null ? portsByHost.get(boot) : undefined;
