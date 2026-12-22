@@ -351,7 +351,7 @@ describe('CloudLightningPass (WebGPU browser, ?flags=cloud-lightning)', () => {
         { rounds: 8, warmups: 2, pauseMs: 5 },
       );
 
-      const capMs = isSoftware ? 50.0 : 2.5;
+      const capMs = 2.5;
       console.info(
         `[cloud-lightning] 1080p high warm encode: normalised=${budget.normalisedMs.toFixed(3)} ms, f16=${pass.usedF16}, cells=${pass.lastCellCount}, cacheHit=${pass.lastCacheHit}, scanned=${pass.lastCellsScanned}, software=${isSoftware}, cap=${capMs} ms`,
       );

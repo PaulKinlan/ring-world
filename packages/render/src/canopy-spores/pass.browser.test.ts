@@ -285,6 +285,6 @@ describe('canopy-spores WebGPU browser tests', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastCacheHit).toBe(true);
     expect(pass.lastProbes).toBe(0);
-    expect(perFrameMs).toBeLessThan(software ? 25.0 : 0.8);
+    expect(perFrameMs).toBeLessThan(0.8);
   });
 });

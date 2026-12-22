@@ -307,7 +307,7 @@ describe('ValleyMistPass (WebGPU)', () => {
     );
     expect(r.stats.passes).toContain('valley-mist');
     expect(mistPass.lastDrawn).toBe(true);
-    expect(budget.normalisedMs).toBeLessThan(isSoftware ? 25 : 2.5); // 10x CI cap vs frame encode budget
+    expect(budget.normalisedMs).toBeLessThan(2.5); // 10x CI cap vs frame encode budget
     expect(fatals).toEqual([]);
   }, 90_000);
 });

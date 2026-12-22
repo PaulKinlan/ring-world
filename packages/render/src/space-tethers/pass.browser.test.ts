@@ -474,7 +474,7 @@ describe('SpaceTethersPass (WebGPU / Metal 3, ?flags=space-tethers)', () => {
           console.info(
             `[space-tethers metal3 1080p] f16=${hasF16} sw=${isSoftware} visible=${pass.lastVisibleCount} p50=${p50.toFixed(4)}ms p95=${p95.toFixed(4)}ms (n=${samplesMs.length})`,
           );
-          // Real Metal 3 budget is <= 0.12 ms at 1080p; Rule-9 10x test cap = 1.2 ms (software fallback cap = 25 ms).
+          // Real Metal 3 budget is <= 0.12 ms at 1080p; Rule-9 10x test cap = 1.2 ms.
           assertHardwareGpuTimestampBudget({
             label: 'gpu.space-tethers',
             p50Ms: p50,
