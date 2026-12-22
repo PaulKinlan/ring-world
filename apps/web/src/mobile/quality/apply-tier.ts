@@ -1,6 +1,11 @@
 // Runtime resolution governor wiring for `mobile-quality-tier` (loaded lazily from
 // `flags/mobile-quality-tier.ts` after workers start so `governor.ts` stays off cold boot, Refs #4765).
-import { FRAME_INTERVAL_METRIC, type MainToRender, type ObsRecord } from '@arcward/core';
+import {
+  FRAME_INTERVAL_METRIC,
+  GPU_FRAME_METRIC,
+  type MainToRender,
+  type ObsRecord,
+} from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { App, AppOptions } from '../../app.ts';
 import {
@@ -37,6 +42,39 @@ const SEVERE_MOBILE_FRAME_MS = 26;
 export const DYNRES_BACKING_MIN_SCALE = 0.8;
 /** Interval (ms) between periodic display refresh re-probes so 120 -> 60 Hz shifts recalibrate cleanly. */
 export const REFRESH_REPROBE_MS = 15_000;
+
+// Render histograms share a flush timestamp, but registration order isn't guaranteed.
+// Never pair an interval with GPU work from another window or the previous tier.
+function gpuLoadForWindow(
+  records: readonly ObsRecord[],
+  t: number,
+  budgetMs: number,
+): number | null | undefined {
+  if (!(budgetMs > 0)) return undefined;
+  for (const r of records) {
+    if (
+      tierOwnProp(r, 'k') !== 'hist' ||
+      tierOwnProp(r, 'th') !== 'render' ||
+      tierOwnProp(r, 'n') !== GPU_FRAME_METRIC ||
+      tierOwnProp(r, 't') !== t
+    ) {
+      continue;
+    }
+    const count = tierOwnProp<number>(r, 'count');
+    const median = tierOwnProp<number>(r, 'p50');
+    if (
+      typeof count === 'number' &&
+      Number.isFinite(count) &&
+      count >= MIN_WINDOW_FRAMES &&
+      typeof median === 'number' &&
+      Number.isFinite(median) &&
+      median >= 0
+    ) {
+      return median / budgetMs;
+    }
+  }
+  return null;
+}
 
 function hasDynresActive(app: Pick<App, 'flags'>, seenDynres: boolean): boolean {
   if (seenDynres) return true;
@@ -83,6 +121,7 @@ function runResolutionGovernor(
   let engaged = !waitForLowFloor;
   let seenDynres = false;
   let dynresAtFloor = false;
+  let desktopGpuBudgetMs = 0;
 
   const sendCanvasResize = (dpr: number): void => {
     try {
@@ -159,6 +198,7 @@ function runResolutionGovernor(
 
   const leaveLowTierDesktop = (emitResize: boolean): void => {
     engaged = false;
+    desktopGpuBudgetMs = 0;
     lastT = undefined;
     governor = undefined;
     restoreDesktopBootDpr(emitResize);
@@ -169,7 +209,7 @@ function runResolutionGovernor(
     try {
       offQuality = app.onQualityChange((info) => {
         if (stopped) return;
-        if (info.quality !== 'low') {
+        if (info.quality !== 'low' || (info.preset !== undefined && info.preset !== 'low')) {
           leaveLowTierDesktop(true);
         }
       });
@@ -196,6 +236,7 @@ function runResolutionGovernor(
           const to = tierOwnProp<number>(d, 'to');
           if (typeof from === 'number' && typeof to === 'number' && to > from) {
             dynresAtFloor = false;
+            desktopGpuBudgetMs = 0;
           }
           continue;
         }
@@ -206,7 +247,12 @@ function runResolutionGovernor(
           governor?.setMinScale(minScaleFloor());
         }
         if (waitForLowFloor) {
-          if (app.quality !== 'low') {
+          // Medium also maps to the legacy 'low' quality. Don't carry a Low floor
+          // report or its GPU budget into a higher preset.
+          if (
+            app.quality !== 'low' ||
+            (app.qualityPreset !== undefined && app.qualityPreset !== 'low')
+          ) {
             if (engaged || governor) {
               leaveLowTierDesktop(true);
             } else {
@@ -215,7 +261,9 @@ function runResolutionGovernor(
             }
             continue;
           }
-          if (heavy && shouldEngageLowTierGovernor(app.quality, heavy) && !engaged) {
+          if (heavy && shouldEngageLowTierGovernor(app.quality, heavy)) {
+            desktopGpuBudgetMs = heavy.usesGpuTime ? heavy.budgetMs : 0;
+            if (engaged) continue;
             engaged = true;
             lastT = undefined;
             // Create cleanly at the current low-tier ceiling so engaging does not emit a
@@ -280,7 +328,11 @@ function runResolutionGovernor(
           p95 > GOVERNOR_DEFAULTS.downAboveMs &&
           p95 <= SEVERE_MOBILE_FRAME_MS;
         const effectiveP95 = deferMildDownshift ? GOVERNOR_DEFAULTS.downAboveMs : p95;
-        activeGovernor.observe(effectiveP95, Math.min(span, 2 * INTERVAL_WINDOW_MS));
+        activeGovernor.observe(
+          effectiveP95,
+          Math.min(span, 2 * INTERVAL_WINDOW_MS),
+          gpuLoadForWindow(records, t, desktopGpuBudgetMs),
+        );
       }
     },
   };
