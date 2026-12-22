@@ -196,6 +196,7 @@ export default defineConfig(({ command }) => {
           main: resolve(import.meta.dirname, 'index.html'),
           phone: resolve(import.meta.dirname, 'bench/phone/index.html'),
           benchmarks: resolve(import.meta.dirname, 'benchmarks/index.html'),
+          densityPatch: resolve(import.meta.dirname, 'wb/render/density-patch/index.html'),
         },
         output: {
           // Shared client chunks can import each other (e.g. ecology grid and
