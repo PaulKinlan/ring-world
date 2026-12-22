@@ -5,6 +5,7 @@
 // `resolve` `800` / `post` `850`). Uses explicit `texture_depth_2d` reversed-Z reads and
 // coalesces into depthless `ctx.sharedColorPass` on TBDR GPUs. Fast-path skips (`0` draw
 // calls, `0.000 ms` GPU) whenever outside the terminator penumbra or in vacuum.
+
 import {
   absS,
   FRAME_UNIFORMS_WGSL,
@@ -14,7 +15,13 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
+import { featureLevelOf } from '../device/device.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL } from '../wgsl/index.ts';
@@ -163,14 +170,18 @@ export class TerminatorWeatherPass implements RenderPass {
       const useF16 = deviceHasShaderF16(device);
       const module = device.createShaderModule({
         label: useF16 ? 'weather-terminator-f16' : 'weather-terminator',
-        code: useF16 ? TERMINATOR_WEATHER_SHADER_F16_WGSL : TERMINATOR_WEATHER_SHADER_WGSL,
+        code: adaptSceneDepthWgsl(
+          useF16 ? TERMINATOR_WEATHER_SHADER_F16_WGSL : TERMINATOR_WEATHER_SHADER_WGSL,
+          featureLevelOf(device),
+          ['depthTex'],
+        ),
       });
       const layout = device.createBindGroupLayout({
         label: 'weather-terminator',
         entries: [
           { binding: 0, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
           { binding: 1, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
+          sceneDepthLayoutEntry(device, 2, GPU_STAGE_FRAGMENT),
         ],
       });
       const desc: GPURenderPipelineDescriptor = {
@@ -298,7 +309,7 @@ export class TerminatorWeatherPass implements RenderPass {
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
-          { binding: 2, resource: ctx.depthView },
+          { binding: 2, resource: sceneDepthView(device, ctx.depthView) },
         ],
       });
       this.#boundFrameUniforms = ctx.frameUniforms;

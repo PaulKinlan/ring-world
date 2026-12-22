@@ -1,5 +1,6 @@
 // Auto-discovered Ringworld weather precipitation, wet-surface sheen, and WCAG-safe
 // lightning sky pass (`?flags=weather-precip`, docs/tasks/render-weather.md, #1298).
+
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -7,6 +8,7 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
+import { featureLevelOf } from '../device/device.ts';
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
@@ -16,6 +18,11 @@ import {
   READ_ONLY_DEPTH_STENCIL,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
+import {
+  adaptSceneDepthWgsl,
+  sceneDepthLayoutEntry,
+  sceneDepthView,
+} from '../frame/scene-depth.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL } from '../wgsl/index.ts';
@@ -215,7 +222,7 @@ export class WeatherPass implements RenderPass {
       entries: [
         { binding: 0, visibility: GPU_STAGE_VERTEX_FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPU_STAGE_VERTEX_FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
+        sceneDepthLayoutEntry(device, 2, GPU_STAGE_FRAGMENT),
       ],
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -223,7 +230,11 @@ export class WeatherPass implements RenderPass {
     const buildDesc = (useF16: boolean): GPURenderPipelineDescriptor => {
       const module = device.createShaderModule({
         label: useF16 ? 'weather-f16' : 'weather',
-        code: useF16 ? WEATHER_SHADER_F16_WGSL : WEATHER_SHADER_WGSL,
+        code: adaptSceneDepthWgsl(
+          useF16 ? WEATHER_SHADER_F16_WGSL : WEATHER_SHADER_WGSL,
+          featureLevelOf(device),
+          ['depthTex'],
+        ),
       });
       return {
         label: 'weather',
@@ -441,7 +452,7 @@ export class WeatherPass implements RenderPass {
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
-          { binding: 2, resource: ctx.depthView },
+          { binding: 2, resource: sceneDepthView(device, ctx.depthView) },
         ],
       });
       this.#boundFrameUniforms = ctx.frameUniforms;
