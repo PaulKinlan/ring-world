@@ -9,6 +9,7 @@ import {
   isRemovableWgslLine,
   isWgslRawId,
   keepsWgslCommentLine,
+  shippedWgslSource,
   stripsWgslFile,
   stripWgslSource,
   UNSTRIPPED_WGSL_FILES,
@@ -51,11 +52,6 @@ function listWgsl(dir: string, out: string[] = []): string[] {
     else if (e.name.endsWith('.wgsl')) out.push(p);
   }
   return out.sort();
-}
-
-/** What the build ships for `file`: stripped unless it is on the unstripped list. */
-function shipped(file: string, src: string): string {
-  return stripsWgslFile(file) ? stripWgslSource(src) : src;
 }
 
 /** `[start, end)` character spans (each including its newline) of the lines stripping removes. */
@@ -220,12 +216,32 @@ describe('render WGSL sources under stripping (#6534)', () => {
   const files = listWgsl(RENDER_SRC);
   const sources = files.map((f) => [f, readFileSync(f, 'utf8')] as const);
 
+  it('removes only code indentation from the sky and water bodies after comment stripping', () => {
+    for (const rel of ['sky/sky', 'atmosphere-hifi/hifi-sky', 'water/water']) {
+      const file = join(RENDER_SRC, `${rel}.wgsl`);
+      const src = readFileSync(file, 'utf8');
+      const stripped = stripWgslSource(src);
+      const compact = shippedWgslSource(file, src);
+      expect(compact.length).toBeLessThan(stripped.length);
+      expect(compact.split('\n'), rel).toEqual(
+        stripped.split('\n').map((line) => (/^\s*[@/]/.test(line) ? line : line.trimStart())),
+      );
+    }
+    const src = '  // @marker\r\n  fn f() {}\r\n';
+    expect(wgslModuleCode('packages/render/src/water/water.wgsl', src)).toBe(
+      `export default String(${JSON.stringify('  // @marker\r\nfn f() {}\r\n')});`,
+    );
+    expect(wgslModuleCode('other/water.wgsl', src)).toBe(
+      `export default String(${JSON.stringify(src)});`,
+    );
+  });
+
   it('trims a meaningful share of shader text and keeps the // @ markers', () => {
     let before = 0;
     let after = 0;
     for (const [f, src] of sources) {
       before += src.length;
-      after += shipped(f, src).length;
+      after += shippedWgslSource(f, src).length;
     }
     expect(files.length).toBeGreaterThan(100);
     // ~17% of render WGSL source bytes on 2026-12-15; fail loudly if trimming silently stops.
@@ -236,7 +252,7 @@ describe('render WGSL sources under stripping (#6534)', () => {
     const expectMarkers = (suffix: string, markers: readonly string[]) => {
       const entry = sources.find(([f]) => f.endsWith(suffix));
       expect(entry, `${suffix} must exist`).toBeDefined();
-      const stripped = shipped(entry?.[0] ?? '', entry?.[1] ?? '');
+      const stripped = shippedWgslSource(entry?.[0] ?? '', entry?.[1] ?? '');
       for (const m of markers) expect(stripped).toContain(m);
     };
     expectMarkers('groundcover/rock.wgsl', ['// @rock-lit-begin', '// @rock-lit-end']);
@@ -512,8 +528,8 @@ describe('render WGSL sources under stripping (#6534)', () => {
       for (const [file, src] of sources) {
         if (!strips(file)) continue;
         const spans = removedSpans(src);
-        if (spans.length === 0) continue;
-        const out = stripWgslSource(src);
+        const out = stripsWgslFile(file) ? shippedWgslSource(file, src) : stripWgslSource(src);
+        if (out === src) continue;
         const touches = (a: number, b: number) => spans.some(([s, e]) => a < e && b > s);
         // Inside the removed text entirely (possibly across consecutive removed lines).
         const inside = (a: number, b: number) => {
