@@ -7,8 +7,8 @@ export const SIM_ATLAS_FLAG = 'sim-atlas';
 
 /**
  * Flag for landmarks alone, on by default through `arch-flight` (design 80): they are recorded when
- * the player reaches or surveys them nearby. A survey of the arch does not look for one, because the
- * first look at a far sector takes the sim 50 to 200 ms.
+ * the player reaches them, and only while another worker does the searching (`lookup.ts`). A survey
+ * looks for none, because the first look at a sector takes the sim 15 to 200 ms.
  */
 export const ATLAS_REACH_FLAG = 'atlas-reach';
 
@@ -33,7 +33,7 @@ export function registerAtlasSurveyHook(hook: AtlasSurveyHook): void {
   activeHook = hook;
 }
 
-/** Invokes the registered atlas survey hook when an atlas flag is on. */
+/** Invokes the registered atlas survey hook when `sim-atlas` is on. */
 export function invokeAtlasSurveyHook(
   world: World,
   ring: RingSpec,
@@ -42,7 +42,6 @@ export function invokeAtlasSurveyHook(
   hitDistM: number,
   view: Pick<View, 'pos' | 'yaw' | 'pitch'>,
 ): Extract<SimToMain, { type: 'discovery' }> | null {
-  if (!activeHook || !atlasFlagOn(world?.flags)) return null;
-  if (result.kind === 'arch' && !world.flags.has(SIM_ATLAS_FLAG)) return null;
+  if (!activeHook || !world?.flags?.has(SIM_ATLAS_FLAG)) return null;
   return activeHook(world, ring, result, hitPos, hitDistM, view);
 }
