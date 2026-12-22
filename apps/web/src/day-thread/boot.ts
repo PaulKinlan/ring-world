@@ -44,7 +44,7 @@ interface AttachDayThreadOptions {
   readonly win?: Window;
   readonly storage?: RecordStorage | null;
   readonly now?: () => number;
-  /** Opens the render worker's fires port (`flags/web-day-thread.ts`). */
+  /** Opens the render worker's fires port (`mount.ts`). */
   readonly openFiresPort?: () => MessagePort | null;
 }
 

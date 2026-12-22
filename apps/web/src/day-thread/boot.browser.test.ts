@@ -1,5 +1,5 @@
 import type { RingPos } from '@arcward/core';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { createSurvivalSurfaceSampler } from '../survival/surface-sampler.ts';
 import { buildRing } from '../world.ts';
@@ -24,6 +24,8 @@ const dry: RingPos = (() => {
 })();
 
 let ctrl: DayThreadController | undefined;
+// Every test file shares one browser profile, and any that starts the game saves a visit.
+beforeEach(() => localStorage.clear());
 afterEach(() => {
   ctrl?.stop();
   ctrl = undefined;
