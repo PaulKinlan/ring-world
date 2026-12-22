@@ -4,16 +4,16 @@
 import type { PresenceEmote } from '../live-presence/wire.ts';
 
 /** Near enough to see an arm wave (the 3D suits end at 120 m). */
-export const WAVE_RANGE_M = 120;
+const WAVE_RANGE_M = 120;
 /** Far enough that only a light shows. */
-export const COMPANY_RANGE_M = 1_000;
+const COMPANY_RANGE_M = 1_000;
 /**
  * Dawn crosses the smallest ring at about 7 m/s, so people this close see it within half a
  * minute of each other there, and within moments anywhere else.
  */
-export const DAWN_RANGE_M = 200;
+const DAWN_RANGE_M = 200;
 /** How long before dawn the countdown appears. */
-export const DAWN_NOTICE_S = 120;
+const DAWN_NOTICE_S = 120;
 export const WAVE_MS = 3_000;
 export const LIGHT_MS = 8_000;
 /** Two waves this close together are a greeting. */
@@ -48,13 +48,13 @@ export interface MomentInput {
   readonly peers: readonly MomentPeer[];
 }
 
-export interface MomentView {
+interface MomentView {
   readonly line: string;
   readonly canWave: boolean;
   readonly canLight: boolean;
 }
 
-export interface MomentStep extends MomentView {
+interface MomentStep extends MomentView {
   /** The dawn has just come up on company: everyone holds up a light. */
   readonly raiseLight: boolean;
 }

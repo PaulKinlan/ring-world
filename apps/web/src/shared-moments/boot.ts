@@ -9,11 +9,11 @@ import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../k
 import type { LivePresenceController } from '../live-presence/boot.ts';
 import { LIGHT_MS, type LocalGesture, type MomentPeer, SharedMoments, WAVE_MS } from './model.ts';
 
-export const SHARED_MOMENTS_STYLE_ID = 'aw-moment-style';
+const SHARED_MOMENTS_STYLE_ID = 'aw-moment-style';
 /** Often enough for a countdown in seconds and to see a three-second wave. */
-export const MOMENT_STEP_MS = 250;
-export const WAVE_KEY = 'Digit1';
-export const LIGHT_KEY = 'Digit2';
+const MOMENT_STEP_MS = 250;
+const WAVE_KEY = 'Digit1';
+const LIGHT_KEY = 'Digit2';
 
 const CSS = `
 .aw-moment{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom, 0px) + 112px);
@@ -36,7 +36,7 @@ html.aw-clean .aw-moment,.aw-clean .aw-moment,body.aw-clean .aw-moment,body:has(
 @media (forced-colors: active){.aw-moment button:focus-visible{outline:2px solid Highlight}}
 `;
 
-export interface AttachSharedMomentsOptions {
+interface AttachSharedMomentsOptions {
   readonly doc?: Document;
   readonly win?: Pick<Window, 'addEventListener' | 'removeEventListener'>;
   readonly now?: () => number;
