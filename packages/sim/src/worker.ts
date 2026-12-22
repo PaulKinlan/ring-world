@@ -58,6 +58,7 @@ import {
   isDiggingSimPortMessage,
   isServerOffsetMessage,
   isSidekickPlaceSimMessage,
+  isSidekickSelectSimMessage,
   isSidekickSessionSimMessage,
   normalizeTrustedSidekickSession,
   type SidekickPlaceSimMessage,
@@ -116,8 +117,10 @@ export {
   isCameraFovSimMessage,
   isDiggingSimPortMessage,
   isSidekickPlaceSimMessage,
+  isSidekickSelectSimMessage,
   isSidekickSessionSimMessage,
   type SidekickPlaceSimMessage,
+  type SidekickSelectSimMessage,
   type SidekickSessionSimMessage,
   type SimWorkerHandle,
   type SimWorkerOptions,
@@ -178,6 +181,11 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     }
   };
 
+  const onSidekickSelectMessage = (ev: MessageEvent): void => {
+    if (disposed || !run || run.stopped || !isSidekickSelectSimMessage(ev?.data)) return;
+    run.sidekickBridge?.handleSelect(run.world, ev.data);
+  };
+
   const onSidekickPlaceMessage = (ev: MessageEvent): void => {
     if (disposed || !isSidekickPlaceSimMessage(ev?.data)) return;
     if (!run || run.stopped || !run.world.flags.has(SIDEKICK_FLAG_NAME)) return;
@@ -191,6 +199,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     scope.addEventListener('message', onServerOffset as EventListener);
     scope.addEventListener('message', onSidekickSessionMessage as EventListener);
     scope.addEventListener('message', onSidekickPlaceMessage as EventListener);
+    scope.addEventListener('message', onSidekickSelectMessage as EventListener);
   } catch {
     // Isolate worker scope listener registration failures.
   }
@@ -567,6 +576,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         removable.removeEventListener?.('message', onServerOffset as EventListener);
         removable.removeEventListener?.('message', onSidekickSessionMessage as EventListener);
         removable.removeEventListener?.('message', onSidekickPlaceMessage as EventListener);
+        removable.removeEventListener?.('message', onSidekickSelectMessage as EventListener);
       } catch {
         // Isolate scope listener cleanup failures.
       }
