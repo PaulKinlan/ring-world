@@ -1,0 +1,27 @@
+# Fly along the arch (`web-arch-flight`)
+
+Tool: Claude Code. Design: `docs/design/80-fly-along-the-arch.md`.
+
+## What was done
+
+- `apps/web/src/arch-flight`: the path (`path.ts`), aim and landing (`aim.ts`), words on the page (`ui.ts`) and the controller (`boot.ts`), behind `?flags=arch-flight`, off by default.
+- No change to the sim, the renderer or `packages/core`: `followPath` already did what was needed.
+
+## What was measured
+
+All in a cloud container with a software GPU. No real GPU has seen this.
+
+- Live flight on `/r/amber-hollow?class=small&q=low`: hold E, 23 s to the ground, look back, controls returned, standing in walk mode 12.7 m up at Blue shelf, 21,543 km away.
+- Highest turn rate and clearances are held by tests on every ring class and every cylinder preset.
+- Terrain on the way down (selection at 1080p, high quality, `small` ring): 1,071 new tiles, 1.3 s of generation in total, no backlog with three workers. Measured in Node with the real selection and generation code.
+- Landing plan: up to 56 ms with cold caches, once, at take-off. 12 of 12 spread-out aims landed on foot on a ring that is mostly sea.
+
+## What was learned
+
+- On the software GPU a frame takes 1 to 2 s, so screenshots of a live flight show terrain that has not arrived. Pictures were taken by placing the camera at a moment of the path and waiting.
+- Half the ring is in darkness. Looking back from day can show a dark start, which is why the start gets a gold ring.
+
+## Left unfinished
+
+- A look on a real GPU.
+- Turning it on by default (Paul's choice, and the default-on flag count is at its cap of 73).
