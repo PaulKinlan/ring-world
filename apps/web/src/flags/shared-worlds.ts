@@ -2,7 +2,8 @@
 // Automatically turns on shared-world-sync, shared-edits, explorer-avatars, and shared-directory
 // when a /w/ shared world opens, while keeping /, /r/, and ?flags=no-shared-worlds 100% silent
 // (zero extra bundle chunks loaded, zero DOM, zero /_/w/ network requests).
-import type { App } from '../app.ts';
+import { parseFlags } from '@arcward/core';
+import type { App, AppOptions } from '../app.ts';
 import { isSharedRoutePath } from '../base-path.ts';
 import {
   claimBootPort,
@@ -38,6 +39,12 @@ const readLoc = <K extends 'pathname' | 'search'>(key: K): string => {
   return key === 'pathname' ? '/r/' : '';
 };
 
+function sharedSkyApplies(opts: AppOptions): boolean {
+  if (!isSharedPath(opts.location?.pathname ?? readLoc('pathname'))) return false;
+  const asked = parseFlags(opts.location?.search ?? readLoc('search'));
+  return !asked.has(`no-${SHARED_WORLDS_FLAG}`) && !asked.has(`-${SHARED_WORLDS_FLAG}`);
+}
+
 const flag: FeatureFlag = {
   name: SHARED_WORLDS_FLAG,
   stage: 'core',
@@ -57,6 +64,8 @@ const flag: FeatureFlag = {
   turnsOn:
     'Shared worlds bundle (/w/ only): shared-world-sync, shared-edits, explorer-avatars, and shared-directory (silent on /r/ and /; ?flags=no-shared-worlds disables all four)',
   configure(opts) {
+    // Everyone in a shared world is under the same sky (design 79): it keeps ring time.
+    if (sharedSkyApplies(opts)) opts.ringRealTime = true;
     return configureDeclarativeBoot(flag, opts);
   },
   apply(app: App) {

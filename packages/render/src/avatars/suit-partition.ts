@@ -1,6 +1,7 @@
 // Zero-alloc 120 m Explorer LOD partitioner, base64/BC5-RGBA8 relief decoders,
 // and dirty F32 buffer helper for `ExplorerAvatarsPass` (`packages/render/src/avatars/`).
 import {
+  AVATAR_3D_MAX_DIST_M,
   AVATAR_INSTANCE_FLOATS,
   AVATAR_MAX_COUNT,
   AVATAR_MAX_INSTANCES,
@@ -8,8 +9,10 @@ import {
   AVATAR_UNIFORM_FLOATS,
   type AvatarRenderInput,
 } from './avatars.ts';
+import { GestureEase } from './gesture.ts';
 
-export const AVATAR_3D_MAX_DIST_M = 120;
+export { AVATAR_3D_MAX_DIST_M } from './avatars.ts';
+
 const AVATAR_3D_FADE_START_M = 112;
 export const AVATAR_LOD_MAX_DISTANCES_M = [60, 95, 120] as const;
 export const AVATAR_SUIT_STORAGE_FLOATS = AVATAR_MAX_COUNT * AVATAR_INSTANCE_FLOATS;
@@ -126,6 +129,7 @@ export interface ExplorerPartitionScratch {
   readonly suitUniforms: Float32Array;
   readonly suitStorage: Float32Array;
   readonly billboardStorage: Float32Array;
+  readonly gestures: GestureEase;
 }
 
 export interface ExplorerPartitionResult {
@@ -146,6 +150,7 @@ export function createExplorerPartitionScratch(): ExplorerPartitionScratch {
     suitUniforms: new Float32Array(AVATAR_UNIFORM_FLOATS),
     suitStorage: new Float32Array(AVATAR_SUIT_STORAGE_FLOATS),
     billboardStorage: new Float32Array(AVATAR_MAX_INSTANCES * AVATAR_INSTANCE_FLOATS),
+    gestures: new GestureEase(),
   };
 }
 
@@ -170,6 +175,7 @@ export function partitionExplorerInstances(
   counts[1] = 0;
   counts[2] = 0;
   let bbCount = 0;
+  scratch.gestures.begin(timeS);
 
   for (let i = 0; i < srcInstances; i++) {
     const sOff = i * AVATAR_INSTANCE_FLOATS;
@@ -187,7 +193,8 @@ export function partitionExplorerInstances(
         const dOff = c * AVATAR_INSTANCE_FLOATS;
         const dst = buckets[lod] as Float32Array;
         const avatarIdx = Math.round(srcStorage[sOff + 11] ?? 0);
-        const rawVelH = avatars[avatarIdx]?.velH ?? 0;
+        const avatar = avatars[avatarIdx];
+        const rawVelH = avatar?.velH ?? 0;
         const velH = Number.isFinite(rawVelH) ? rawVelH : 0;
         const fade3d =
           distM <= AVATAR_3D_FADE_START_M
@@ -208,7 +215,12 @@ export function partitionExplorerInstances(
         dst[dOff + 6] = srcStorage[sOff + 6] ?? 0;
         dst[dOff + 7] = srcStorage[sOff + 7] ?? 0.5;
         dst[dOff + 8] = velH;
-        dst[dOff + 9] = srcStorage[sOff + 9] ?? 0;
+        dst[dOff + 9] = scratch.gestures.next(
+          avatar?.id ?? '',
+          (srcStorage[sOff + 9] ?? 0) > 0.5,
+          avatar?.gesture,
+          reducedMotion,
+        );
         dst[dOff + 10] = fade3d;
         dst[dOff + 11] = srcStorage[sOff + 11] ?? 0;
         counts[lod] = c + 1;

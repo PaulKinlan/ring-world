@@ -145,7 +145,7 @@ export function createLivePresenceDom(host: LivePresenceDomHost) {
     copyInviteBtn.type = 'button';
     copyInviteBtn.className = 'aw-live-presence__btn aw-live-presence__btn--primary';
     copyInviteBtn.setAttribute('data-role', 'copy-invite');
-    copyInviteBtn.textContent = 'Copy /w/ Invite Link';
+    copyInviteBtn.textContent = 'Copy invite link';
     copyInviteBtn.addEventListener('click', onCopyInviteButtonClick);
 
     copyCliJoinBtn = doc.createElement('button');

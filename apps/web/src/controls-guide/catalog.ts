@@ -250,6 +250,8 @@ export function keyboardCatalog(state: CommandState = {}): KeyboardCommand[] {
     'Biome, atmosphere, Coriolis & O’Neill g(h) field cards',
   );
   add('topopolis', 'Topopolis Systems Lab', 'topopolis-sim', ['Alt+Shift+PageUp']);
+  add('wave', 'Wave', 'shared-moments', ['Semicolon'], 'In a shared world, when someone is near');
+  add('light', 'Hold Up a Light', 'shared-moments', ['Shift+Semicolon'], 'Seen from far away');
   add('explore', 'Explore Modes', 'living-explore', ['Alt+Shift+KeyL']);
   add('flags', 'Flag Hub', 'ui', ['Shift+KeyF']);
   add('edits', 'Shared World Edits', 'shared-edits', ['Alt+Shift+KeyX']);

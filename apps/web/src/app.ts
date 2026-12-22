@@ -853,7 +853,7 @@ export function startApp(opts: AppOptions): App {
       p = placeFromAddress(spec, a) as Place;
     }
     app.spec = spec;
-    app.address = a;
+    app.address = opts.ringRealTime && a.shared ? { ...a, t: undefined } : a; // One sky (79).
     app.openedAddress = a;
     app.flags = resolvedFlags;
     lastView = {

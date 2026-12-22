@@ -487,6 +487,20 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     }
   });
 
+  it('publishes only the density-patch workbench as a production HTML entry', () => {
+    const cfg =
+      typeof viteConfig === 'function'
+        ? viteConfig({ command: 'build', mode: 'production' })
+        : viteConfig;
+    const input = cfg.build?.rolldownOptions?.input as Record<string, string>;
+    const wb = join(import.meta.dirname, 'wb');
+    const entry = join(wb, 'render/density-patch/index.html');
+    expect(Object.values(input).filter((file) => file.startsWith(wb))).toEqual([entry]);
+    expect(readFileSync(entry, 'utf8')).toContain(
+      '../../../../../packages/render/workbench/density-patch/density-patch.ts',
+    );
+  });
+
   it('wires standalone benchmarks HTML entry and Wave 37 public-page plugins for serve and build (#5630)', () => {
     const buildCfg =
       typeof viteConfig === 'function'

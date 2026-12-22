@@ -45,6 +45,7 @@ import {
   createLivePresenceClient,
   type ExplorerAvatarsPayload,
   type LivePresenceStatus,
+  type LocalExplorerSample,
 } from './client.ts';
 import {
   buildAgentCliJoinCommand,
@@ -65,6 +66,7 @@ import {
   type LivePresenceHealthDisplay,
   type LivePresenceHealthTone,
 } from './health.ts';
+import { LocalPose } from './local-pose.ts';
 
 export {
   type AttachLivePresenceOptions,
@@ -130,10 +132,12 @@ export function attachLivePresence(
     : app?.sim?.on('craft', (m) => {
         mounted = m.mounted && (m.tier === 'flycycle' || m.tier === 'ship') ? m.tier : null;
       });
-  const readSampleFn =
-    typeof safeOpts.readSample === 'function'
-      ? safeOpts.readSample
-      : () => readAppSample(app, mounted);
+  const localPose = new LocalPose();
+  const readSampleFn = (): LocalExplorerSample | null => {
+    if (typeof safeOpts.readSample === 'function') return safeOpts.readSample() ?? null;
+    const view = readAppSample(app, mounted);
+    return view && localPose.sample(view, nowFn(), currentCircumferenceM);
+  };
 
   let pillVisible = sharedMode || Boolean(safeOpts.startVisible);
   let rosterOpen = false;
@@ -167,7 +171,8 @@ export function attachLivePresence(
   const getInviteUrl = (): string | null =>
     buildSharedWorldInviteUrl({
       origin: resolveOrigin(safeOpts.origin, win),
-      pathname,
+      // The address bar follows the player: a friend opens the link and lands beside them.
+      pathname: resolvePathname(safeOpts.pathname),
       search: resolveSearch(safeOpts.search, win),
       hash: resolveHash(safeOpts.hash, win),
       ringKey: currentRingSlug || app?.spec?.name || null,
@@ -486,6 +491,7 @@ export function attachLivePresence(
     status: () => client.status(),
     setVisibility: (v) => client.setVisibility(v),
     setHideAgents: (h) => client.setHideAgents(h),
+    setEmote: (emote, durationMs) => localPose.setEmote(emote, nowFn() + durationMs),
     isRosterOpen: () => rosterOpen,
     toggleRoster,
     getModeToggleUrl,

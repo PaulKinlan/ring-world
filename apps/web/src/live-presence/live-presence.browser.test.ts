@@ -343,7 +343,8 @@ describe('live-presence M4 Chromium (1440x900)', () => {
     await Promise.resolve();
     expect(copied[0]).toMatch(/^https:\/\/arcward\.app\/w\/amber-hollow\?/);
     expect(copied[0]).toContain('gen=volcanic-caldera-v1');
-    expect(copied[0]).toContain('live-presence');
+    // On by default, so the invite leaves it out.
+    expect(copied[0]).not.toContain('live-presence');
     expect(drawer?.querySelector('[data-role="copy-status"]')?.textContent).toContain('Copied');
 
     // 1-click Copy AI Agent CLI Join copies strict-ring-key-validated CLI command cleanly.

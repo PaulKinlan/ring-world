@@ -1,4 +1,5 @@
 import { EYE_HEIGHT_M } from '@arcward/sim';
+import { gestureFromEmote } from '../avatars/gesture.ts';
 import type { AvatarBridgeItem } from '../avatars/render-bridge.ts';
 import type { RemoteExplorerActor } from './client.ts';
 
@@ -15,5 +16,6 @@ export function presenceAvatar(actor: RemoteExplorerActor): AvatarBridgeItem {
     velS: actor.vx,
     velU: actor.vy,
     velH: actor.vz,
+    ...gestureFromEmote(actor.emote),
   };
 }
