@@ -27,6 +27,8 @@ stored data or default-on flag.
   see at dusk.
 - The other player stands on the ground, also on a slope, and stays drawn while standing still. On
   the software GPU they can take a minute to appear, because a frame takes many seconds there.
+- The preview site showed that a `/w/` link carrying a time still opened as a preview of that
+  time. `app.ts` now drops it for shared worlds, with a test.
 - Not checked: a real GPU, two real devices, or a phone.
 
 ## Found

@@ -277,7 +277,7 @@ class FakeWorker {
 }
 
 describe('boot in ring time', () => {
-  async function boot(search: string, ringRealTime: boolean | undefined) {
+  async function boot(search: string, ringRealTime: boolean | undefined, root = 'r') {
     const workers: FakeWorker[] = [];
     const factory: WorkerFactory = (kind) => {
       const w = new FakeWorker(kind);
@@ -291,7 +291,7 @@ describe('boot in ring time', () => {
     const app = startApp({
       canvas,
       message,
-      location: { pathname: '/r/kulnon-berosrus/ba-bil', search, hash: '' },
+      location: { pathname: `/${root}/kulnon-berosrus/ba-bil`, search, hash: '' },
       history: { state: null, replaceState: (_s, _t, url) => void urls.push(String(url)) },
       workers: factory,
       hasWebGPU: true,
@@ -339,5 +339,12 @@ describe('boot in ring time', () => {
   it('a link with a time opens previewing it: real mode, then setTime', async () => {
     const { types } = await boot('?class=small&t=0.25', true);
     expect(types).toEqual(['setRing', 'setClockMode', 'setTime']);
+  });
+
+  it('a shared world opens at now whatever time its link has', async () => {
+    const { app, types } = await boot('?class=small&t=0.25', true, 'w');
+    expect(app.address.shared).toBe(true);
+    expect(app.address.t).toBeUndefined();
+    expect(types).toEqual(['setRing', 'setClockMode']);
   });
 });
