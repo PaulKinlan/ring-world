@@ -1,3 +1,4 @@
+export { type BuildContext, buildCapabilities } from './build/index.ts';
 export {
   type Capability,
   type CapabilityMetadata,
