@@ -103,6 +103,9 @@ export async function runBuildBench() {
     for (let i = 0; i < 65; i++) await frame();
   });
   const streamed = await sample(() => stream(bp, [...flags]));
+  // The worker's coldStartMs covers adapter creation. End-to-end timing also
+  // includes worker boot, deferred Wasm initialization, transfers and validation.
+  const total: number[] = [];
   const cold: number[] = [];
   const runs: number[] = [];
   const sandbox = await sample(async (frames) => {
@@ -132,6 +135,7 @@ export async function runBuildBench() {
       );
       if (!result.ok) throw new Error(`${result.code}: ${result.detail}`);
       if (result.blueprint.parts.length !== 512) throw new Error('Incomplete layout');
+      total.push(result.timing.totalMs);
       cold.push(result.timing.coldStartMs);
       runs.push(result.timing.runMs);
       if (document.hidden) throw new Error('Keep the benchmark tab visible');
@@ -144,6 +148,7 @@ export async function runBuildBench() {
     stream: streamed,
     sandbox,
     cold,
+    total,
     run: runs,
   };
   for (const [name, values] of Object.entries(samples)) {
@@ -157,6 +162,8 @@ export async function runBuildBench() {
     idle: p95(idle),
     stream: p95(streamed),
     sandbox: p95(sandbox),
+    firstTotal: total[0],
+    total: p95(total),
     firstCold: cold[0],
     cold: p95(cold),
     run: p95(runs),
