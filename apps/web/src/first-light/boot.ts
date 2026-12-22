@@ -17,6 +17,7 @@ import {
   releaseFirstLightStyle,
   safeSend,
 } from './helpers.ts';
+import { openedLink } from './opened-link.ts';
 import {
   advanceFirstLightOnDiscovery,
   advanceFirstLightOnSurvey,
@@ -32,6 +33,8 @@ import {
   pickFirstLightSpectacle,
   pickFirstLightTarget,
 } from './sequence.ts';
+
+export { attachArrivalTitle } from './title.ts';
 
 /** CustomEvent name dispatched on `window` whenever First Light progress updates. */
 export const FIRST_LIGHT_EVENT = 'arcward:first-light';
@@ -187,6 +190,7 @@ export function attachFirstLight(
   let textEl: HTMLElement | null = null;
   const dotEls: HTMLElement[] = [];
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
+  let leadTimer: ReturnType<typeof setTimeout> | undefined;
   let emittedNextForCycle = false;
 
   const MOBILE_START_DISMISSED = 'arcward:mobile-start-dismissed';
@@ -201,7 +205,8 @@ export function attachFirstLight(
     }
   }
 
-  function clearHideTimer(): void {
+  function clearTimers(): void {
+    clearTimeout(leadTimer);
     if (hideTimer !== null) clearTimeout(hideTimer);
     hideTimer = null;
   }
@@ -214,7 +219,7 @@ export function attachFirstLight(
     }
     rootEl.hidden = false;
     rootEl.setAttribute('data-step', state.step);
-    textEl.textContent = formatFirstLightPrompt(state);
+    textEl.textContent = formatFirstLightPrompt(state, nowMs());
 
     const doneSet = new Set(state.completedSteps);
     for (let i = 0; i < dotEls.length; i++) {
@@ -282,7 +287,7 @@ export function attachFirstLight(
   }
 
   function scheduleCompletionHide(): void {
-    clearHideTimer();
+    clearTimers();
     if (completeHideMs <= 0) return;
     hideTimer = setTimeout(() => {
       hideTimer = null;
@@ -338,7 +343,7 @@ export function attachFirstLight(
   }
 
   function configureForRing(spec: RingSpec | undefined, applyArrivalFraming: boolean): void {
-    clearHideTimer();
+    clearTimers();
     emittedNextForCycle = false;
     pendingArrivalSpec = null;
     activeSpec = spec;
@@ -361,23 +366,17 @@ export function attachFirstLight(
     // On a fresh start (no explicit ?t=, sector, or ?look= in URL), time arrival to an upcoming
     // dawn/eclipse and gently aim toward the scenic landmark + rising ring arch without moving the
     // player's spot.
-    const hasExplicitTime = app.address?.t !== undefined && Number.isFinite(app.address.t);
-    const hasExplicitPlace = app.address?.sector !== undefined;
-    const hasExplicitLook =
-      Array.isArray(app.address?.look) &&
-      Number.isFinite(app.address.look[0]) &&
-      Number.isFinite(app.address.look[1]);
-    explicitArrivalView = hasExplicitPlace || hasExplicitLook;
+    const link = openedLink(app);
+    explicitArrivalView = link.place || link.look;
     const allowArrival = applyArrivalFraming && !arrivalFramingBlocked();
-    const wantsArrivalFrame =
-      allowArrival && !hasExplicitPlace && !hasExplicitLook && Boolean(app.sim);
+    const wantsArrivalFrame = allowArrival && !link.place && !link.look && Boolean(app.sim);
     const awaitingGroundedView = wantsArrivalFrame && hasLiveReader && liveView === null;
     const willFrameNow = wantsArrivalFrame && !awaitingGroundedView && isFinitePos(rawPos);
     const target = willFrameNow ? pickFirstLightTarget(spec, getCtx(spec), pos) : null;
 
     // Ring time (design 61): only the first arrival ever opens on the box-art moment (as a
     // preview that eases to now); after that a ring opens at its real time.
-    if (allowArrival && !hasExplicitTime && spectacleChoice && app.sim && !skipArrivalTime(app)) {
+    if (allowArrival && !link.time && spectacleChoice && app.sim && !skipArrivalTime(app)) {
       safeSend(app, { v: PROTOCOL_VERSION, type: 'setTime', timeS: spectacleChoice.timeS });
     }
 
@@ -390,7 +389,7 @@ export function attachFirstLight(
 
     state = createFirstLightState({
       spectacleLabel: spectacleChoice?.spectacle.label ?? 'First Light',
-      // No "Dawn in ~24 s" when the ring was left at its real time (design 61).
+      // No coming dawn when the ring was left at its real time (design 61).
       spectacleLeadS: skipArrivalTime(app) ? 0 : (spectacleChoice?.spectacle.leadS ?? leadS),
       target,
       originPos: isFinitePos(rawPos) ? rawPos : null,
@@ -403,13 +402,14 @@ export function attachFirstLight(
       hasTarget: target !== null,
       targetDistM: target ? Math.round(target.distanceM) : -1,
     });
+    if (state.spectacleLeadS > 0) leadTimer = setTimeout(renderDom, state.spectacleLeadS * 1000);
     emitState();
   }
 
   function dismiss(): void {
     if (stopped || state.dismissed) return;
     pendingArrivalSpec = null;
-    clearHideTimer();
+    clearTimers();
     clearMobileStartWatch();
     const elapsedMs = Math.max(0, Math.round(nowMs() - state.startedAtMs));
     safeObs('onboarding.first_light.dismiss', { step: state.step, elapsedMs });
@@ -574,7 +574,7 @@ export function attachFirstLight(
       if (stopped) return;
       stopped = true;
       pendingArrivalSpec = null;
-      clearHideTimer();
+      clearTimers();
       clearMobileStartWatch();
       for (const off of [offView, offSurvey, offDiscovery, offRing]) {
         try {

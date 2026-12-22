@@ -64,14 +64,22 @@ describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
     settledStop?.();
   });
 
-  it('cancels pending arrival teleport when keydown arrives before sim emits its first grounded view (#6641)', async () => {
-    const winListeners = new Map<string, Set<() => void>>();
+  const startTap = {
+    type: 'pointerdown',
+    target: { closest: (q: string) => (q === '.aw-mobile-start' ? {} : null) },
+  } as unknown as Event;
+
+  it.each([
+    ['cancels the pending arrival teleport on a key press', new Event('keydown'), false],
+    ['keeps the pending arrival teleport on the phone start tap', startTap, true],
+  ])('%s before sim emits its first grounded view (#6641)', async (_name, input, teleports) => {
+    const winListeners = new Map<string, Set<(e: Event) => void>>();
     const prevWindow = globalThis.window;
     Object.defineProperty(globalThis, 'window', {
       configurable: true,
       writable: true,
       value: {
-        addEventListener: (ev: string, fn: () => void) => {
+        addEventListener: (ev: string, fn: (e: Event) => void) => {
           let s = winListeners.get(ev);
           if (!s) {
             s = new Set();
@@ -79,7 +87,7 @@ describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
           }
           s.add(fn);
         },
-        removeEventListener: (ev: string, fn: () => void) => {
+        removeEventListener: (ev: string, fn: (e: Event) => void) => {
           winListeners.get(ev)?.delete(fn);
         },
       },
@@ -122,14 +130,14 @@ describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
       // Before sim publishes a grounded view, no h=0 teleport was sent.
       expect(sent.some((m) => m.type === 'teleport')).toBe(false);
 
-      // User presses a movement key before the first grounded sim 'view' arrives.
-      for (const fn of [...(winListeners.get('keydown') ?? [])]) fn();
+      // The input comes before the first grounded sim 'view' arrives.
+      for (const fn of [...(winListeners.get(input.type) ?? [])]) fn(input);
       (viewListener as ((msg: unknown) => void) | null)?.({
         pos: { ts0: 0, s: 120, u: 40, h: 38 },
         look: [0, 0],
         mode: 'walk',
       });
-      expect(sent.some((m) => m.type === 'teleport')).toBe(false);
+      expect(sent.some((m) => m.type === 'teleport')).toBe(teleports);
       stop?.();
       expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
       // Let any budgeted mountLazyFlag slice-reset timer settle before exiting shared Node worker.
