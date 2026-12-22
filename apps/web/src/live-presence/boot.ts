@@ -1,5 +1,5 @@
 // Live presence pill and roster (Alt+Shift+P). Remember /w/ visibility; keep /r/ silent.
-import type { RingSpec } from '@arcward/core';
+import type { MountedCraftTier, RingSpec } from '@arcward/core';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog } from '../keyboard-guards.ts';
 import { isSharedWorldPathname } from '../shared-world/types.ts';
@@ -104,7 +104,8 @@ export {
 
 /** Mounts the live-presence privacy/sovereignty controller, pill UI, and event bindings. */
 export function attachLivePresence(
-  app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> &
+    Partial<Pick<App, 'sim'>>,
   opts: AttachLivePresenceOptions = {},
 ): LivePresenceController {
   const safeOpts: AttachLivePresenceOptions =
@@ -122,8 +123,16 @@ export function attachLivePresence(
       return Date.now();
     }
   };
+  let mounted: MountedCraftTier | null = null;
+  const unsubCraft = safeOpts.readSample
+    ? undefined
+    : app?.sim?.on('craft', (m) => {
+        mounted = m.mounted && (m.tier === 'flycycle' || m.tier === 'ship') ? m.tier : null;
+      });
   const readSampleFn =
-    typeof safeOpts.readSample === 'function' ? safeOpts.readSample : () => readAppSample(app);
+    typeof safeOpts.readSample === 'function'
+      ? safeOpts.readSample
+      : () => readAppSample(app, mounted);
 
   let pillVisible = sharedMode || Boolean(safeOpts.startVisible);
   let rosterOpen = false;
@@ -459,6 +468,7 @@ export function attachLivePresence(
     try {
       unsubRing = app.onRingChange((update: AppRingUpdate) => {
         if (stopped) return;
+        mounted = null;
         currentSpec = update?.spec;
         currentRingSlug = safeRingKey(update?.spec);
         currentCircumferenceM = update?.spec?.circumferenceM ?? 0;
@@ -498,6 +508,7 @@ export function attachLivePresence(
     stop(): void {
       if (stopped) return;
       stopped = true;
+      safeCall(unsubCraft);
       activityTracker.reset();
       if (timerId !== null) {
         clearInterval(timerId);

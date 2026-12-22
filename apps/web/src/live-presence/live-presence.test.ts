@@ -383,6 +383,86 @@ describe('web/live-presence — shard routing, privacy defaults, cadence & hideA
 });
 
 describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars dispatch', () => {
+  it('announces mounted craft at body height on shard open and switches remote forms even at rest', () => {
+    let now = 1000;
+    let mode: 'walk' | 'fly' = 'walk';
+    const pos = { ts0: 0, s: 1000, u: 1024, h: 101.35 };
+    const look = [1, 0.25] as const;
+    type Mount = { mounted: boolean; tier: string };
+    let telemetry: (update: Mount) => void = () => {};
+    const unsubscribe = vi.fn();
+    const sockets: MockWebSocket[] = [];
+    const avatars: unknown[] = [];
+    const app = {
+      spec: ringSpecFromName('amber-hollow', presets.small).spec,
+      readLiveView: () => ({ tick: 7, pos, look }),
+      readCurrentView: () => ({ pos, look, mode, timeS: 1 }),
+      sim: {
+        on(type: string, listener: (update: Mount) => void) {
+          if (type === 'craft') telemetry = listener;
+          return unsubscribe;
+        },
+      } as unknown as App['sim'],
+    };
+    const ctrl = attachLivePresence(app, {
+      pathname: '/w/amber-hollow',
+      doc: {
+        dispatchEvent(event: CustomEvent) {
+          if (event.type === EXPLORER_AVATARS_EVENT) avatars.push(...event.detail.avatars);
+        },
+      } as unknown as Document,
+      win: null,
+      manualTickOnly: true,
+      nowMs: () => now,
+      localEntityId: 42,
+      initialVisibility: 'public',
+      createSocket(url) {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    telemetry({ mounted: true, tier: 'flycycle' });
+    ctrl.tickNow();
+    for (const ws of sockets) ws.open();
+    const shard = sockets.find((ws) => ws.sentBinary.length > 0);
+    if (!shard) throw new Error('Missing initial shard pose');
+    const checkPose = (index: number, expected: string, form: string, h: number) => {
+      const bytes = shard.sentBinary[index];
+      const packet = bytes && decodePosePacket(bytes);
+      if (!packet) throw new Error(`Missing or invalid pose ${index}`);
+      expect(packet.mode).toBe(expected);
+      expect(packet.h).toBeCloseTo(h);
+      shard.receiveBinary(encodePosePacket({ ...packet, entityId: 43 }));
+      expect(avatars.at(-1)).toMatchObject({ form, pos: { h: packet.h } });
+    };
+    checkPose(0, 'flycycle', 'flycycle', 100);
+    expect(pos.h).toBe(101.35);
+    now += 10_000;
+    pos.h = 101.8;
+    telemetry({ mounted: true, tier: 'ship' });
+    ctrl.tickNow();
+    checkPose(1, 'ship', 'ship', 100);
+    now += 200;
+    mode = 'fly';
+    ctrl.tickNow();
+    checkPose(2, 'fly', 'explorer', 101.8);
+    now += 200;
+    mode = 'walk';
+    telemetry({ mounted: false, tier: 'ship' });
+    ctrl.tickNow();
+    checkPose(3, 'walk', 'explorer', 101.8);
+    ctrl.setVisibility('stealth');
+    now += 200;
+    telemetry({ mounted: true, tier: 'ship' });
+    ctrl.tickNow();
+    expect(shard.sentBinary).toHaveLength(4);
+    ctrl.setVisibility('public');
+    checkPose(4, 'ship', 'ship', 100);
+    ctrl.stop();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it('enforces Alt+Shift+P guards, dispatches avatar & status events, resets on ring change, and cleans up on stop()', () => {
     const specA = ringSpecFromName('amber-hollow', presets.small).spec;
     const specB = ringSpecFromName('velvet-ridge', presets.small).spec;
