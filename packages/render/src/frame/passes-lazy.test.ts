@@ -177,6 +177,34 @@ it('defers pins until first view, admits once, and silences mounted passes on gl
   }
 });
 
+it('mounts signal fires once when the page hands over the fires port, and never when opted out', () => {
+  const target = new EventTarget();
+  vi.stubGlobal('addEventListener', target.addEventListener.bind(target));
+  vi.stubGlobal('removeEventListener', target.removeEventListener.bind(target));
+  const gate = new LazyEcology(new Set(['render-sky']), true);
+  const optedOut = new LazyEcology(new Set(['no-signal-fires']), true);
+  try {
+    const ring = debugRing(4096);
+    const ctx = { ring, view: { ts0: 0, s: 0, u: 0, h: 2 }, dtS: 1, timeS: 0 } as Parameters<
+      typeof gate.frame
+    >[0];
+    const slots = [{ id: 'sky' }, { id: 'signal-fires' }];
+    expect(gate.frame(ctx, [], slots)).toBeNull();
+    const handoff = { data: { __arcwardSignalFiresPort: true, port: {} } };
+    target.dispatchEvent(new MessageEvent('message', handoff));
+    target.dispatchEvent(new MessageEvent('message', handoff));
+    expect(gate.flags.has('signal-fires')).toBe(true);
+    expect(gate.frame(ctx, [], slots)).toEqual([slots[1]]);
+    expect(gate.frame(ctx, [], slots)).toBeNull();
+    expect(optedOut.flags.has('signal-fires')).toBe(false);
+    expect(optedOut.frame(ctx, [], slots)).toBeNull();
+  } finally {
+    gate.destroy();
+    optedOut.destroy();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('defers micro-life from worker boot flags while keeping standalone flags intact (#6553)', () => {
   const target = new EventTarget();
   vi.stubGlobal('addEventListener', target.addEventListener.bind(target));
