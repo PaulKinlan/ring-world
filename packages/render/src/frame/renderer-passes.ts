@@ -43,7 +43,10 @@ export function ensureRendererSlots(state: RendererState): readonly PassSlot[] {
 export function candidateRendererSlots(state: RendererState, ring: RingSpec | null): PassSlot[] {
   const all = ensureRendererSlots(state);
   const flags = state.ecology.flags;
-  if (state.opts.featureLevel === 'compatibility' || state.gpu?.featureLevel === 'compatibility') {
+  // Only a renderer asked for the compatibility level selects its list; a device is a
+  // compatibility device only when that level was asked for, except in the audit harness
+  // (`device/compat-audit.ts`), which runs other passes on one on purpose.
+  if (state.opts.featureLevel === 'compatibility') {
     return selectCompatSlots(all, flags, ring, state.gpu?.device.limits);
   }
   return all.filter((s) => s.meta === undefined || isPassEnabled(s.meta, flags, ring));
