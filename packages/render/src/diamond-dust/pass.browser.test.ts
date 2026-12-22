@@ -236,7 +236,7 @@ describe('DiamondDustPass (WebGPU, ?flags=diamond-dust)', () => {
       warmups: 2,
       pauseMs: 5,
     });
-    const capMs = isSoftware ? 50.0 : 5.0;
+    const capMs = 5.0;
     console.info(
       `[diamond-dust 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms (f16=${perfPass.usedF16}, crystals=${perfPass.lastCrystalCount}, cacheHit=${perfPass.lastCacheHit}, sw=${isSoftware}, cap=${capMs} ms)`,
     );

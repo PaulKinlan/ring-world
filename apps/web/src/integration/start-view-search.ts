@@ -26,10 +26,8 @@ import {
   baseHeightAt,
   ensureGeneratorForSpec,
   groundFor,
-  heightAt,
   needsWorldGeneratorLoad,
   type RingContext,
-  resolveGeneratorIdForSpec,
   ringContext,
 } from '@arcward/worldgen';
 import type { Place } from '../world.ts';
@@ -839,11 +837,9 @@ export function collectOverlooks(
   }
 }
 
-// Workaround for #5497: `baseHeightAt` ignores non-default generators, while custom `heightAt` is uncarved.
+/** Uncarved height probe: `baseHeightAt` dispatches to the ring's own generator. */
 function probeHeightForContext(ctx: RingContext): HeightSample {
-  return resolveGeneratorIdForSpec(ctx.spec)
-    ? (ts0, s, u) => heightAt(ctx, ts0, s, u)
-    : (ts0, s, u) => baseHeightAt(ctx, ts0, s, u);
+  return (ts0, s, u) => baseHeightAt(ctx, ts0, s, u);
 }
 
 /** Deterministic two-phase scenic overlook search for a real ring (`baseHeightAt` probe, carved verify). */

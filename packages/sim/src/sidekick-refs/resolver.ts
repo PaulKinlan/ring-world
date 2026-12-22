@@ -15,22 +15,101 @@ import { ringKey } from '@arcward/ringspec';
 import { featuresNear, materialAt, sectorFeatures, vistaOffsetPos } from '@arcward/worldgen';
 import { isFeatureKind, isValidPos } from '../atlas/atlas.ts';
 import { type FeatureSource, featureRefFor } from '../atlas/state.ts';
+import { buildingEnabled } from '../building/system.ts';
+import type { BuildingPartRecord } from '../building/types.ts';
 import type { View, World } from '../core/types.ts';
 import { getActiveDigVolume } from '../digging/state.ts';
 import { getPlayerGround, isFullRingSpec } from '../player/system.ts';
+import { getSidekickBuildInstances } from '../sidekick-build/session.ts';
 import { viewDirection } from '../survey/arch.ts';
 import { getArtificialRepairedMask } from '../survey/artificial-state.ts';
-import { surveyViewWithHit } from '../survey/survey.ts';
+import { groundSurveyRangeM, surveyViewWithHit } from '../survey/survey.ts';
 import { activeWater, sharedRingContext, waterEnabled } from '../water/state.ts';
 import { Places, position } from './places.ts';
+import { BuildSelection } from './selected.ts';
 
 type Request = Extract<MainToSim, { type: 'resolveRefs' }>;
 type Reply = Extract<SimToMain, { type: 'refsResolved' }>;
 const DEFAULT_RADIUS_M = 6;
 const SEARCH_M = 600;
+const SIDEKICK_BUILD_FLAG = 'sidekick-build';
 const terrain: FeatureSource = {
   featuresNear: (spec, pos, radius) => featuresNear(sharedRingContext(spec), pos, radius),
 };
+
+export type SelectedBuildPart = Pick<
+  BuildingPartRecord,
+  'kind' | 'pos' | 'yawRad' | 'scaleX' | 'scaleY' | 'scaleZ'
+>;
+export type SelectedBuildMap = ReadonlyMap<number, readonly SelectedBuildPart[]>;
+
+export interface BuildSelectionBinding {
+  readonly ref: '@selected';
+  readonly instanceId: number;
+  readonly pos: RingPos;
+  readonly bounds: { readonly sizeS: number; readonly sizeU: number; readonly heightM: number };
+  readonly partCount: number;
+}
+
+export interface BuildSelectionLike {
+  select(world: World, id: number | null): void;
+  resolve(
+    world: World,
+    builds: SelectedBuildMap,
+    visibleM: number,
+  ): BuildSelectionBinding | undefined;
+}
+
+export interface RefResolverOptions {
+  /** Optional session-local BuildSelection instance (defaults to a new `BuildSelection`). */
+  readonly selection?: BuildSelectionLike;
+  /** Optional live builds provider for the active ring (defaults to tracked build instances). */
+  readonly builds?: (world: World) => SelectedBuildMap;
+}
+
+const EMPTY_BUILDS: SelectedBuildMap = new Map();
+
+/**
+ * Whole tracked sidekick build instances, keyed by the instance id `build.modify` takes
+ * (#7331), each with all of its live parts. Never single parts: "make this taller" must see
+ * the whole build.
+ */
+function liveBuildsForWorld(world: World): SelectedBuildMap {
+  if (!buildingEnabled(world) || !world.ring) return EMPTY_BUILDS;
+  return getSidekickBuildInstances(world);
+}
+
+function extractSelectedSummary(
+  binding: BuildSelectionBinding | undefined,
+): { pos: RingPos; selected: NonNullable<ResolvedSidekickRef['selected']> } | undefined {
+  if (binding?.ref !== '@selected') return undefined;
+  const { pos, bounds, partCount } = binding;
+  if (
+    !isValidPos(pos) ||
+    !bounds ||
+    !Number.isFinite(bounds.sizeS) ||
+    !(bounds.sizeS > 0) ||
+    !Number.isFinite(bounds.sizeU) ||
+    !(bounds.sizeU > 0) ||
+    !Number.isFinite(bounds.heightM) ||
+    !(bounds.heightM > 0) ||
+    !Number.isSafeInteger(partCount) ||
+    partCount < 1
+  ) {
+    return undefined;
+  }
+  return {
+    pos: position(pos),
+    selected: {
+      bounds: {
+        sizeS: bounds.sizeS,
+        sizeU: bounds.sizeU,
+        heightM: bounds.heightM,
+      },
+      partCount,
+    },
+  };
+}
 
 function usable(f: Feature): boolean {
   return (
@@ -104,8 +183,14 @@ function slope(world: World, spec: RingSpec, pos: RingPos) {
 
 /** Construct once per trusted local sidekick, never from the incoming address.
  * The worker owns session lifetime; no global place registry or tick work. */
-export function createRefResolver({ ownerId, sidekick }: SidekickAddress, source = terrain) {
+export function createRefResolver(
+  { ownerId, sidekick }: SidekickAddress,
+  source = terrain,
+  options: RefResolverOptions = {},
+) {
   const places = new Places();
+  const selection = options.selection ?? new BuildSelection();
+  const getBuilds = options.builds ?? liveBuildsForWorld;
 
   function handle(world: World, message: Request): Reply | null {
     const { ring, view } = world;
@@ -132,23 +217,40 @@ export function createRefResolver({ ownerId, sidekick }: SidekickAddress, source
     const ctx = sharedRingContext(ring);
     let candidates: readonly Feature[] | undefined;
     const nearby = () => (candidates ??= source.featuresNear(ring, view.pos, SEARCH_M));
+    let surveyHit: ReturnType<typeof surveyViewWithHit> | undefined;
+    const survey = () =>
+      (surveyHit ??= surveyViewWithHit(
+        ctx,
+        view,
+        waterEnabled(world) ? activeWater(world) : null,
+        getActiveDigVolume(world)?.store,
+        { timeS: world.clock.timeS, repairedMask: getArtificialRepairedMask(world) },
+      ));
     const refs: ResolvedSidekickRef[] = [];
     for (const ref of new Set<SidekickRef>(message.refs)) {
       if (typeof ref !== 'string' || ref.length > 64) continue;
       let pos: RingPos | undefined;
       let feature: Feature | undefined;
       let material: number | undefined;
+      let selected: ResolvedSidekickRef['selected'];
       if (ref === '@player') pos = view.pos;
       else if (ref === '@target') {
-        const hit = surveyViewWithHit(
-          ctx,
-          view,
-          waterEnabled(world) ? activeWater(world) : null,
-          getActiveDigVolume(world)?.store,
-          { timeS: world.clock.timeS, repairedMask: getArtificialRepairedMask(world) },
-        );
+        const hit = survey();
         pos = hit.hitPos;
         material = hit.result.material;
+      } else if (ref === '@selected') {
+        if (!world.flags.has(SIDEKICK_BUILD_FLAG)) continue;
+        const hit = survey();
+        const visibleM =
+          hit.hitDistM !== undefined && Number.isFinite(hit.hitDistM)
+            ? Math.max(0, hit.hitDistM)
+            : groundSurveyRangeM(ring);
+        const projected = extractSelectedSummary(
+          selection.resolve(world, getBuilds(world), visibleM),
+        );
+        if (!projected) continue;
+        pos = projected.pos;
+        selected = projected.selected;
       } else if (ref.startsWith('@place:')) pos = places.lookup(ringKey(ring), ref.slice(7));
       else if (ref.startsWith('feature:')) {
         feature = landmark(ref.slice(8), ring, view, nearby);
@@ -166,9 +268,10 @@ export function createRefResolver({ ownerId, sidekick }: SidekickAddress, source
         slopeDeg,
       };
       if (feature) binding.featureKind = feature.kind;
+      if (selected) binding.selected = selected;
       refs.push(binding);
     }
     return { v: 1, type: 'refsResolved', ownerId, sidekick, id: message.id, refs };
   }
-  return { places, handle };
+  return { places, selection, handle };
 }

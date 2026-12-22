@@ -383,7 +383,7 @@ describe('ShelterHearthPass (WebGPU, ?flags=shelter-hearth)', () => {
     if (timestampsSupported && hist.count > 0) {
       const p50 = hist.percentile(0.5);
       const p95 = hist.percentile(0.95);
-      // Real budget: <= 0.12 ms on hardware GPU (10x CI cap = 1.20 ms; SwiftShader cap = 25.0 ms).
+      // Real budget: <= 0.12 ms on hardware GPU (10x CI cap = 1.20 ms).
       console.info(
         `gpu.shelter-hearth ${isSoftware ? '320x180' : '1080p'} high (f16=${stats.usingF16}, sw=${isSoftware}, drawn=${stats.visibleCount}, calls=${stats.drawCalls}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );

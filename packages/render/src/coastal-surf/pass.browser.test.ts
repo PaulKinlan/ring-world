@@ -232,7 +232,7 @@ describe('CoastalSurfPass (WebGPU, ?flags=coastal-surf)', () => {
       warmups: isSoftware ? 1 : 2,
       pauseMs: 5,
     });
-    const budgetMs = isSoftware ? 80 : 12;
+    const budgetMs = 12;
     console.info(
       `[coastal-surf ${adapterTier.width}x${adapterTier.height} high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms (budget=${budgetMs} ms), f16=${perfPass.usingF16}, instances=${perfPass.lastInstanceCount}, cacheHit=${perfPass.lastCacheHit}, sw=${isSoftware}`,
     );

@@ -233,7 +233,7 @@ describe('GreenFlashPass (WebGPU, ?flags=green-flash)', () => {
       warmups: 2,
       pauseMs: 5,
     });
-    const capMs = isSoftware ? 50.0 : 5.0;
+    const capMs = 5.0;
 
     console.info(
       `[green-flash] 1080p high warm frame CPU=${budget.normalisedMs.toFixed(4)} ms (raw=${budget.ms.toFixed(4)} ms, f16=${pass.usingF16}, software=${isSoftware}, cap=${capMs} ms)`,

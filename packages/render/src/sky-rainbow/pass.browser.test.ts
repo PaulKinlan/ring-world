@@ -301,8 +301,8 @@ describe('SkyRainbowPass (WebGPU, ?flags=sky-rainbow)', () => {
     expect(farPass.lastDrawCalls).toBe(1);
     expect(sumRgb(farFrame.rgba)).toBeGreaterThan(5_000);
 
-    // 6. 1080p high warm-frame CPU submission budget (real hardware budget < 0.05 ms; CI cap
-    //    relaxed 10x+ and software-adapter guarded).
+    // 6. 1080p high warm-frame CPU submission budget (real budget < 0.5 ms for the
+    //    whole frame; Rule-9 10x cap = 5.0 ms on every adapter).
     const perfPass = createSkyRainbowPass() as SkyRainbowPass;
     perfPass.setDebugOverride({ sunDir: sunBehind, sunVisible: 1, strength: 1.0 });
     const r1080 = new Renderer({
@@ -321,7 +321,7 @@ describe('SkyRainbowPass (WebGPU, ?flags=sky-rainbow)', () => {
       warmups: 2,
       pauseMs: 5,
     });
-    const capMs = isSoftware ? 50.0 : 5.0;
+    const capMs = 5.0;
     console.info(
       `[sky-rainbow 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms (f16=${perfPass.usedF16}, sw=${isSoftware}, cap=${capMs} ms)`,
     );

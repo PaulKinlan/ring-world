@@ -1,6 +1,7 @@
 // Runs every repository check. Exit code 1 on any problem. Used by `pnpm check` and CI.
 import { resolve } from 'node:path';
 import { checkBinaryEvidence } from './binary-evidence.ts';
+import { checkCommentHygiene } from './comment-hygiene.ts';
 import { checkCompatWgsl } from './compat-wgsl.ts';
 import { checkContentManifest } from './content-manifest.ts';
 import { checkDecisions } from './decisions.ts';
@@ -21,6 +22,7 @@ import { checkPrQualityGuards } from './pr-quality-guards.ts';
 import { runRatchets } from './ratchets/index.ts';
 import { checkSharedBrowserSync } from './shared-browser.ts';
 import { withRepoSnapshot } from './snapshot.ts';
+import { checkSoftwareTimingLimits } from './software-timing-limits.ts';
 import { readTasks } from './tasks.ts';
 import { checkTestHygiene } from './test-hygiene.ts';
 import { checkUiHygiene } from './ui-hygiene.ts';
@@ -56,6 +58,8 @@ export function runAll(
       ...checkIpHygiene(root),
       ...checkContentManifest(root),
       ...checkTestHygiene(root),
+      ...checkCommentHygiene(root),
+      ...checkSoftwareTimingLimits(root),
       ...checkPrQualityGuards(root),
       ...checkFlagLifecycle(root),
       ...checkSharedBrowserSync(root),
@@ -76,6 +80,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    'repo checks passed: layers, imports, determinism, task files, wgsl, compat-wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, wasm-bounds, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, flag-lifecycle, shared-browser-sync, no-model-names, binary-evidence, ratchets',
+    'repo checks passed: layers, imports, determinism, task files, wgsl, compat-wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, wasm-bounds, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, comment-hygiene, software-timing-limits, pr-quality-guards, flag-lifecycle, shared-browser-sync, no-model-names, binary-evidence, ratchets',
   );
 }

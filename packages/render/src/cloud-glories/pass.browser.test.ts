@@ -291,7 +291,7 @@ describe('CloudGloriesPass (WebGPU, ?flags=cloud-glories)', () => {
     if (timestampsSupported && hist.count > 0) {
       const p50 = hist.percentile(0.5);
       const p95 = hist.percentile(0.95);
-      // Real budget: <= 0.15 ms on hardware GPU (10x CI cap = 1.50 ms; SwiftShader cap = 25.0 ms).
+      // Real budget: <= 0.15 ms on hardware GPU (10x CI cap = 1.50 ms).
       console.info(
         `gpu.cloud-glories ${isSoftware ? '320x180' : '1080p'} high (f16=${stats.usingF16}, sw=${isSoftware}, calls=${stats.drawCalls}, coalesced=${stats.lastCoalesced}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );
