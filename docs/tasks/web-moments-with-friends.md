@@ -50,7 +50,7 @@ can wave and hold up a light, and are told when dawn is about to reach them both
 ## Out of scope
 
 Text or voice chat (`2026-12-09-multiplayer-v1-shared-edits-nonverbal`), friends lists,
-real time in solo worlds, server clock authority.
+real time in solo worlds.
 
 ## Needs a real GPU
 

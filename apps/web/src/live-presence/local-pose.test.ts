@@ -10,6 +10,11 @@ describe('the pose others see', () => {
     expect(new LocalPose().sample(eye(0), 0, C).pos.h).toBeCloseTo(10 - EYE_HEIGHT_M, 6);
   });
 
+  it('leaves a craft where it is', () => {
+    const craft = { ...eye(0), mode: 'ship' as const };
+    expect(new LocalPose().sample(craft, 0, C).pos.h).toBe(10);
+  });
+
   it('has the speed the player walks at, and none when they stop', () => {
     const p = new LocalPose();
     p.sample(eye(0), 0, C);

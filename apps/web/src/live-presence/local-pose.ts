@@ -23,9 +23,13 @@ export class LocalPose {
     this.#emoteUntilMs = untilMs;
   }
 
-  /** `eye` is the view's pose. Gives back the pose of the avatar. */
+  /**
+   * `eye` is the view's pose, or a mounted craft's own (`readAppSample` has taken off its
+   * cockpit height). Gives back the pose of the avatar.
+   */
   sample(eye: LocalExplorerSample, nowMs: number, circumferenceM: number): LocalExplorerSample {
-    const pos = { ...eye.pos, h: eye.pos.h - EYE_HEIGHT_M };
+    const inCraft = eye.mode === 'flycycle' || eye.mode === 'ship';
+    const pos = { ...eye.pos, h: eye.pos.h - (inCraft ? 0 : EYE_HEIGHT_M) };
     this.#step(pos, nowMs, circumferenceM);
     const [vx, vy, vz] = this.#vel;
     const emote = nowMs < this.#emoteUntilMs ? this.#emote : 'none';

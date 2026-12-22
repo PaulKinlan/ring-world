@@ -119,7 +119,7 @@ function defaultStorage(): StorageLike | null {
 
 export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): UpcomingController {
   const doc = options.doc ?? document;
-  const now = options.now ?? Date.now;
+  const now = options.now ?? app.ringNowMs ?? Date.now;
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
   const tickMs = options.tickMs ?? UPCOMING_TICK_MS;
   const rateSampleMs = options.rateSampleMs ?? RATE_SAMPLE_MS;

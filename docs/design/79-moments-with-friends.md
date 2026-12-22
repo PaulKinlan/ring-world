@@ -66,4 +66,3 @@ The invite link puts a friend beside you, in the same shared world.
 ## Later
 
 - Other sights to share: an eclipse, a migration passing, a lap finished together.
-- The server's clock as the authority (61), for a device whose clock is wrong.

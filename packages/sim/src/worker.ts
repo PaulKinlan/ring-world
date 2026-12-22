@@ -29,6 +29,7 @@ import {
   clockMode,
   enterFreeTime,
   enterRealTime,
+  isPreviewing,
   returnToNow,
   setTime,
   setTimeScale,
@@ -55,6 +56,7 @@ import {
   type DiggingSimPortPayload,
   isCameraFovSimMessage,
   isDiggingSimPortMessage,
+  isServerOffsetMessage,
   isSidekickPlaceSimMessage,
   isSidekickSessionSimMessage,
   normalizeTrustedSidekickSession,
@@ -186,6 +188,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   try {
     scope.addEventListener('message', onDiggingPortHandoff as EventListener);
     scope.addEventListener('message', onCameraFovMessage as EventListener);
+    scope.addEventListener('message', onServerOffset as EventListener);
     scope.addEventListener('message', onSidekickSessionMessage as EventListener);
     scope.addEventListener('message', onSidekickPlaceMessage as EventListener);
   } catch {
@@ -195,8 +198,23 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   /** The mode main asked for (61). Kept here so a ring set later, or swapped, enters it too. */
   let wantedClockMode: ClockMode = 'free';
 
-  /** Real time for ring time: the system clock, which keeps running while the tab sleeps. */
-  const realNowMs = (): number => Date.now();
+  let serverOffsetMs = 0;
+  const realNowMs = (): number => Date.now() + serverOffsetMs;
+
+  function onServerOffset(ev: MessageEvent): void {
+    if (disposed || !isServerOffsetMessage(ev?.data)) return;
+    if (serverOffsetMs === ev.data.__arcwardServerOffsetMs) return;
+    serverOffsetMs = ev.data.__arcwardServerOffsetMs;
+    if (!run || wantedClockMode !== 'real') return;
+    const clock = run.world.clock;
+    const preview = isPreviewing(clock) ? clock.timeS : null;
+    if (!syncRingClock(clock, realNowMs(), 0)) return;
+    // Keep a link's requested sky time and the user's preview speed across calibration.
+    if (preview !== null) setTime(clock, preview);
+    writeRunViewSnapshot(run, viewState, consumed);
+    if (run.world.ring) sendRunView(run, channel);
+    resetRunReplayAnchor(run, consumed);
+  }
 
   /** Put the world's clock in the wanted mode for its current ring. Drops any preview. */
   function applyClockMode(r: Running, nowMs?: number): void {
@@ -546,6 +564,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         };
         removable.removeEventListener?.('message', onDiggingPortHandoff as EventListener);
         removable.removeEventListener?.('message', onCameraFovMessage as EventListener);
+        removable.removeEventListener?.('message', onServerOffset as EventListener);
         removable.removeEventListener?.('message', onSidekickSessionMessage as EventListener);
         removable.removeEventListener?.('message', onSidekickPlaceMessage as EventListener);
       } catch {
