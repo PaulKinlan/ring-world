@@ -454,6 +454,7 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
     const avatarDetail = avatarEvent?.detail as {
       hideAgents?: boolean;
       clear?: boolean;
+      actors: Array<{ pos: { h: number } }>;
       avatars?: Array<{
         id: string;
         actorKind: string;
@@ -468,10 +469,13 @@ describe('web/live-presence — boot lifecycle, hotkey guards & ExplorerAvatars 
     expect(avatarDetail.clear).toBe(false);
     expect(avatarDetail.hideAgents).toBe(false);
     expect(avatarDetail.avatars).toHaveLength(1);
+    // The roster keeps eye altitude; the distant billboard starts at the floor.
+    expect(avatarDetail.actors[0]?.pos.h).toBe(10);
     expect(avatarDetail.avatars?.[0]).toMatchObject({
       id: 'agent:501',
       actorKind: 'agent',
       form: 'explorer',
+      pos: { h: 8.35 },
       yawRad: 0,
       pitchRad: 0,
       velS: 0,
