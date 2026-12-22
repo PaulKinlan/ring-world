@@ -99,6 +99,7 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
 
   afterEach(async () => {
     while (handles.length > 0) handles.pop()?.stop();
+    vi.useRealTimers();
     await flushAll();
     stopObs();
   });
@@ -567,6 +568,60 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
         (m as { id?: number }).id === 401,
     );
     expect(replyBob?.refs.map((r) => r.ref)).toEqual(['@player']);
+  });
+
+  it('flies, builds and stops on worker ticks, discarding stale commands and jobs', async () => {
+    vi.useFakeTimers();
+    const { scope, posted, deliver } = fakeScope();
+    const handle = startSimWorker(scope);
+    handles.push(handle);
+    deliver(makeInit(['sidekick', 'sidekick-build', 'building']));
+    await waitForReady(posted);
+    const { spec } = ringSpecFromName('selected-ring-a', presets.small);
+    const h = heightAt(ringContextForSpec(spec), 0, 10, 0);
+    const site = { ts0: 0, s: 10, u: 0, h };
+    deliver({ v: 1, type: 'setRing', spec, spawn: { ...site, s: 120 }, look: [0, 0] });
+    const world = handle.world;
+    if (!world) throw new Error('worker did not initialise');
+    const ground = createHeightFieldGround(() => h, spec.circumferenceM);
+    setPlayerGround(world, ground);
+    setBuildingGround(world, ground);
+    teleport(world, { ...site, s: 30, h: h + 1.5 }, [0, 0]);
+    const address = { ownerId: 'alice', sidekick: 'alice:1' };
+    const job = { ...address, id: 'tower', taskId: 'task-tower' };
+    const build = {
+      v: 1, type: 'sidekickBuildJob', job,
+      step: { kind: 'place', at: '@place:camp', blueprint: {
+        v: 1, footprintM: [2, 2], parts: [{ kind: 'stone-wall', s: 0, u: 0, h: 0, rot: 0 }],
+      } },
+    } satisfies MainToSim;
+    const states = () => posted.filter((m): m is Extract<SimToMain, {type:'sidekickJobState'}> =>
+      (m as SimToMain).type === 'sidekickJobState');
+    deliver(build);
+    deliver({ __arcwardSidekickSession: true, ...address });
+    deliver({ v: 1, type: 'sidekickSpawn', ...address });
+    deliver({ __arcwardSidekickPlace: true, op: 'name', name: 'camp', pos: site });
+    deliver({ ...build, step: { ...build.step, at: site } });
+    expect(states()).toEqual([]);
+    deliver(build);
+    vi.advanceTimersByTime(50);
+    expect(states().at(-1)).toMatchObject({ ...job, phase: 'checking' });
+    expect(getBuildingLog(world).ops).toHaveLength(0);
+    expect(posted).toContainEqual(expect.objectContaining({ type: 'sidekickState', mode: 'fly', status: 'running' }));
+    vi.advanceTimersByTime(400);
+    expect(states().at(-1)).toMatchObject({ ...job, phase: 'done', partsPlaced: 1 });
+    expect(getBuildingLog(world).ops).toHaveLength(1);
+    deliver({ ...build, job: { ...job, id: 'cancel' } });
+    deliver({ v: 1, type: 'sidekickJobStop', jobId: 'cancel', ...address });
+    expect(states().at(-1)).toMatchObject({ id: 'cancel', phase: 'stopped' });
+    deliver({ ...build, job: { ...job, id: 'stale' } });
+    const before = states();
+    deliver({ __arcwardSidekickSession: true, ownerId: 'bob', sidekick: 'bob:1' });
+    deliver({ v: 1, type: 'sidekickSpawn', ownerId: 'bob', sidekick: 'bob:1' });
+    deliver(build);
+    vi.advanceTimersByTime(100);
+    expect(states()).toEqual(before);
+    expect(getBuildingLog(world).ops).toHaveLength(1);
   });
 
   it('round-trips @selected through the sidekick worker with owner/ring isolation and no new edit authority (#7298)', async () => {
