@@ -1,5 +1,6 @@
+import { spinSpeedForGravity } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mountFake } from '../../test-mount.ts';
+import { mountFake, slide } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
 import { TOUR_STORAGE_KEY } from './tour.ts';
 
@@ -54,6 +55,61 @@ describe('ring-picker', () => {
     expect(el.querySelector('.aw-title')?.textContent).toBe('elsewhere');
     const facts = [...el.querySelectorAll('dd')].map((d) => d.textContent);
     expect(facts[3]).toBe('0.5 g');
+  });
+
+  it('shows spin controls only while the host reports a spin, and sends the choice back', async () => {
+    const { panel } = mountFake();
+    const box = panel('ring-picker').querySelector('[data-role="spin-box"]') as HTMLElement;
+    expect(box.hidden).toBe(true);
+    expect(box.childElementCount).toBe(0);
+
+    const radiusM = 3_259.5;
+    const oneG = spinSpeedForGravity(radiusM, 1);
+    const report = (spinMps: number, effectiveG: number) =>
+      document.dispatchEvent(
+        new CustomEvent('arcward:spin-state', {
+          detail: {
+            radiusM,
+            circumferenceM: 20_480,
+            nominalSpinMps: oneG,
+            spinMps,
+            effectiveG,
+          },
+        }),
+      );
+    const sent: number[] = [];
+    const onSet = (ev: Event) => {
+      sent.push((ev as CustomEvent<{ spinMps: number }>).detail.spinMps);
+    };
+    document.addEventListener('arcward:set-spin', onSet);
+    try {
+      report(oneG, 0.99);
+      await vi.waitFor(() => expect(box.querySelector('dl')).not.toBeNull());
+      const facts = () => [...box.querySelectorAll('dd')].map((d) => d.textContent);
+      const slider = box.querySelector('input') as HTMLInputElement;
+      expect(box.hidden).toBe(false);
+      expect(facts()).toEqual(['179 m/s', '0.524 rpm', '115 s', '0.99 g']);
+      expect(Number(slider.value)).toBeCloseTo(1, 2);
+
+      // While the slider moves, an older report from the world does not pull it back.
+      slide(slider, 2);
+      report(oneG, 0.99);
+      expect(slider.value).toBe('2');
+      slider.dispatchEvent(new Event('change', { bubbles: true }));
+
+      const press = (label: string) =>
+        [...box.querySelectorAll('button')].find((b) => b.textContent === label)?.click();
+      press('0 g');
+      report(0, 0);
+      expect(facts()).toEqual(['0 m/s', '0 rpm', 'stopped', '0 g']);
+      press('Reset');
+      expect(sent).toEqual([spinSpeedForGravity(radiusM, 2), 0, oneG]);
+
+      document.dispatchEvent(new CustomEvent('arcward:spin-state', { detail: null }));
+      expect(box.hidden).toBe(true);
+    } finally {
+      document.removeEventListener('arcward:set-spin', onSet);
+    }
   });
 
   it('starts collapsed on boot and expands cleanly to expose Habitat, Orrery, Tour, and ring details (#5224)', () => {
