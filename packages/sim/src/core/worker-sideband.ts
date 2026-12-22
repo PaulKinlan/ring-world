@@ -116,6 +116,12 @@ export function isDiggingSimPortMessage(value: unknown): value is DiggingSimPort
   );
 }
 
+export function isServerOffsetMessage(
+  value: unknown,
+): value is { __arcwardServerOffsetMs: number } {
+  return isPlainRecord(value) && Number.isFinite(ownProp(value, '__arcwardServerOffsetMs'));
+}
+
 /** Type guard identifying private `__arcwardCameraFov` sideband messages. */
 export function isCameraFovSimMessage(value: unknown): value is CameraFovSimMessage {
   if (!isPlainRecord(value)) return false;
@@ -221,6 +227,7 @@ export function createChannelPortSkippingSideband(scope: WorkerScope): PortLike 
         if (
           isDiggingSimPortMessage(ev?.data) ||
           isCameraFovSimMessage(ev?.data) ||
+          isServerOffsetMessage(ev?.data) ||
           isSidekickSessionSimMessage(ev?.data) ||
           isSidekickPlaceSimMessage(ev?.data)
         ) {
