@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { browserTest } from '@arcward/testkit';
+import { webBrowserTest } from './dev/browser-test.ts';
 import { flagManifest } from './dev/flag-manifest.ts';
 import { models } from './dev/models.ts';
 import { surfaces } from './dev/surfaces.ts';
@@ -38,7 +38,7 @@ const COPY_FALLBACK_BROWSER_TESTS = [
 
 // Not cross-origin isolated: the SAB/Worker browser tests, with snapshots copied over ports.
 // Serial by default via `@arcward/testkit` (#5131, #5172, #5412); override with `ARCWARD_BROWSER_WORKERS`.
-const config = browserTest({
+const config = webBrowserTest({
   isolated: false,
   include: COPY_FALLBACK_BROWSER_TESTS,
   nodeInclude: [],
