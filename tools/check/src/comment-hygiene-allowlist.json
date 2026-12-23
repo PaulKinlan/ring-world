@@ -26,6 +26,6 @@
   "packages/worldgen/src/water/network/wasm/wasm.test.ts": 1,
   "tools/bench/visual/runner.ts": 2,
   "tools/bench/visual/settled-shot.ts": 1,
-  "tools/check/src/test-hygiene.ts": 3,
+  "tools/check/src/test-hygiene.ts": 1,
   "tools/logs/src/test/fixture.ts": 1
 }
