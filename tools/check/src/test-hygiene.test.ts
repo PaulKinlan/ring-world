@@ -246,6 +246,47 @@ describe('test-hygiene Gate 2: no relative wall-clock speedup-ratio assertions (
   });
 });
 
+describe('test-hygiene Gate 3: boot imports', () => {
+  const rel = 'apps/web/src/integration/boot.test.ts';
+  const check = (src: string, path = rel) =>
+    checkDynamicImportTeardownInSource(path, src, () => false);
+
+  it.each(['startApp', 'startBareRingView', 'attachLazyInput'])(
+    'requires a drain for %s',
+    (name) => {
+      const src = `// await vi.dynamicImportSettled();\n${name} (options);`;
+      const errors = check(src);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain(`${rel}:2: calls ${name}`);
+      expect(errors[0]).toContain('await vi.dynamicImportSettled()');
+      expect(check(`${src}\nafterEach(async () => { await vi.dynamicImportSettled(); });`)).toEqual(
+        [],
+      );
+      expect(check(src, 'apps/web/src/boot.browser.test.ts')).toEqual([]);
+      expect(check(src, 'packages/demo/src/boot.test.ts')).toEqual([]);
+    },
+  );
+
+  it('ignores mentions and identifiers that are not calls', () => {
+    expect(
+      check(
+        `import { startApp } from '../app.ts'; // startApp()\nconst label = 'startBareRingView()'; restartApp();`,
+      ),
+    ).toEqual([]);
+  });
+
+  it('distinguishes mocked input loading from the other imports triggered by app boot', () => {
+    const mock = `vi.mock('../input-boot.ts', () => ({}));`;
+    expect(check(`${mock}\nconst ctrl = attachLazyInput(opts); await ctrl.ready;`)).toEqual([]);
+    expect(check(`${mock}\nstartApp(opts);`)).toHaveLength(1);
+    const attach = 'const ctrl = attachLazyInput(opts);';
+    expect(check(`// ${mock}\n${attach} await ctrl.ready;`)).toHaveLength(1);
+    expect(check(`${mock}\n${attach} await other.ready;`)).toHaveLength(1);
+    expect(check(`${mock}\n${attach} await ctrl.ready; attachLazyInput(opts);`)).toHaveLength(1);
+    expect(check(`${mock}\n{ ${attach} } { ${attach} await ctrl.ready; }`)).toHaveLength(1);
+  });
+});
+
 describe('test-hygiene Gate 3: lazy flag .apply( must await vi.dynamicImportSettled() (#4662/#4723)', () => {
   const LAZY = new Set(['apps/web/src/flags/lazy.ts', 'apps/web/src/flags/other-lazy.ts']);
   const isLazy = (flagRel: string): boolean => LAZY.has(flagRel);
