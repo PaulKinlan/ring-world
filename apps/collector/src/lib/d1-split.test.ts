@@ -120,7 +120,8 @@ for (const [schema, sql] of [
   it(`classifies small local navigations in both cohorts in ${schema} D1`, () => {
     const { raw, close } = createSqliteD1(sql);
     try {
-      const event = raw.prepare(`INSERT INTO events (id, received_at, session, thread, name, t, data_json)
+      const event =
+        raw.prepare(`INSERT INTO events (id, received_at, session, thread, name, t, data_json)
         VALUES (?, 1, ?, 'main', ?, 1, ?)`);
       for (const [ttfbMs, dclMs, bytes, automation] of [
         [2, 56, 3638, 'agent'],
@@ -135,14 +136,22 @@ for (const [schema, sql] of [
         const session = `${ttfbMs}-${dclMs}-${bytes}`;
         const data = JSON.stringify({ ttfbMs, dclMs, bytes });
         event.run(session, session, 'navigation', data);
-        const client = raw.prepare('SELECT automation, browser FROM session_clients WHERE session = ?');
+        const client = raw.prepare(
+          'SELECT automation, browser FROM session_clients WHERE session = ?',
+        );
         if (automation === 'agent') {
           expect(client.all(session)).toEqual([{ automation, browser: null }]);
         }
-        event.run(`boot-${session}`, session, 'obs.start', '{"automated":false,"browser":"Chrome/159"}');
+        event.run(
+          `boot-${session}`,
+          session,
+          'obs.start',
+          '{"automated":false,"browser":"Chrome/159"}',
+        );
         expect(client.all(session)).toEqual([{ automation, browser: 'Chrome/159' }]);
-        expect(raw.prepare('SELECT session FROM automated_markers WHERE session = ?').all(session))
-          .toEqual(automation === 'agent' ? [{ session }] : []);
+        expect(
+          raw.prepare('SELECT session FROM automated_markers WHERE session = ?').all(session),
+        ).toEqual(automation === 'agent' ? [{ session }] : []);
       }
     } finally {
       close();
