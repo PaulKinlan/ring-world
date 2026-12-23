@@ -392,6 +392,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       () => pendingSidekickSession,
       () => !disposed && run === currentRun && !currentRun.stopped,
       finishStart,
+      (message) => (scope as unknown as PortLike).postMessage(message),
     );
   }
 
