@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Env } from '../env.ts';
 import { testSession } from '../identity/fixtures.ts';
 import { handleBuildBrain } from './index.ts';
+import { completion } from './provider.ts';
 
 const origin = 'https://arcward.app';
 const step = {
@@ -112,6 +113,34 @@ it.each([false, true])(
     ]);
   },
 );
+
+it('alerts once when warm reservations fill the cost budget and settles all keys', async () => {
+  const { fresh, db } = await setup();
+  const remaining = completion(null).maximum + 2264;
+  db.prepare("INSERT INTO sidekick_build_daily VALUES(date('now'),'service',1,?)").run(
+    25_000_000 - remaining,
+  );
+  for (let i = 1; i <= 2; i++) {
+    const response = await fresh(`2001:db8:1::${i}`, true);
+    expect(await response.json()).toMatchObject({ jobs: 1, dailyMicros: 2264 });
+  }
+  expect(
+    db.prepare("SELECT micros FROM sidekick_build_daily WHERE player LIKE 'network:%'").all(),
+  ).toEqual([{ micros: 4528 }]);
+  expect(
+    db.prepare("SELECT micros FROM sidekick_build_daily WHERE player='service'").get()?.micros,
+  ).toBe(25_000_000 - remaining + 4528);
+  expect(db.prepare('SELECT data_json FROM events').all()).toEqual([
+    { data_json: expect.stringContaining('"percent":100') },
+  ]);
+});
+
+it('fails closed without an edge network', async () => {
+  const { fresh, db, provider } = await setup();
+  expect((await fresh('')).status).toBe(503);
+  expect(provider).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT * FROM sidekick_build_daily').all()).toHaveLength(0);
+});
 
 it('caps a network across identities and refuses excess service cost without partial charges', async () => {
   const { fresh, db, provider } = await setup();
