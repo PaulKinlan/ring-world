@@ -51,6 +51,8 @@ const RAIL_CSS = `
 }
 .aw-sidekick-rail:has(dialog[open]) { z-index: var(--aw-z-hud-popover, 50); }
 .aw-sidekick-opener {
+  /* Keep the toggle in place above the vehicle strip as the dialog grows upward. */
+  order: 1;
   pointer-events: auto;
   min-block-size: 44px;
   min-inline-size: 44px;

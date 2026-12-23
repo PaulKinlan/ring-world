@@ -162,10 +162,11 @@ describe('?flags=sidekick end-to-end browser flow (#4881)', () => {
     for (const height of ['120px', '40vh']) {
       corner.style.height = height;
       await vi.waitFor(() => {
-        expect(panel.getBoundingClientRect().bottom).toBeLessThan(
-          corner.getBoundingClientRect().top,
-        );
-        expect(opener.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+        const toggle = opener.getBoundingClientRect();
+        const dialog = panel.getBoundingClientRect();
+        expect(toggle.bottom).toBeLessThan(corner.getBoundingClientRect().top);
+        expect(dialog.bottom).toBeLessThan(toggle.top);
+        expect(dialog.top).toBeGreaterThanOrEqual(0);
       });
     }
     // The open drawer wins hit testing over the play HUD, but not in the notice area.
