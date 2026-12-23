@@ -8,6 +8,7 @@ import {
   verifyEdgeHeaders,
 } from './edge-smoke.ts';
 import { MAX_REMOTE_RESPONSE_BYTES, REMOTE_TIMEOUT_MS, RemoteError } from './remote.ts';
+import { telemetryPrinter, terminalText } from './telemetry-output.ts';
 
 export interface CanaryThresholds {
   readonly errorRateMultiplier: number;
@@ -503,8 +504,7 @@ export async function runCanaryWatchdogCli(
     readonly fetcher?: SmokeFetch;
   } = {},
 ): Promise<number> {
-  const log = io.log ?? console.log;
-  const errLog = io.error ?? console.error;
+  const errLog = (line: string) => (io.error ?? console.error)(terminalText(line));
   let parsed: WatchdogCliArgs;
   try {
     parsed = parseWatchdogArgs(argv, env);
@@ -516,9 +516,10 @@ export async function runCanaryWatchdogCli(
     throw err;
   }
   if (parsed.help) {
-    log(WATCHDOG_USAGE);
+    (io.log ?? console.log)(WATCHDOG_USAGE);
     return 0;
   }
+  const log = telemetryPrinter(parsed.json, io.log, errLog);
   try {
     const res = await runCanaryWatchdog({
       url: parsed.url,
