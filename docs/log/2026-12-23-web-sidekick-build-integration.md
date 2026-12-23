@@ -1,3 +1,9 @@
 # Sidekick building integration — fleet implementer
 
-Task #7205. [Try sidekick building](https://arcward.app/?flags=sidekick-build). Integrate with the same App's sidekick and authenticated worker, not a second session.
+Task #7205, draft #7534. [Try sidekick building after landing](https://arcward.app/r/delvor-furraszen?flags=sidekick-build,building&look=0,-15). Move at least 40 m away from spawn, aim down at clear ground within 28 m, open Sidekick, and type “Build a tower” into the build field. The offline example uses 32 parts. Alt+Y pins the reticle selection. Hosted planning is opt-in.
+
+Connected the same App's sidekick, panel and worker to the wish queue, on-device and hosted planners, sandbox, job cards, cost meter, refinement and private library. The direct URL needs the sidekick worker flag as well as the base page mount: Hub implications alone do not enable it. The [first preview](https://3587c7f5-arcward.kinlan-test.workers.dev/r/delvor-furraszen?flags=sidekick-build&look=0,-3) confirmed one spawn and a real job dispatch, but the sim rejected a UUID author. With a verified 34-character owner only 14 characters remain in the 64-character building author. Shortened command ids, keeping full task UUIDs.
+
+Chromium isolated tests (fleet-heavy pnpm --filter @arcward/web exec vitest run --project chromium-isolated build-integration): both passed during development. A controlled channel exercised Stop, Undo, Save and Place. A real startSimWorker with flat ground and a verified-length identity reported 8 parts in progress, committed 32, then returned to zero after Undo. Web typecheck passed. No full check yet.
+
+Blocked on #7536: the sim log is not the page's building instance batch. A receipt sphere is not a renderable part. Verify visible growth and undo after that bridge lands, repeat the preview, and attach external screenshots before ready. Also reported the overlapping base HUD in #7535. The preview launcher is browserLaunchOptions(true) from tools/bench; Wrangler is not authenticated on this VM. Live hosted planning and vision have not been verified.
