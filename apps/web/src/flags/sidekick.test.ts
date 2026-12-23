@@ -1,10 +1,82 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import { linkBootPortsToApp } from '../skeleton/flag-helpers.ts';
 import flag, { subscribeSidekick } from './sidekick.ts';
 
 const attach = vi.hoisted(() => vi.fn());
 vi.mock('../sidekick/boot.ts', () => ({ attachSidekick: attach }));
+
+afterEach(() => vi.unstubAllGlobals());
+
+const ownerId = `p_${'a'.repeat(32)}`;
+function buildApp(shared = false) {
+  return { spec: {}, address: { shared }, flags: ['sidekick', 'sidekick-build'] } as App;
+}
+
+it('publishes only the verified build controller, with the same owner after reload', async () => {
+  const fetch = vi.fn(async () => Response.json({ ownerId }));
+  vi.stubGlobal('fetch', fetch);
+  attach.mockReset().mockImplementation((_app, options) => ({
+    active: true,
+    ownerId: options.ownerId,
+    stop: vi.fn(),
+  }));
+  for (const app of [buildApp(), buildApp()]) {
+    const published = Promise.withResolvers<string | null>();
+    subscribeSidekick(app, (session) => published.resolve(session?.controller.ownerId ?? null));
+    const stop = flag.apply?.(app);
+    expect(await published.promise).toBe(ownerId);
+    stop?.();
+  }
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledWith(
+    '/_/sidekick/build/viewer?flags=sidekick-build',
+    expect.objectContaining({
+      credentials: 'same-origin',
+      redirect: 'error',
+      method: 'POST',
+    }),
+  );
+});
+
+it('never attaches after teardown or a switch to shared during lookup', async () => {
+  attach.mockReset();
+  for (const dispose of [true, false]) {
+    const pending = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<AbortSignal>();
+    vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+      if (init.signal) started.resolve(init.signal);
+      return pending.promise;
+    });
+    const app = buildApp();
+    const stop = flag.apply?.(app);
+    const signal = await started.promise;
+    if (dispose) stop?.();
+    else Object.assign(app.address, { shared: true });
+    expect(signal.aborted).toBe(dispose);
+    pending.resolve(Response.json({ ownerId }));
+    await vi.dynamicImportSettled();
+    stop?.();
+  }
+  expect(attach).not.toHaveBeenCalled();
+});
+
+it('keeps offline or malformed replies local and never requests an owner in shared worlds', async () => {
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(Response.json({ ownerId: 'wrong' }));
+  vi.stubGlobal('fetch', fetch);
+  attach.mockReset().mockReturnValue({ active: false, stop: vi.fn() });
+  for (const app of [buildApp(), buildApp(), buildApp(true)]) {
+    const stop = flag.apply?.(app);
+    await vi.dynamicImportSettled();
+    stop?.();
+  }
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(attach).toHaveBeenCalledTimes(2);
+  for (const [, options] of attach.mock.calls) expect(options.ownerId).toBeUndefined();
+});
 
 it('shares one controller and its session worker before and after lazy boot, only for this App', async () => {
   const app = { spec: {} } as App;

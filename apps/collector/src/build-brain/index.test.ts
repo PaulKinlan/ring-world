@@ -75,6 +75,30 @@ async function setup() {
   return { address, body, post, provider, db };
 }
 
+it('bootstraps an HttpOnly owner without provider work and verifies it on reload, warm and plan', async () => {
+  const { post, provider, body } = await setup();
+  const path = '/viewer?flags=sidekick-build';
+  const first = await post({ ownerId: 'forged' }, path, { Cookie: '' });
+  expect(first.headers.get('Cache-Control')).toBe('no-store');
+  const cookie = first.headers.get('Set-Cookie');
+  expect(cookie).toContain('HttpOnly');
+  const headers = { Cookie: cookie?.split(';')[0] ?? '' };
+  const owner = (await first.json()) as { ownerId: string };
+  expect(owner).toEqual({ ownerId: expect.stringMatching(/^p_[a-f0-9]{32}$/) });
+  const reload = await post({}, path, headers);
+  expect(reload.headers.has('Set-Cookie')).toBe(false);
+  expect(await reload.json()).toEqual(owner);
+  expect((await post({}, path, { Cookie: 'arcward_id=invalid' })).status).toBe(401);
+  expect((await post({}, path, { Origin: 'https://other.test' })).status).toBe(403);
+  expect((await post({}, path, { Authorization: 'Bearer token' })).status).toBe(403);
+  expect(provider).not.toHaveBeenCalled();
+  const address = { ...owner, sidekick: `${owner.ownerId}:1` };
+  expect((await post(address, '/warm?flags=sidekick-build', headers)).status).toBe(200);
+  const plan = await post({ ...body, ...address }, undefined, headers);
+  expect(await plan.text()).toContain('"place"');
+  expect((await post({ ...body, ...address })).status).toBe(403);
+});
+
 it('streams a split valid step before completion, counts skips and settles cached usage', async () => {
   const { body, post, provider, db } = await setup();
   const line = JSON.stringify(step);
