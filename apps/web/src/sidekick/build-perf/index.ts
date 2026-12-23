@@ -9,11 +9,12 @@ import { assess, build, layout, p95 } from './build.ts';
 const frame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
 
 // Include the frame following the last mutation, even if the producer finishes between paints.
-async function sample(work: (frames: () => number) => Promise<void>) {
+async function sample(work: (frames: () => number) => Promise<void>, lag?: number[]) {
   const intervals: number[] = [];
   let last = await frame();
   let handle = 0;
   function record(now: number) {
+    lag?.push(performance.now() - now);
     intervals.push(now - last);
     last = now;
     handle = requestAnimationFrame(record);
@@ -26,6 +27,24 @@ async function sample(work: (frames: () => number) => Promise<void>) {
   } finally {
     cancelAnimationFrame(handle);
   }
+}
+
+// Keep worker construction out of both the first rAF and the previous reply's
+// validation/termination task. The frame sampler stays live across every yield.
+export async function sampleWorkers(frames: () => number, launch: () => Promise<void>) {
+  const dispatch: number[] = [];
+  do {
+    // sample() already starts us at a frame boundary. Let the frame containing
+    // each reply finish before dispatching another cold worker.
+    if (dispatch.length) await frame();
+    const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+    await (scheduler?.yield?.() ?? new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    const start = performance.now();
+    const reply = launch();
+    dispatch.push(performance.now() - start);
+    await reply;
+  } while (frames() < 65);
+  return dispatch;
 }
 
 async function stream(bp: Blueprint, flags: string[]) {
@@ -106,11 +125,13 @@ export async function runBuildBench(options: Pick<RunLayoutScriptOptions, 'creat
   const total: number[] = [];
   const cold: number[] = [];
   const runs: number[] = [];
+  const sandboxLag: number[] = [];
+  let dispatch: number[] = [];
   const sandbox = await sample(async (frames) => {
     const source = `function layout() { const parts = []; for (let i=0; i<512; i++) {
       parts.push({kind:'stone-wall', s:i%8, u:Math.floor(i/8)%8, h:Math.floor(i/64), rot:0});
     } return {v:1, footprintM:[16,16], parts}; }`;
-    do {
+    dispatch = await sampleWorkers(frames, async () => {
       const result = await runLayoutScript(
         {
           source,
@@ -137,14 +158,16 @@ export async function runBuildBench(options: Pick<RunLayoutScriptOptions, 'creat
       cold.push(result.timing.coldStartMs);
       runs.push(result.timing.runMs);
       if (document.hidden) throw new Error('Keep the benchmark tab visible');
-    } while (frames() < 65);
-  });
+    });
+  }, sandboxLag);
   const samples = {
     tick: sim.ticks,
     validation: [sim.validation],
     idle,
     stream: streamed,
     sandbox,
+    sandboxLag,
+    dispatch,
     cold,
     total,
     run: runs,
@@ -160,6 +183,8 @@ export async function runBuildBench(options: Pick<RunLayoutScriptOptions, 'creat
     idle: p95(idle),
     stream: p95(streamed),
     sandbox: p95(sandbox),
+    sandboxLagMax: Math.max(...sandboxLag),
+    dispatchMax: Math.max(...dispatch),
     firstTotal: total[0],
     total: p95(total),
     firstCold: cold[0],
