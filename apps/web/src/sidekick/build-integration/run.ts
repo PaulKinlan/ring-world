@@ -18,6 +18,12 @@ import { trackPlacements } from '../stream/placements.ts';
 import { hostedPlan, layout, localPlan, permitted, validator } from './plan.ts';
 import { captureBuild, commit, resolveSite } from './worker.ts';
 
+// A 34-character verified owner leaves 14 characters in the sim's 64-character
+// agent:sidekick:<owner>:<command> author. Keep task ids separate from authors.
+export function commandId() {
+  return crypto.randomUUID().replaceAll('-', '').slice(-14);
+}
+
 export interface Wish {
   job: BuildJob;
   hosted: boolean;
@@ -89,7 +95,7 @@ export async function runWish(wish: Wish, services: Services) {
     refineOf?: SidekickBuildJobMessage['refineOf'],
   ) {
     if (!active() || commands.length >= 24) return { ok: false, fatal: true };
-    const command = commands.length === 0 ? id : crypto.randomUUID();
+    const command = commands.length === 0 ? id : commandId();
     commands.push(command);
     const result = await commit(
       app,

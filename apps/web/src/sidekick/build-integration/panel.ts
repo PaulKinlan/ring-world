@@ -7,7 +7,7 @@ import { createOnDeviceBrain } from '../brain/index.ts';
 import { mountSidekickCost } from '../cost/index.ts';
 import { mountSidekickJobs } from '../jobs/index.ts';
 import { mountBlueprintLibrary } from '../library/index.ts';
-import { runWish, type Wish } from './run.ts';
+import { commandId, runWish, type Wish } from './run.ts';
 
 export function connect(app: App) {
   // Explicit flags are applied by the skeleton. For a direct build-only URL the
@@ -73,10 +73,28 @@ export function mountBuild(app: App, session: ActiveSidekick): () => void {
   const submit = doc.createElement('button');
   submit.textContent = 'Build';
   const hint = doc.createElement('small');
-  hint.textContent = 'Alt+Y selects a build for @selected. Add Shift to clear.';
+  hint.textContent =
+    'Move 40 m from spawn and aim at clear ground within 28 m. Alt+Y pins a build for @selected.';
+  const clear = doc.createElement('button');
+  clear.type = 'button';
+  clear.textContent = 'Clear selection';
+  clear.addEventListener(
+    'click',
+    () => {
+      if (app.spec && !app.address.shared)
+        simWorker.postMessage({
+          __arcwardSidekickSelect: true,
+          ownerId,
+          sidekick,
+          ringKey: ringKey(app.spec),
+          op: 'clear',
+        });
+    },
+    { signal },
+  );
   const status = doc.createElement('div');
   status.setAttribute('role', 'status');
-  form.append(label, choice, submit, hint, status);
+  form.append(label, choice, submit, hint, clear, status);
   panel.append(form);
   const wishes = new Map<string, Wish>();
   let last: Blueprint | undefined;
@@ -101,14 +119,16 @@ export function mountBuild(app: App, session: ActiveSidekick): () => void {
       cards.update({ ...wish.job, phase: 'stopped', partsPlaced: 0 });
     },
   });
-  const unmount = mountBlueprintLibrary(panel, {
+  const library = doc.createElement('section');
+  panel.append(library);
+  const unmount = mountBlueprintLibrary(library, {
     ...options,
     lastJob: () => last,
     place: (bp) => queue('Place blueprint', bp),
   });
   function queue(request: string, blueprint?: Blueprint) {
     if (!request || signal.aborted || app.address.shared || !app.spec) return false;
-    const id = crypto.randomUUID();
+    const id = commandId();
     const wish: Wish = {
       job: {
         ownerId: options.ownerId,
@@ -141,7 +161,7 @@ export function mountBuild(app: App, session: ActiveSidekick): () => void {
             last = bp;
           },
           save() {
-            const button = panel?.querySelector<HTMLButtonElement>('details button');
+            const button = library.querySelector<HTMLButtonElement>('details button');
             if (!last || !button) return false;
             button.click();
             return true;
@@ -174,6 +194,7 @@ export function mountBuild(app: App, session: ActiveSidekick): () => void {
       if (
         e.code !== 'KeyY' ||
         !e.altKey ||
+        e.shiftKey ||
         e.ctrlKey ||
         e.metaKey ||
         e.repeat ||
@@ -192,7 +213,7 @@ export function mountBuild(app: App, session: ActiveSidekick): () => void {
         ownerId,
         sidekick,
         ringKey: ringKey(app.spec),
-        op: e.shiftKey ? 'clear' : 'select',
+        op: 'select',
       });
     },
     { signal },
@@ -207,6 +228,7 @@ export function mountBuild(app: App, session: ActiveSidekick): () => void {
     offRing?.();
     for (const wish of wishes.values()) wish.abort.abort();
     unmount();
+    library.remove();
     cards.dispose();
     meter.dispose();
     brain.dispose();
