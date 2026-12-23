@@ -168,6 +168,10 @@ describe('?flags=sidekick end-to-end browser flow (#4881)', () => {
         expect(opener.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
       });
     }
+    // The open drawer wins hit testing over the play HUD, but not in the notice area.
+    hud.style.pointerEvents = 'auto';
+    const notice = corner.getBoundingClientRect();
+    expect(document.elementFromPoint(notice.left + 10, notice.top + 10)).toBe(corner);
     input.scrollIntoView({ block: 'nearest' });
     const box = input.getBoundingClientRect();
     expect(document.elementFromPoint(box.left + 10, box.top + 10)).toBe(input);

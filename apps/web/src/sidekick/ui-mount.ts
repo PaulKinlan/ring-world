@@ -47,10 +47,11 @@ const RAIL_CSS = `
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
-  pointer-events: auto;
+  pointer-events: none;
 }
 .aw-sidekick-rail:has(dialog[open]) { z-index: var(--aw-z-hud-popover, 50); }
 .aw-sidekick-opener {
+  pointer-events: auto;
   min-block-size: 44px;
   min-inline-size: 44px;
   padding: 0 14px;
@@ -86,8 +87,9 @@ const RAIL_CSS = `
 // The vehicle controls and privacy card share a stack that can mount after the rail.
 function watchHudCorner(host: HTMLElement, rail: HTMLElement, signal: AbortSignal): void {
   const resize = new ResizeObserver(([entry]) => {
-    if (entry)
-      rail.style.setProperty('--corner-height', `${Math.ceil(entry.contentRect.height)}px`);
+    if (!entry) return;
+    const height = entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height;
+    rail.style.setProperty('--corner-height', `${Math.ceil(height)}px`);
   });
   const pending = new MutationObserver(connect);
   function connect() {
