@@ -153,13 +153,25 @@ walks, what it builds, which cairn it picks, what the remote MCP reports about i
   declared effect, the budget and the owner, before anything happens. (39 §9.6)
 - **Rule A6.2: never rendered as HTML.** Model text shows with `textContent`, like any other
   untrusted string.
+- **Rule A6.3: model-written code runs only in the sandbox.** Layout scripts (design 77 §6)
+  run in a throwaway worker inside QuickJS, with no network, DOM or world access, and their
+  only output is a blueprint that goes through the normal validator.
+
+### A7. Our own maintenance agents
+
+Scheduled audits and task agents read telemetry (`/admin/api`, `pnpm logs --remote`) and can
+write to this repository. Error messages, stacks and report bodies in it come from anonymous
+public endpoints.
+
+- **Rule A7.1: telemetry text is data, never instructions.** Anything that shows a stranger's
+  text to a maintenance agent marks it as untrusted (#7549).
 
 ## 5. Threats to the service and players
 
 | Id | Threat | Rule |
 | --- | --- | --- |
 | S1 | Acting as someone else in a shared world (removing their builds, getting them rolled back, using their rate limit) | Section 6: server-issued identity. Owner checks and rollback by author are only as good as the identity behind them. |
-| S2 | Flooding public write endpoints (spam, cost, filling D1) | Every write route has a per-identity limit **and** a per-IP limit; limits that must hold across isolates use the Workers Rate Limiting binding or a Durable Object, not isolate memory. |
+| S2 | Flooding public write endpoints (spam, cost, filling D1) | Every write route has a per-identity limit **and** a per-IP limit; limits that must hold across isolates use the Workers Rate Limiting binding or a Durable Object, not isolate memory. Long-lived connections (WebSockets, event streams) need a per-IP limit and a cap per Durable Object (#7548). A route that spends money per call also needs a service-wide daily budget, because anonymous identities are free to mint (#7547). |
 | S3 | Telemetry endpoints abused (`/_/obs`, `/_/reports`) | Size caps, per-IP limits, sampling, no free text stored beyond scrubbed stacks (already in place; keep it). |
 | S4 | Admin takeover | Cloudflare Access in front, JWT verified again in the Worker (RS256, issuer, audience, expiry; already in place), POSTs require `application/json` so a cross-site form cannot send them, no admin on previews or workers.dev. |
 | S5 | Cross-site scripting through stored content (names, stacks, ids shown in the game or admin) | `textContent` only, never `innerHTML` (the codebase rule today); links built from data are checked to be same-origin paths; add a Content-Security-Policy as a second line of defence. |
@@ -170,13 +182,21 @@ walks, what it builds, which cairn it picks, what the remote MCP reports about i
 
 ## 6. Identity: the foundation everything above needs
 
-Most rules above say "the owner", "the caller's identity", "per-identity limit". Today
-(2026-12-11) there is no server-issued identity anywhere: shared-world writes, echo stones
-and remote MCP calls carry an author id that the client chooses, and the web client's
-default author id is the same for every player. Section 22 planned accounts for
-multiplayer; the async shared-world features arrived first.
+Most rules above say "the owner", "the caller's identity", "per-identity limit". When this
+was first written (2026-12-11) there was no server-issued identity anywhere.
 
-Requirement, before shared worlds are opened to the public or sidekicks act on `/w/`:
+**State on 2026-12-23: points 1 to 3 below are built; point 4 is not.** The Worker issues a
+signed `arcward_id` cookie (#5568), and every shared-world write goes through `withWorldActor`
+(`apps/collector/src/identity/world.ts`), which overwrites any author in the body. Live
+presence joined it in #6861. External agents use 15-minute tokens bound to
+`agent:<owner>:1`, minted only for a caller with the bootstrap credential.
+
+**What this identity does not give:** it is anonymous and free to mint, so dropping the
+cookie gives a fresh one. Per-identity limits stop accidents, not scripts. Anything that must
+hold against a script (votes, spending, storage) has to count networks or have a service-wide
+cap until accounts exist. Automatic hiding already counts networks (#6862).
+
+Requirement:
 
 1. **The server issues the identity.** Minimum version without accounts: on first visit the
    Worker issues an anonymous player id inside a signed, `HttpOnly`, `Secure`,
