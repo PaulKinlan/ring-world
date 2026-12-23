@@ -116,6 +116,41 @@ describe('ui/panels/transit-ride Chromium (#1322)', () => {
     return { uiRoot, host, handle };
   }
 
+  it('renders the latest closed snapshot once on open and keeps focus across unchanged polls', () => {
+    const { host, handle } = setup();
+    handle.applySnapshot(sampleDetail({ stations: [] }));
+    const dialog = host.querySelector('dialog');
+    const list = host.querySelector('.aw-transit-station-list');
+    const stats = host.querySelector('.aw-transit-preview-stats');
+    const open = host.querySelector<HTMLButtonElement>('.aw-transit-open');
+    if (!dialog || !list || !stats || !open) throw new Error('missing transit selector');
+    const observer = new MutationObserver(() => {});
+    observer.observe(dialog, { childList: true, subtree: true });
+    cleanups.push(() => observer.disconnect());
+    for (let i = 0; i < 20; i++) {
+      document.dispatchEvent(new CustomEvent(TRANSIT_RIDE_EVENT, { detail: sampleDetail() }));
+    }
+    expect(observer.takeRecords()).toHaveLength(0);
+    expect(open.textContent).toContain('2/3');
+    open.click();
+    const changes = observer.takeRecords();
+    expect(changes.filter((m) => m.target === stats)).toHaveLength(1);
+    expect(list.childElementCount).toBe(3);
+    const button = list.querySelector('button');
+    if (!button) throw new Error('missing station button');
+    button.focus();
+    for (let i = 0; i < 20; i++) handle.applySnapshot(sampleDetail({ openDialog: true }));
+    expect(observer.takeRecords()).toHaveLength(0);
+    expect(document.activeElement).toBe(button);
+    handle.applySnapshot(sampleDetail({ openDialog: true, routePreview: null }));
+    expect(observer.takeRecords().some((m) => m.target instanceof SVGElement)).toBe(true);
+    expect(document.activeElement).toBe(button);
+    handle.applySnapshot(sampleDetail({ stations: [] }));
+    expect(observer.takeRecords()).toHaveLength(0);
+    open.click();
+    expect(list.childElementCount).toBe(0);
+  });
+
   it('stays dormant with zero DOM until activated, dispatches READY/actions, enforces WCAG AA & 0.00 g rim indicator', async () => {
     let readyCount = 0;
     const actions: TransitRideActionDetail[] = [];

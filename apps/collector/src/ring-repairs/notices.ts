@@ -28,6 +28,8 @@ interface Progress {
 }
 type Update = Progress | RingRepairCompletionNotice;
 type Sink = (update: Update) => void;
+const MAX_SUBSCRIBERS = 128;
+const STREAM_LIFETIME_MS = 5 * 60_000;
 const encoder = new TextEncoder();
 function frame(event: string, data: unknown, id?: number) {
   return encoder.encode(
@@ -80,12 +82,29 @@ export class RingRepairsDO {
       if (!prev || 'seq' in update || (!('seq' in prev) && prev.workDone < update.workDone))
         pending.set(update.faultId, update);
     };
-    if (!once) this.sinks.add(sink);
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    let closeStream: (() => void) | undefined;
     const stop = () => {
       this.sinks.delete(sink);
-      request.signal.removeEventListener('abort', abort);
+      if (expiry !== undefined) clearTimeout(expiry);
+      request.signal.removeEventListener('abort', disconnect);
     };
-    let abort = stop;
+    const disconnect = () => {
+      stop();
+      closeStream?.();
+    };
+    if (!once && !request.signal.aborted) {
+      // Reserve synchronously so concurrent snapshot reads count towards the cap.
+      if (this.sinks.size >= MAX_SUBSCRIBERS) {
+        return new Response(null, {
+          status: 503,
+          headers: { 'Retry-After': '30', 'Cache-Control': 'no-store' },
+        });
+      }
+      this.sinks.add(sink);
+      expiry = setTimeout(disconnect, STREAM_LIFETIME_MS);
+      request.signal.addEventListener('abort', disconnect, { once: true });
+    }
     try {
       const snapshot = await readRingRepairs(this.db, catalog, since);
       const { notices } = snapshot;
@@ -101,6 +120,7 @@ export class RingRepairsDO {
           ? { ...f, workDone: f.workNeeded, completed: true, completedAt: notice.completedAt }
           : f;
       });
+      const subscribed = this.sinks.has(sink);
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(
@@ -108,16 +128,11 @@ export class RingRepairsDO {
           );
           for (const notice of notices)
             controller.enqueue(frame('repairComplete', { ...notice, repaired }, notice.seq));
-          if (once || request.signal.aborted) {
-            stop();
+          if (!subscribed) {
             controller.close();
             return;
           }
-          abort = () => {
-            stop();
-            controller.close();
-          };
-          request.signal.addEventListener('abort', abort, { once: true });
+          closeStream = () => controller.close();
           const totals = new Map(faults.map((f) => [f.id, f.workDone]));
           const delivered = new Set(recent.keys());
           deliver = (update) => {
@@ -125,8 +140,7 @@ export class RingRepairsDO {
             try {
               // Force a slow reader to reconnect and get a fresh D1 snapshot.
               if ((controller.desiredSize ?? 0) < -64) {
-                stop();
-                controller.close();
+                disconnect();
                 return;
               }
               if ('seq' in update) {

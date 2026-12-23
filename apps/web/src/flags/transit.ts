@@ -1,7 +1,7 @@
 // Lazy ?flags=transit feature flag (`web-transit-flag`, #1355):
 // Wires under-floor tube & rim-wall transit discovery, compressed 8-22 s ring rides,
-// GPU ride speed-line MessagePort bridge, and the dormant Transit Network HUD (KeyZ) only when
-// `?flags=transit` is active so default `/` page loads pay zero bundle/DOM/CPU/GPU cost.
+// GPU ride speed-line MessagePort bridge, and the Transit Network HUD (KeyZ).
+// Enabled by default; `?flags=no-transit` disables the feature.
 import type { App } from '../app.ts';
 import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
