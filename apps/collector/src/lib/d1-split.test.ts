@@ -117,7 +117,39 @@ for (const [schema, sql] of [
   ['combined', fullMigrationsSql],
   ['telemetry', [telemetrySchemaSql]],
 ] as const) {
-  it(`excludes high-concurrency Android probes from both player cohorts in ${schema} D1`, () => {
+  it(`classifies small local navigations in both cohorts in ${schema} D1`, () => {
+    const { raw, close } = createSqliteD1(sql);
+    try {
+      const event = raw.prepare(`INSERT INTO events (id, received_at, session, thread, name, t, data_json)
+        VALUES (?, 1, ?, 'main', ?, 1, ?)`);
+      for (const [ttfbMs, dclMs, bytes, automation] of [
+        [2, 56, 3638, 'agent'],
+        [5, 80, 4999, 'agent'],
+        [6, 80, 4999, 'human'],
+        [5, 81, 4999, 'human'],
+        [5, 80, 5000, 'human'],
+        [2, 56, 0, 'human'],
+        [false, 56, 3638, 'human'],
+        [2, undefined, 3638, 'human'],
+      ] as const) {
+        const session = `${ttfbMs}-${dclMs}-${bytes}`;
+        const data = JSON.stringify({ ttfbMs, dclMs, bytes });
+        event.run(session, session, 'navigation', data);
+        const client = raw.prepare('SELECT automation, browser FROM session_clients WHERE session = ?');
+        if (automation === 'agent') {
+          expect(client.all(session)).toEqual([{ automation, browser: null }]);
+        }
+        event.run(`boot-${session}`, session, 'obs.start', '{"automated":false,"browser":"Chrome/159"}');
+        expect(client.all(session)).toEqual([{ automation, browser: 'Chrome/159' }]);
+        expect(raw.prepare('SELECT session FROM automated_markers WHERE session = ?').all(session))
+          .toEqual(automation === 'agent' ? [{ session }] : []);
+      }
+    } finally {
+      close();
+    }
+  });
+
+  it(`excludes high-concurrency probe boots from both player cohorts in ${schema} D1`, () => {
     const { raw, close } = createSqliteD1(sql);
     try {
       const boot =
@@ -130,6 +162,11 @@ for (const [schema, sql] of [
         ['Android', 10, 'human'],
         ['Android', 'unknown', 'human'],
         ['Linux', 128, 'human'],
+        ['Windows', 16, 'human'],
+        [undefined, 56, 'agent'],
+        ['', 32, 'agent'],
+        [undefined, 31, 'human'],
+        ['', '56', 'human'],
       ] as const) {
         const session = `${platform}-${hardwareConcurrency}`;
         const data = { platform, hardwareConcurrency, automated: false, webdriver: false };
