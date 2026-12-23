@@ -39,7 +39,7 @@ const RAIL_CSS = `
 .aw-sidekick-rail {
   position: fixed;
   right: 12px;
-  --rail-bottom: max(72px, calc(var(--corner-height, 0px) + 20px + env(safe-area-inset-bottom)));
+  --rail-bottom: max(72px, calc(var(--corner-offset, 0px) + 8px));
   bottom: var(--rail-bottom);
   max-block-size: calc(100dvh - var(--rail-bottom) - 12px - env(safe-area-inset-top));
   z-index: var(--aw-z-hud-pill, 15);
@@ -88,24 +88,27 @@ const RAIL_CSS = `
 
 // The vehicle controls and privacy card share a stack that can mount after the rail.
 function watchHudCorner(host: HTMLElement, rail: HTMLElement, signal: AbortSignal): void {
-  const resize = new ResizeObserver(([entry]) => {
-    if (!entry) return;
-    const height = entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height;
-    rail.style.setProperty('--corner-height', `${Math.ceil(height)}px`);
-  });
   const pending = new MutationObserver(connect);
   function connect() {
-    const corner = host.querySelector('.aw-ui .aw-bottom-right');
-    if (!corner) return;
+    const hud = host.querySelector('.aw-ui');
+    const corner = hud?.querySelector('.aw-bottom-right');
+    if (!hud || !corner) return;
     pending.disconnect();
+    const resize = new ResizeObserver(() => {
+      const viewport = host.ownerDocument.documentElement.clientHeight;
+      const offset = viewport - corner.getBoundingClientRect().top;
+      rail.style.setProperty('--corner-offset', `${Math.ceil(offset)}px`);
+    });
+    // The HUD fills the viewport. In portrait the left stack moves the right stack up.
+    resize.observe(hud);
     resize.observe(corner);
+    const lower = hud.querySelector('.aw-bottom-left');
+    if (lower) resize.observe(lower);
+    signal.addEventListener('abort', () => resize.disconnect());
   }
   pending.observe(host, { childList: true, subtree: true });
+  signal.addEventListener('abort', () => pending.disconnect());
   connect();
-  signal.addEventListener('abort', () => {
-    pending.disconnect();
-    resize.disconnect();
-  });
 }
 
 /** Mounts the DOM rail, HUD dialog, text command form, voice PTT, and direct commands (or headless commands in Node). */

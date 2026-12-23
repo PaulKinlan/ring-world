@@ -18,6 +18,7 @@ import {
 } from '@arcward/sim';
 import { heightAt, ringContext } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 
 function findDrySpot(spec: ReturnType<typeof ringSpecFromName>['spec']) {
   const ctx = ringContext(spec);
@@ -147,7 +148,9 @@ describe('?flags=sidekick end-to-end browser flow (#4881)', () => {
     corner.className = 'aw-area aw-bottom-right';
     corner.style.cssText =
       'position:absolute;bottom:12px;right:12px;width:300px;height:120px;pointer-events:auto';
-    hud.append(corner);
+    const lower = document.createElement('div');
+    lower.className = 'aw-area aw-bottom-left';
+    hud.append(corner, lower);
     root.append(hud);
     opener?.click();
     expect(panel?.open).toBe(true);
@@ -159,23 +162,41 @@ describe('?flags=sidekick end-to-end browser flow (#4881)', () => {
     expect(form).not.toBeNull();
     if (!input || !panel || !opener) throw new Error('Missing Sidekick controls');
     expect(input.offsetWidth).toBeGreaterThan(150);
-    for (const height of ['120px', '40vh']) {
-      corner.style.height = height;
-      await vi.waitFor(() => {
+    const checkClearance = () =>
+      vi.waitFor(() => {
         const toggle = opener.getBoundingClientRect();
         const dialog = panel.getBoundingClientRect();
         expect(toggle.bottom).toBeLessThan(corner.getBoundingClientRect().top);
         expect(dialog.bottom).toBeLessThan(toggle.top);
         expect(dialog.top).toBeGreaterThanOrEqual(0);
       });
-    }
-    // The open drawer wins hit testing over the play HUD, but not in the notice area.
+    const checkTargets = () => {
+      const notice = corner.getBoundingClientRect();
+      expect(document.elementFromPoint(notice.left + 10, notice.top + 10)).toBe(corner);
+      input.scrollIntoView({ block: 'nearest' });
+      const box = input.getBoundingClientRect();
+      expect(document.elementFromPoint(box.left + 10, box.top + 10)).toBe(input);
+    };
     hud.style.pointerEvents = 'auto';
-    const notice = corner.getBoundingClientRect();
-    expect(document.elementFromPoint(notice.left + 10, notice.top + 10)).toBe(corner);
-    input.scrollIntoView({ block: 'nearest' });
-    const box = input.getBoundingClientRect();
-    expect(document.elementFromPoint(box.left + 10, box.top + 10)).toBe(input);
+    await checkClearance();
+    corner.style.height = '160px';
+    await checkClearance();
+    checkTargets();
+    const original = [window.innerWidth, window.innerHeight] as const;
+    try {
+      await page.viewport(390, 844);
+      // Portrait HUD: the bottom-left row sits below the bottom-right row.
+      hud.style.cssText += ';display:grid;grid-template-rows:1fr auto auto;gap:6px;padding:8px';
+      corner.style.cssText = 'grid-row:2;height:160px';
+      lower.style.cssText = 'grid-row:3;height:120px';
+      await checkClearance();
+      checkTargets();
+      lower.style.height = '180px';
+      await checkClearance();
+      checkTargets();
+    } finally {
+      await page.viewport(...original);
+    }
     input.value = 'flatten this area';
     form?.requestSubmit();
 
