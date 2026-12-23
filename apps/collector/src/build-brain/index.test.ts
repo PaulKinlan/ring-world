@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Env } from '../env.ts';
 import { testSession } from '../identity/fixtures.ts';
 import { handleBuildBrain } from './index.ts';
+import { completion } from './provider.ts';
 
 const origin = 'https://arcward.app';
 const step = {
@@ -26,6 +27,9 @@ async function setup() {
   db.exec(
     'CREATE TABLE sidekick_build_daily(day TEXT NOT NULL, player TEXT NOT NULL, jobs INTEGER NOT NULL, micros INTEGER NOT NULL, PRIMARY KEY(day,player))',
   );
+  db.exec(
+    'CREATE TABLE events(id TEXT PRIMARY KEY, received_at INTEGER, session TEXT, thread TEXT, name TEXT, t REAL, data_json TEXT)',
+  );
   const env = {
     ENV: 'dev',
     BUILD_BRAIN_API_KEY: 'private',
@@ -34,6 +38,8 @@ async function setup() {
         return {
           bind: (...args: SQLInputValue[]) => ({
             first: async () => db.prepare(sql).get(...args) ?? null,
+            all: async () => ({ results: db.prepare(sql).all(...args) }),
+            run: async () => db.prepare(sql).run(...args),
           }),
         };
       },
@@ -62,6 +68,7 @@ async function setup() {
         method: 'POST',
         headers: {
           ...session.human,
+          'CF-Connecting-IP': '203.0.113.1',
           Origin: origin,
           Referer: `${origin}/r/home`,
           'Content-Type': 'application/json',
@@ -72,8 +79,84 @@ async function setup() {
       env,
     );
   }
-  return { address, body, post, provider, db };
+  async function fresh(ip: string, warm = false) {
+    const { playerId, human } = await testSession(env);
+    const data = { ownerId: playerId, sidekick: `${playerId}:1` };
+    return post(
+      warm ? data : { ...body, ...data },
+      warm ? '/warm?flags=sidekick-build' : undefined,
+      { ...human, 'CF-Connecting-IP': ip },
+    );
+  }
+  return { address, body, post, provider, db, fresh };
 }
+
+it.each([false, true])(
+  'shares the last two service slots across fresh players (concurrent=%s)',
+  async (concurrent) => {
+    const { fresh, db, provider } = await setup();
+    db.exec("INSERT INTO sidekick_build_daily VALUES(date('now'),'service',998,0)");
+    const ask = async (i: number) => {
+      const response = await fresh(`192.0.${i}.1`, i === 2);
+      const text = await response.text();
+      if (response.status === 429) expect(text).toContain('resting until tomorrow');
+      return response.status;
+    };
+    const statuses = concurrent
+      ? (await Promise.all([1, 2, 3].map(ask))).sort()
+      : [await ask(1), await ask(2), await ask(3)];
+    expect(statuses).toEqual([200, 200, 429]);
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(db.prepare('SELECT * FROM sidekick_build_daily').all()).toHaveLength(5);
+    expect(db.prepare('SELECT data_json FROM events').all()).toEqual([
+      { data_json: expect.stringContaining('"percent":100') },
+    ]);
+  },
+);
+
+it('alerts once when warm reservations fill the cost budget and settles all keys', async () => {
+  const { fresh, db } = await setup();
+  const remaining = completion(null).maximum + 2264;
+  db.prepare("INSERT INTO sidekick_build_daily VALUES(date('now'),'service',1,?)").run(
+    25_000_000 - remaining,
+  );
+  for (let i = 1; i <= 2; i++) {
+    const response = await fresh(`2001:db8:1::${i}`, true);
+    expect(await response.json()).toMatchObject({ jobs: 1, dailyMicros: 2264 });
+  }
+  expect(
+    db.prepare("SELECT micros FROM sidekick_build_daily WHERE player LIKE 'network:%'").all(),
+  ).toEqual([{ micros: 4528 }]);
+  expect(
+    db.prepare("SELECT micros FROM sidekick_build_daily WHERE player='service'").get()?.micros,
+  ).toBe(25_000_000 - remaining + 4528);
+  expect(db.prepare('SELECT data_json FROM events').all()).toEqual([
+    { data_json: expect.stringContaining('"percent":100') },
+  ]);
+});
+
+it('fails closed without an edge network', async () => {
+  const { fresh, db, provider } = await setup();
+  expect((await fresh('')).status).toBe(503);
+  expect(provider).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT * FROM sidekick_build_daily').all()).toHaveLength(0);
+});
+
+it('caps a network across identities and refuses excess service cost without partial charges', async () => {
+  const { fresh, db, provider } = await setup();
+  db.exec("INSERT INTO sidekick_build_daily VALUES(date('now'),'service',499,0)");
+  await (await fresh('198.51.100.1')).text();
+  expect(db.prepare('SELECT data_json FROM events').get()?.data_json).toContain('"percent":50');
+  db.exec("UPDATE sidekick_build_daily SET jobs=100 WHERE player LIKE 'network:%'");
+  expect((await fresh('198.51.100.2', true)).status).toBe(429);
+  db.exec("UPDATE sidekick_build_daily SET jobs=1, micros=2499999 WHERE player LIKE 'network:%'");
+  expect((await fresh('198.51.100.3')).status).toBe(429);
+  await (await fresh('198.51.101.1')).text();
+  db.exec("UPDATE sidekick_build_daily SET micros=24999999 WHERE player='service'");
+  expect((await fresh('198.51.102.1')).status).toBe(429);
+  expect(provider).toHaveBeenCalledTimes(2);
+  expect(db.prepare('SELECT * FROM sidekick_build_daily').all()).toHaveLength(5);
+});
 
 it('bootstraps an HttpOnly owner without provider work and verifies it on reload, warm and plan', async () => {
   const { post, provider, body } = await setup();
@@ -209,7 +292,9 @@ it('aborts a pending provider on client cancellation without releasing reserved 
   const result = await post(body);
   await result.body?.cancel();
   expect(provider.mock.calls[0]?.[1].signal?.aborted).toBe(true);
-  expect(db.prepare('SELECT micros FROM sidekick_build_daily').get()?.micros).toBeGreaterThan(0);
+  expect(
+    db.prepare('SELECT * FROM sidekick_build_daily WHERE jobs=1 AND micros>0').all(),
+  ).toHaveLength(3);
 });
 
 it('charges warm against the same cap and admits only one racing last job', async () => {
@@ -238,5 +323,7 @@ it('keeps the reservation on missing usage without exposing provider errors', as
   provider.mockResolvedValueOnce(new Response('private provider error'));
   const result = await post(body);
   expect(await result.text()).toContain('provider_error');
-  expect(db.prepare('SELECT micros FROM sidekick_build_daily').get()?.micros).toBeGreaterThan(0);
+  expect(
+    db.prepare('SELECT * FROM sidekick_build_daily WHERE jobs=1 AND micros>0').all(),
+  ).toHaveLength(3);
 });

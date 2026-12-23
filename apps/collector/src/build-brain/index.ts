@@ -2,7 +2,6 @@ import type { BuildStep } from '@arcward/core';
 import type { Env } from '../env.ts';
 import { viewer, withWorldActor } from '../identity/world.ts';
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
-import { worldDb } from '../lib/d1.ts';
 import {
   checkDualRateLimit,
   clientIpRateKey,
@@ -13,6 +12,7 @@ import { reserve } from './budget.ts';
 import { parsePlan } from './input.ts';
 import { completion, consume } from './provider.ts';
 
+const warmCompletion = completion(null);
 const path = '/_/sidekick/build';
 const identities = new RateLimiter(10, 1);
 const ips = new RateLimiter(30, 2);
@@ -81,10 +81,16 @@ export async function handleBuildBrain(
     return json({ error: 'wrong_owner' }, 403);
   const plan = warm ? null : parsePlan(raw, soloPage(request, url.origin));
   if (warm ? Object.keys(raw).length !== 2 : !plan) return json({ error: 'invalid_input' }, 400);
-  const { maximum, body } = completion(plan);
-  const settle = await reserve(worldDb(env), owner, maximum).catch(() => undefined);
+  const { maximum, body } = plan ? completion(plan) : warmCompletion;
+  const settle = await reserve(env, request, owner, maximum, warmCompletion.maximum).catch(
+    () => undefined,
+  );
   if (settle === undefined) return json({ error: 'unavailable' }, 503);
-  if (!settle) return json({ error: 'daily_cap' }, 429);
+  if (!settle)
+    return json(
+      { error: 'daily_cap', message: 'Sidekick building is resting until tomorrow.' },
+      429,
+    );
 
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 90_000);
@@ -109,6 +115,7 @@ export async function handleBuildBrain(
     const finish = async (emit: (step: BuildStep) => void) => {
       try {
         const { usage, skipped } = await consume(stream, plan, emit);
+        abort.signal.throwIfAborted();
         return await settle(usage, skipped);
       } finally {
         clearTimeout(timer);
