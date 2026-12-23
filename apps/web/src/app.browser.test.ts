@@ -358,6 +358,36 @@ describe('startApp', () => {
     }
   });
 
+  it('boots the render worker at learned Low size without pinning automatic changes in the URL', async () => {
+    const key = 'arcward.quality-learned.v1';
+    const manual = 'arcward.quality-preset.v1';
+    const old = [key, manual].map((k) => localStorage.getItem(k));
+    try {
+      localStorage.removeItem(manual);
+      localStorage.setItem(key, JSON.stringify({ preset: 'low', dpr: 0.8, at: Date.now() }));
+      const e = env(makeProtocolWorkers());
+      const a = boot(e, '/r/amber-hollow', '', {
+        enableSmartQualityDefault: true,
+        hasWebGPU: true,
+      });
+      expect(await a.started).toBe(true);
+      expect(e.sent.find((s) => s.kind === 'render' && s.msg.type === 'init')?.msg).toMatchObject({
+        preset: 'low',
+        dpr: 0.8,
+      });
+      a.setQualityPreset?.('medium', { persist: false });
+      expect(e.urls.at(-1)).toBe('/r/amber-hollow');
+      expect(a.learnedDpr).toBeUndefined();
+      expect(localStorage.getItem(manual)).toBeNull();
+    } finally {
+      [key, manual].forEach((k, i) => {
+        const previous = old[i];
+        if (previous == null) localStorage.removeItem(k);
+        else localStorage.setItem(k, previous);
+      });
+    }
+  });
+
   it('defaults to high quality, drops invalid ?q=, and persists ?q=low when setQuality switches from default', async () => {
     const e = env(makeProtocolWorkers());
     const a = boot(e, '/r/amber-hollow', '?q=invalid', {

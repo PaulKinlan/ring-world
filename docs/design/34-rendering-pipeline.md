@@ -189,8 +189,17 @@ further (`resolveInternalSize`, `packages/render/src/frame/hifi-hooks.ts`; decis
 
 ### When a tier is too heavy for the machine
 
-Dynamic resolution only moves inside a tier's limits, and a device with a mouse or trackpad
-starts on `high` whatever its GPU is. So the page also watches the frame rate itself (task
+Dynamic resolution stays inside a tier. When GPU p40 exceeds 1.5 times budget it predicts
+an affordable internal scale from the pixel ratio, otherwise it moves one step. A large cut
+that saves under 10% at the floor confirms overload on the next settled window. Above twice
+budget, automatic quality can skip a preset; at Low the desktop governor can resize output
+directly from that GPU window. Interval-only fallback retains its normal confirmation.
+
+On desktop, smart quality remembers automatic reductions and the learned Low output DPR
+on this device for seven days, then retries the hardware default. Explicit URL and player
+choices take priority; fixed-scale and benchmark runs ignore the hint.
+
+The page also watches the frame rate itself (task
 `lighter-graphics-offer`, decision `2026-12-10-lighter-graphics-offer`): on `high`, about
 15 s under 45 frames a second shows a small card that offers the laptop tier. The answer is
 remembered, so later visits start where the player chose. `apps/web/src/perf-offer/` holds

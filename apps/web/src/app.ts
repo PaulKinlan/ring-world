@@ -198,6 +198,9 @@ export interface App {
   readonly quality: Quality;
   /** Active 4-tier quality preset (`'low' | 'medium' | 'high' | 'ultra'`, #4603). */
   readonly qualityPreset?: QualityPreset;
+  /** Device hint used at startup, distinct from an explicit quality pin. */
+  readonly learnedQuality?: boolean;
+  readonly learnedDpr?: number;
   /** Active resting horizontal camera field of view in degrees (`50..110`, default `80`, #4857). */
   readonly fovDeg?: number;
   /** Active offscreen WebGPU backing dimensions and quality tier (#300). */
@@ -454,7 +457,9 @@ export function startApp(opts: AppOptions): App {
     smartDefaultEnabled: opts.enableSmartQualityDefault === true,
   });
   let keptQuality: QualityPreset | undefined = initialQuality.urlParam;
-  const readDpr = (): number => opts.dpr ?? globalThis.devicePixelRatio;
+  let learnedDpr = opts.dpr === undefined ? initialQuality.learnedDpr : undefined;
+  const readDpr = (): number =>
+    opts.dpr ?? Math.min(learnedDpr ?? Infinity, globalThis.devicePixelRatio);
   const link = (a: WorldAddress): string => {
     const base = appendKeptQueryExtras(addressPath(a), {
       cylinder: keptCylinder,
@@ -580,6 +585,10 @@ export function startApp(opts: AppOptions): App {
     flags: [] as string[],
     quality: initialQuality.quality as Quality,
     qualityPreset: initialQuality.preset as QualityPreset,
+    learnedQuality: initialQuality.reason === 'learned',
+    get learnedDpr() {
+      return learnedDpr;
+    },
     fovDeg: initialFovDeg,
     get backingSize(): BackingResolution {
       return backingSize;
@@ -603,11 +612,15 @@ export function startApp(opts: AppOptions): App {
       const quality = QUALITY_PRESET_BASE[preset];
       app.qualityPreset = preset;
       app.quality = quality;
-      keptQuality = nextQualityPresetUrlParam(
-        preset,
-        initialQuality.urlParam,
-        initialQuality.preset,
-      );
+      learnedDpr = undefined;
+      // An automatic change must not turn a reload into an explicit URL pin.
+      if (setOpts?.persist !== false) {
+        keptQuality = nextQualityPresetUrlParam(
+          preset,
+          initialQuality.urlParam,
+          initialQuality.preset,
+        );
+      }
       if (
         setOpts?.persist === true ||
         (opts.enableSmartQualityDefault === true && setOpts?.persist !== false)

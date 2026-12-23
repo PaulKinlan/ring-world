@@ -1,13 +1,16 @@
 import type { ObsContext, ObsRecord } from '@arcward/core';
 import type { Hub, Sink } from '@arcward/obs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import flag, { FOUR_TIER_QUALITY_FLAG } from '../flags/four-tier-quality.ts';
+import { applyLowTierDesktopGovernor } from '../mobile/quality/apply-tier.ts';
+import type { TierEnv } from '../mobile/quality/configure.ts';
 import {
   type BackingResolution,
   QUALITY_PRESET_STORAGE_KEY,
   type QualityPreset,
   type QualityPresetStorageLike,
+  resolveQualityPresetStart,
 } from '../quality.ts';
 import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import { flagsOn } from '../skeleton/flags.ts';
@@ -77,7 +80,7 @@ function createMockApp(initialPreset: QualityPreset = 'ultra') {
   return app;
 }
 
-function tierHeavy(tier: string): ObsRecord {
+function tierHeavy(tier: string, gpuMs = 19, budgetMs = 12): ObsRecord {
   return {
     k: 'event',
     n: 'render.tier-heavy',
@@ -86,9 +89,9 @@ function tierHeavy(tier: string): ObsRecord {
     d: {
       tier,
       scale: 0.7,
-      gpuMs: 19,
-      statMs: 19,
-      budgetMs: 12,
+      gpuMs,
+      statMs: gpuMs,
+      budgetMs,
       usesGpuTime: true,
       streak: 2,
     },
@@ -96,6 +99,55 @@ function tierHeavy(tier: string): ObsRecord {
 }
 
 describe('four-tier-quality (#4603, default-on)', () => {
+  it('replays severe High and Low windows and reuses the output until the next probe', async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      const mock = createMockApp('high');
+      const boot = { enableSmartQualityDefault: true } as AppOptions;
+      let now = 3800;
+      const env = { dpr: () => 2, now: () => now, search: '' } as TierEnv;
+      const handle = attachFourTierQuality(mock, {
+        nowMs: env.now,
+        probeAdapter: async () => null,
+      });
+      const stop = applyLowTierDesktopGovernor(mock as unknown as App, boot, env);
+      // High jumps at 35.7 ms. Its next 30-frame decision confirms the fixed cost.
+      now = 5400;
+      mock.emit([tierHeavy('high', 46.1)]);
+      expect(mock.qualityPreset).toBe('low');
+      // Low: cut internally, then confirm at the floor without an interval histogram.
+      now += 30 * (20.8 + 21.9);
+      mock.emit([tierHeavy('low', 21.9, 8)]);
+      expect(boot.dpr).toBe(0.8);
+      expect(now).toBeLessThan(8000);
+      expect(storage.getItem?.(QUALITY_PRESET_STORAGE_KEY)).toBeNull();
+      stop?.();
+      handle.stop();
+      const start = (search = '') =>
+        resolveQualityPresetStart(search, null, { smartDefaultEnabled: true });
+      expect(start()).toMatchObject({ preset: 'low', reason: 'learned', learnedDpr: 0.8 });
+      const second = Object.assign(createMockApp('low'), {
+        learnedQuality: true,
+        learnedDpr: start().learnedDpr,
+      });
+      const probeAdapter = vi.fn(async () => null);
+      const next = attachFourTierQuality(second, { probeAdapter });
+      await Promise.resolve();
+      expect(probeAdapter).not.toHaveBeenCalled();
+      next.stop();
+      expect(start('?q=high').preset).toBe('high');
+      expect(start('?scale=fixed').reason).not.toBe('learned');
+      expect(start('?bench').reason).not.toBe('learned');
+      clock.mockReturnValue(1000 + 7 * 86400000);
+      expect(start().reason).not.toBe('learned');
+    } finally {
+      clock.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('graduates to defaultEnabled: true, toggles enableSmartQualityDefault, and honours ?flags=no-four-tier-quality', () => {
     expect(flag.name).toBe(FOUR_TIER_QUALITY_FLAG);
     expect(flag.defaultEnabled).toBe(true);

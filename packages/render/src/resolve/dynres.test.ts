@@ -105,6 +105,25 @@ describe('DynamicResolution', () => {
     expect(reports).toHaveLength(1);
   });
 
+  it('confirms both audit floors before 8 seconds at one timestamp per four frames', () => {
+    let now = 3800 - 30 * 35.7;
+    const decisions: number[] = [];
+    for (const [opts, first, settled] of [
+      [HERO, 35.7, 46.1],
+      [LAPTOP, 20.8, 21.9],
+    ] as const) {
+      const d = new DynamicResolution({ ...opts, onFloorOverBudget: () => decisions.push(now) });
+      for (let frame = 0; frame < 120 && !d.floorOverBudgetStreak; frame++) {
+        const ms = d.atFloor ? settled : first;
+        now += ms;
+        if (frame % 4 === 3) d.addGpuSample(ms);
+        d.frame();
+      }
+    }
+    expect(decisions).toHaveLength(2);
+    expect(now).toBeLessThan(8000);
+  });
+
   it('uses the steps of the tier exactly near budget', () => {
     const seen = new Set<number>();
     const d = new DynamicResolution(HERO);

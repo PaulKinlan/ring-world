@@ -26,8 +26,55 @@ export {
   stepUpQualityPreset,
 } from '@arcward/core';
 
-/** localStorage key persisting an explicit or auto-downshifted 4-tier quality preset (#4603). */
+/** localStorage key persisting the player's explicit 4-tier quality preset (#4603). */
 export const QUALITY_PRESET_STORAGE_KEY = 'arcward.quality-preset.v1';
+const LEARNED_KEY = 'arcward.quality-learned.v1';
+const PROBE_AFTER_MS = 7 * 86400000;
+
+/** Device-local hint, never an Options choice. Expire it to retry the hardware default. */
+export function rememberAutomaticQuality(
+  preset: QualityPreset,
+  dpr?: number,
+  storage?: QualityPresetStorageLike | null,
+): void {
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    store?.setItem?.(LEARNED_KEY, JSON.stringify({ preset, dpr, at: Date.now() }));
+  } catch {
+    // Storage can be blocked or full.
+  }
+}
+
+function learnedStart(storage?: QualityPresetStorageLike | null) {
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    const raw = store?.getItem?.(LEARNED_KEY);
+    if (!raw) return undefined;
+    const { preset, dpr, at } = JSON.parse(raw);
+    const age = Date.now() - at;
+    if (
+      !isQualityPreset(preset) ||
+      preset === 'ultra' ||
+      !Number.isFinite(at) ||
+      age < 0 ||
+      age >= PROBE_AFTER_MS
+    )
+      return undefined;
+    if (
+      dpr !== undefined &&
+      (preset !== 'low' || !Number.isFinite(dpr) || dpr < 0.8 || dpr > MAX_DPR_LOW)
+    )
+      return undefined;
+    return {
+      preset,
+      quality: QUALITY_PRESET_BASE[preset],
+      reason: 'learned' as const,
+      ...(typeof dpr === 'number' ? { learnedDpr: dpr } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 /** Maximum offscreen canvas DPR at `high` quality (caps 3x mobile/HiDPI to 2x). */
 export const MAX_DPR_HIGH = 2;
@@ -382,6 +429,7 @@ export type QualityPresetStartReason =
   | 'override'
   | 'url'
   | 'saved'
+  | 'learned'
   | 'smart-mobile'
   | 'smart-integrated'
   | 'smart-discrete'
@@ -559,6 +607,7 @@ export function resolveQualityPresetStart(
   readonly preset: QualityPreset;
   readonly quality: Quality;
   readonly reason: QualityPresetStartReason;
+  readonly learnedDpr?: number;
   readonly urlParam?: QualityPreset;
 } {
   const fromUrl = parseQualityPresetParam(search);
@@ -596,6 +645,11 @@ export function resolveQualityPresetStart(
         quality: QUALITY_PRESET_BASE[saved],
         reason: 'saved',
       };
+    }
+    const params = new URLSearchParams(typeof search === 'string' ? search : '');
+    if (params.get('scale') !== 'fixed' && !params.has('bench') && !env?.coarsePointer) {
+      const learned = learnedStart(opts.storage);
+      if (learned) return learned;
     }
     const detected = detectDefaultQualityPreset(env);
     return {
@@ -677,5 +731,7 @@ export function shouldStepDownPresetOnTierHeavy(
   ) {
     return null;
   }
-  return next;
+  return signal.usesGpuTime && signal.gpuMs > 2 * signal.budgetMs
+    ? (stepDownQualityPreset(next) ?? next)
+    : next;
 }

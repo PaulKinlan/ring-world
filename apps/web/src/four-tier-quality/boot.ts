@@ -14,6 +14,7 @@ import {
   type QualityPreset,
   type QualityPresetStorageLike,
   readBrowserSmartQualityEnv,
+  rememberAutomaticQuality,
   shouldStepDownPresetOnTierHeavy,
   type WebGpuAdapterProbeInfo,
 } from '../quality.ts';
@@ -44,7 +45,10 @@ function isFixedOrBenchSearch(search: string): boolean {
 }
 
 export function attachFourTierQuality(
-  app: Pick<App, 'hub' | 'quality' | 'qualityPreset' | 'setQualityPreset' | 'onQualityChange'>,
+  app: Pick<
+    App,
+    'hub' | 'quality' | 'qualityPreset' | 'setQualityPreset' | 'onQualityChange' | 'learnedQuality'
+  >,
   opts: AttachFourTierQualityOptions = {},
 ): FourTierQualityHandle {
   const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
@@ -85,9 +89,12 @@ export function attachFourTierQuality(
   const hasExplicitUrl = parseQualityPresetParam(search) !== undefined;
   const hasSaved = loadSavedQualityPreset(safeOpts.storage) !== undefined;
 
+  let observedPreset = app.qualityPreset;
   const offQuality =
     typeof app.onQualityChange === 'function'
       ? app.onQualityChange(() => {
+          if (observedPreset === app.qualityPreset) return;
+          observedPreset = app.qualityPreset;
           if (!downshifting && !stopped) {
             userChanged = true;
           }
@@ -114,6 +121,8 @@ export function attachFourTierQuality(
           // Never persist automatic downshifts into arcward.quality-preset.v1 so storage strictly
           // reflects explicit player Options choices.
           app.setQualityPreset?.(next, { persist: false });
+          if (app.qualityPreset === next)
+            rememberAutomaticQuality(next, undefined, safeOpts.storage);
         } finally {
           downshifting = false;
         }
@@ -136,11 +145,11 @@ export function attachFourTierQuality(
 
   // Refine ambiguous desktop smart-default once async WebGPU adapter metadata settles
   // (never overrides explicit `?q=`, saved preference, or manual user change).
-  if (!hasExplicitUrl && !hasSaved) {
+  if (!hasExplicitUrl && !hasSaved && !app.learnedQuality) {
     const probe = safeOpts.probeAdapter ?? (() => probeWebGpuAdapterInfo());
     void Promise.resolve(probe()).then(
       (info) => {
-        if (stopped || userChanged || !info) return;
+        if (stopped || userChanged || Number.isFinite(lastDownshiftMs) || !info) return;
         const detected = detectDefaultQualityPreset(readBrowserSmartQualityEnv(info));
         const currentPreset: QualityPreset =
           app.qualityPreset ?? (app.quality === 'low' ? 'low' : 'high');
