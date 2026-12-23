@@ -590,6 +590,8 @@ export function mountTransitRidePanel(
   let destroyed = false;
   let filter: StationFilter = 'all';
   let selectedStationId: string | null = null;
+  let stationKey = '';
+  let previewKey = '';
   let lastDetail: TransitRidePanelDetail | null = null;
   let lastAnnouncedKey = '';
   let returnFocusEl: HTMLElement | null = null;
@@ -662,6 +664,7 @@ export function mountTransitRidePanel(
 
   function openDialog(): void {
     if (destroyed || !dialog) return;
+    if (lastDetail) renderStationsAndPreview(lastDetail);
     if (!dialog.open) {
       const ae = doc.activeElement;
       returnFocusEl =
@@ -959,21 +962,33 @@ export function mountTransitRidePanel(
     );
   }
 
-  function renderStationsAndPreview(detail: TransitRidePanelDetail): void {
-    if (!stationListEl || !previewSvg || !previewStatsEl || !boardBtn || !repairBtn) return;
-    const stations = detail.stations ?? [];
-    const selected = findSelectedStation(detail);
-    selectedStationId = selected?.id ?? null;
-
+  function renderStations(stations: readonly UiTransitStation[]): void {
+    if (!stationListEl) return;
     const visible = stations.filter((s) => {
       if (filter === 'unlocked') return s.unlocked;
       if (filter === 'hubs') return s.kind === 'rim-terminal' || s.kind === 'surface-hub';
       return true;
     });
 
+    // Keep focused buttons in place when only the route or ride telemetry changes.
+    const key = JSON.stringify([
+      filter,
+      selectedStationId,
+      visible.map((s) => [
+        s.id,
+        s.name,
+        s.unlocked,
+        s.kind,
+        s.direction,
+        formatTransitDistanceKm(s.distanceKm),
+        s.segmentState,
+      ]),
+    ]);
+    if (key === stationKey) return;
+    stationKey = key;
     stationListEl.replaceChildren();
     for (const s of visible) {
-      const isSelected = selected?.id === s.id;
+      const isSelected = selectedStationId === s.id;
       const statusText = s.unlocked ? 'Unlocked' : 'Locked';
       const dirText = s.direction === 'spinward' ? 'Spinward' : 'Anti-Spinward';
       const btn = h(
@@ -1007,7 +1022,21 @@ export function mountTransitRidePanel(
       });
       stationListEl.appendChild(h('div', { class: 'aw-transit-station-row' }, btn));
     }
+  }
 
+  function renderStationsAndPreview(detail: TransitRidePanelDetail): void {
+    if (!previewSvg || !previewStatsEl || !boardBtn || !repairBtn) return;
+    const stations = detail.stations ?? [];
+    if (subtitleEl) {
+      const unlocked = stations.filter((s) => s.unlocked).length;
+      setText(
+        subtitleEl,
+        `${detail.currentStationName ?? 'Field Origin'} · ${unlocked}/${stations.length} stations unlocked`,
+      );
+    }
+    const selected = findSelectedStation(detail);
+    selectedStationId = selected?.id ?? null;
+    renderStations(stations);
     const preview: UiTransitRoutePreview | null =
       detail.routePreview && (!selected || detail.routePreview.toId === selected.id)
         ? detail.routePreview
@@ -1025,6 +1054,7 @@ export function mountTransitRidePanel(
           : null;
 
     if (!preview || !selected) {
+      previewKey = '';
       previewSvg.replaceChildren();
       setText(previewStatsEl, 'Select a transit station to inspect the route.');
       boardBtn.disabled = true;
@@ -1032,6 +1062,23 @@ export function mountTransitRidePanel(
       return;
     }
 
+    const brokenCount = Math.max(preview.brokenHops, selected.brokenHops);
+    const sameStation = Boolean(detail.currentStationId && selected.id === detail.currentStationId);
+    const key = JSON.stringify([
+      selected.name,
+      selected.kind,
+      selected.unlocked,
+      selected.segmentState,
+      sameStation,
+      brokenCount,
+      preview.segmentStates,
+      preview.direction,
+      preview.rimTerminal,
+      formatTransitDistanceKm(preview.distanceKm),
+      formatTransitDurationS(preview.compressedRideS),
+    ]);
+    if (key === previewKey) return;
+    previewKey = key;
     renderTransitRouteSvg(
       doc,
       previewSvg,
@@ -1040,7 +1087,6 @@ export function mountTransitRidePanel(
       preview.rimTerminal,
     );
 
-    const brokenCount = Math.max(preview.brokenHops, selected.brokenHops);
     const dirLabel = preview.direction === 'spinward' ? 'Spinward →' : '← Anti-Spinward';
     const rimNote = preview.rimTerminal ? ' · Rim Weightless Corridor' : '';
     previewStatsEl.replaceChildren(
@@ -1061,7 +1107,6 @@ export function mountTransitRidePanel(
       ),
     );
 
-    const sameStation = Boolean(detail.currentStationId && selected.id === detail.currentStationId);
     boardBtn.disabled = !selected.unlocked || brokenCount > 0 || sameStation;
     repairBtn.hidden = !(selected.unlocked && brokenCount > 0);
   }
@@ -1084,18 +1129,10 @@ export function mountTransitRidePanel(
     if (openSpan) {
       setText(openSpan, `Transit · ${unlockedCount}/${stations.length}`);
     }
-    if (subtitleEl) {
-      setText(
-        subtitleEl,
-        `${detail.currentStationName ?? 'Field Origin'} · ${unlockedCount}/${stations.length} stations unlocked`,
-      );
-    }
-
     renderActiveRide(detail.ride ?? null, Boolean(detail.reducedMotion));
-    renderStationsAndPreview(detail);
 
-    if (detail.openDialog === true) openDialog();
-    else if (detail.openDialog === false) closeDialog();
+    if (detail.openDialog === false) closeDialog();
+    else if (detail.openDialog || dialog?.open) openDialog();
 
     if (detail.statusMessage) {
       announce(`msg:${detail.statusMessage}`, detail.statusMessage);
@@ -1104,9 +1141,7 @@ export function mountTransitRidePanel(
 
   function onTransitEvent(ev: Event): void {
     if (destroyed || !ev || typeof ev !== 'object') return;
-    const clean = normalizeTransitRideDetail((ev as CustomEvent).detail);
-    if (!clean) return;
-    applySnapshot(clean);
+    applySnapshot((ev as CustomEvent<TransitRidePanelDetail>).detail);
   }
 
   try {

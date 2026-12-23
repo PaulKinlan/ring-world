@@ -148,6 +148,8 @@ export function attachTransitBootListeners(ectx: TransitEventsContext): () => vo
   const initialNow = nowFn();
   let lastWallMs = Number.isFinite(initialNow) ? initialNow : 0;
   let idleAccumMs = 0;
+  let stationaryMs = 0;
+  const lastPos = { ...discovery.readPlayerPos() };
   const timerId =
     intervalMs > 0 && win
       ? win.setInterval(() => {
@@ -156,14 +158,29 @@ export function attachTransitBootListeners(ectx: TransitEventsContext): () => vo
           if (Number.isFinite(now)) lastWallMs = now;
           if (state.ride) {
             idleAccumMs = 0;
+            stationaryMs = 0;
             actions.tick(dtMs / 1000);
             return;
           }
           idleAccumMs += dtMs;
           if (idleAccumMs >= TRANSIT_POLL_MS) {
-            const stepS = idleAccumMs / 1000;
+            stationaryMs += idleAccumMs;
             idleAccumMs = 0;
-            actions.tick(stepS);
+            // Keep proximity checks responsive while moving, but only refresh
+            // the closed selector's discovery and idle audio once a second at rest.
+            const pos = discovery.readPlayerPos();
+            if (
+              !state.openDialog &&
+              stationaryMs < 1000 &&
+              pos.ts0 === lastPos.ts0 &&
+              pos.s === lastPos.s &&
+              pos.u === lastPos.u &&
+              pos.h === lastPos.h
+            )
+              return;
+            Object.assign(lastPos, pos);
+            actions.tick(stationaryMs / 1000);
+            stationaryMs = 0;
           }
         }, intervalMs)
       : undefined;
