@@ -5,7 +5,7 @@
 //      `expect(tsMs / wasmMs).toBeGreaterThan*`, `expect(wasmMs).toBeLessThan(tsMs)`) per Rule 9;
 //      tests must assert constant 10x `measureBudget().normalisedMs` ceilings and log speedups.
 //   3. Requires `vi.dynamicImportSettled()` in `apps/web/src/**/*.test.ts` Node tests that `.apply(`
-//      a lazy feature flag whose module calls `import(...)` (#4662, #4723): otherwise the flag's
+//      a lazy flag or trigger boot imports (#4662, #4723, #7545): otherwise a pending
 //      dynamic import can still be loading when Vitest tears the worker down, which surfaces as an
 //      `EnvironmentTeardownError` in a later test file under parallel test load.
 import { existsSync } from 'node:fs';
@@ -593,6 +593,24 @@ const APPLY_CALL_RE = /(?:\?\.|\.)\s*apply\s*(?:\?\.)?\s*\(/g;
 // A dynamic `import(` call in stripped flag source (strings/comments already blanked).
 const DYNAMIC_IMPORT_CALL_RE = /(?<![\w$.])import\s*\(/;
 
+const BOOT_CALL_RE = /(?<![\w$])(startApp|startBareRingView|attachLazyInput)\s*(?:\?\.)?\s*\(/g;
+
+// A direct input test can replace the only lazy module and await the controller's import promise.
+function settlesMockedInput(rel: string, source: string, code: string, index: number): boolean {
+  const controller = /\bconst\s+(\w+)\s*=\s*$/.exec(code.slice(0, index))?.[1];
+  if (!controller) return false;
+  // Another test may reuse the same controller name for a different attachment.
+  const next = code.indexOf('attachLazyInput', index + 1);
+  const scope = code.slice(index, next < 0 ? undefined : next);
+  if (!new RegExp(`\\bawait\\s+${controller}\\.ready\\b`).test(scope)) return false;
+  for (const mock of code.matchAll(/\bvi\.mock\s*\(/g)) {
+    const args = source.slice(mock.index + mock[0].length);
+    const spec = /^\s*['"](\.\.?\/[^'"\n]*input-boot\.ts)['"]\s*,/.exec(args)?.[1];
+    if (spec && toPosix(join(dirname(rel), spec)) === 'apps/web/src/input-boot.ts') return true;
+  }
+  return false;
+}
+
 function mightNeedDynamicImportSettled(rel: string, source: string): boolean {
   // `dynamicImportSettled` is checked on comment/string-stripped code later, so a mention that
   // only appears in a comment (e.g. a TODO) does not satisfy the gate.
@@ -600,7 +618,7 @@ function mightNeedDynamicImportSettled(rel: string, source: string): boolean {
     rel.startsWith(WEB_SRC_PREFIX) &&
     rel.endsWith('.test.ts') &&
     !rel.endsWith('.browser.test.ts') &&
-    source.includes('apply')
+    (source.includes('apply') || /startApp|startBareRingView|attachLazyInput/.test(source))
   );
 }
 
@@ -631,7 +649,7 @@ export function flagSourceHasDynamicImport(flagSource: string): boolean {
 }
 
 /**
- * Gate 3: Rejects `apps/web/src/**` Node tests (`*.test.ts`, not `*.browser.test.ts`) that `.apply(`
+ * Gate 3: Rejects `apps/web/src/**` Node tests that trigger boot imports or apply
  * a lazy feature flag whose module issues a dynamic `import(...)`, yet never await
  * `vi.dynamicImportSettled()` (#4662, #4723). `flagHasDynamicImport` receives each imported
  * `apps/web/src/flags/<name>.ts` workspace-relative path and reports whether it lazy-loads code.
@@ -644,6 +662,14 @@ export function checkDynamicImportTeardownInSource(
   if (!mightNeedDynamicImportSettled(rel, source)) return [];
   const code = stripNonCode(source);
   if (/\bdynamicImportSettled\b/.test(code)) return [];
+  const report = (index: number, trigger: string): string[] => [
+    `${rel}:${lineAt(code, index)}: calls ${trigger} but never awaits vi.dynamicImportSettled() (#4662/#4723); add \`afterEach(async () => { await vi.dynamicImportSettled(); })\` so lazy imports settle before Vitest tears the worker down`,
+  ];
+  for (const call of code.matchAll(BOOT_CALL_RE)) {
+    if (call[1] === 'attachLazyInput' && settlesMockedInput(rel, source, code, call.index))
+      continue;
+    return report(call.index, `${call[1]}() which triggers dynamic imports`);
+  }
   APPLY_CALL_RE.lastIndex = 0;
   const applyMatch = APPLY_CALL_RE.exec(code);
   if (!applyMatch) return [];
@@ -654,9 +680,10 @@ export function checkDynamicImportTeardownInSource(
   if (lazyFlags.length === 0) return [];
 
   const names = lazyFlags.map((f) => f.slice(WEB_FLAGS_DIR.length + 1)).join(', ');
-  return [
-    `${rel}:${lineAt(code, applyMatch.index)}: calls .apply( on lazy flag(s) [${names}] whose module issues a dynamic import() but never awaits vi.dynamicImportSettled() (#4662/#4723); add \`afterEach(async () => { await vi.dynamicImportSettled(); })\` so lazy imports settle before Vitest tears the worker down`,
-  ];
+  return report(
+    applyMatch.index,
+    `.apply( on lazy flag(s) [${names}] whose module issues a dynamic import()`,
+  );
 }
 
 /**

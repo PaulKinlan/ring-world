@@ -276,10 +276,14 @@ describe('test-hygiene Gate 3: boot imports', () => {
   });
 
   it('distinguishes mocked input loading from the other imports triggered by app boot', () => {
-    const mock = `vi.mock('./input-boot.ts', () => ({}));`;
+    const mock = `vi.mock('../input-boot.ts', () => ({}));`;
     expect(check(`${mock}\nconst ctrl = attachLazyInput(opts); await ctrl.ready;`)).toEqual([]);
     expect(check(`${mock}\nstartApp(opts);`)).toHaveLength(1);
-    expect(check(`// ${mock}\nattachLazyInput(opts);`)).toHaveLength(1);
+    const attach = 'const ctrl = attachLazyInput(opts);';
+    expect(check(`// ${mock}\n${attach} await ctrl.ready;`)).toHaveLength(1);
+    expect(check(`${mock}\n${attach} await other.ready;`)).toHaveLength(1);
+    expect(check(`${mock}\n${attach} await ctrl.ready; attachLazyInput(opts);`)).toHaveLength(1);
+    expect(check(`${mock}\n{ ${attach} } { ${attach} await ctrl.ready; }`)).toHaveLength(1);
   });
 });
 
