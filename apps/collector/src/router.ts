@@ -384,7 +384,11 @@ export async function route(request: Request, env: Env): Promise<Response> {
   }
   if (pathname.startsWith('/_/')) {
     if (isBlueprintPath(pathname)) return handleBlueprints(request, env);
-    if (pathname === '/_/sidekick/build' || pathname === '/_/sidekick/build/warm') {
+    if (
+      pathname === '/_/sidekick/build' ||
+      pathname === '/_/sidekick/build/warm' ||
+      pathname === '/_/sidekick/build/viewer'
+    ) {
       const { handleBuildBrain } = await import('./build-brain/index.ts');
       return handleBuildBrain(request, env);
     }

@@ -5,8 +5,10 @@
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import type { SidekickController } from '../sidekick/boot.ts';
-import { getBootHostMeta } from '../skeleton/flag-helpers.ts';
+import { flagsOn, getBootHostMeta } from '../skeleton/flag-helpers.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+
+import sidekickBuild from './sidekick-build.ts';
 
 export const SIDEKICK_FLAG = 'sidekick';
 
@@ -62,15 +64,19 @@ const flag: FeatureFlag = {
   turnsOn:
     'On-device AI sidekick drone with voice/text commands, terraforming, HUD panel, and WebMCP tools',
   apply(app) {
-    if (!app.spec) return undefined;
+    if (!app.spec || app.address?.shared) return undefined;
     const simWorker = getBootHostMeta(app)?.getSimWorker?.() ?? null;
-    let stopped = false;
+    const lookup = new AbortController();
     let controller: SidekickController | undefined;
 
     void import('../sidekick/boot.ts').then(
-      ({ attachSidekick }) => {
-        if (stopped) return;
-        controller = attachSidekick(app, { simWorker });
+      async (boot) => {
+        if (lookup.signal.aborted || app.address?.shared) return;
+        const ownerId = flagsOn(app.flags, [sidekickBuild]).length
+          ? await boot.buildOwner(lookup.signal)
+          : undefined;
+        if (lookup.signal.aborted || app.address?.shared) return;
+        controller = boot.attachSidekick(app, ownerId ? { simWorker, ownerId } : { simWorker });
         if (controller.active) publish(app, { controller, simWorker });
       },
       (err: unknown) => {
@@ -79,8 +85,8 @@ const flag: FeatureFlag = {
     );
 
     return () => {
-      if (stopped) return;
-      stopped = true;
+      if (lookup.signal.aborted) return;
+      lookup.abort();
       if (controller && sessions.get(app)?.controller === controller) publish(app, null);
       controller?.stop();
       controller = undefined;
