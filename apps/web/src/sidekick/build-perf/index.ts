@@ -5,13 +5,15 @@ import { mountSidekickJobs } from '../jobs/index.ts';
 import { type RunLayoutScriptOptions, runLayoutScript } from '../sandbox/index.ts';
 import { applyBuildStepStream } from '../stream/index.ts';
 import { assess, build, layout, p95 } from './build.ts';
+import type { FrameSeries } from './host-timing.ts';
 
 const frame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
 
 // Include the frame following the last mutation, even if the producer finishes between paints.
 async function sample(work: (frames: () => number) => Promise<void>) {
   const intervals: number[] = [];
-  let last = await frame();
+  const startMs = await frame();
+  let last = startMs;
   let handle = 0;
   function record(now: number) {
     intervals.push(now - last);
@@ -22,7 +24,7 @@ async function sample(work: (frames: () => number) => Promise<void>) {
   try {
     await work(() => intervals.length);
     await frame();
-    return intervals;
+    return { startMs, intervals };
   } finally {
     cancelAnimationFrame(handle);
   }
@@ -85,7 +87,10 @@ async function stream(bp: Blueprint, flags: string[]) {
   }
 }
 
-export async function runBuildBench(options: Pick<RunLayoutScriptOptions, 'createWorker'> = {}) {
+export async function runBuildBench(
+  options: Pick<RunLayoutScriptOptions, 'createWorker'> = {},
+  trace?: (phases: Record<'idle' | 'stream' | 'sandbox', FrameSeries>) => void,
+) {
   const flags = parseFlags(location.search);
   if (
     !['sidekick', 'sidekick-build'].every(
@@ -142,9 +147,9 @@ export async function runBuildBench(options: Pick<RunLayoutScriptOptions, 'creat
   const samples = {
     tick: sim.ticks,
     validation: [sim.validation],
-    idle,
-    stream: streamed,
-    sandbox,
+    idle: idle.intervals,
+    stream: streamed.intervals,
+    sandbox: sandbox.intervals,
     cold,
     total,
     run: runs,
@@ -157,9 +162,9 @@ export async function runBuildBench(options: Pick<RunLayoutScriptOptions, 'creat
     tick: Math.max(...sim.ticks),
     tickP95: p95(sim.ticks),
     validation: sim.validation,
-    idle: p95(idle),
-    stream: p95(streamed),
-    sandbox: p95(sandbox),
+    idle: p95(idle.intervals),
+    stream: p95(streamed.intervals),
+    sandbox: p95(sandbox.intervals),
     firstTotal: total[0],
     total: p95(total),
     firstCold: cold[0],
@@ -167,6 +172,7 @@ export async function runBuildBench(options: Pick<RunLayoutScriptOptions, 'creat
     run: p95(runs),
   };
   const failures = assess(ms);
+  trace?.({ idle, stream: streamed, sandbox });
   if (failures.length)
     throw new Error(`Over budget: ${failures.join(', ')}; ms: ${JSON.stringify(ms)}`);
   return ms;
