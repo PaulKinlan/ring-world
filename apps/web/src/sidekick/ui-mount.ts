@@ -39,15 +39,21 @@ const RAIL_CSS = `
 .aw-sidekick-rail {
   position: fixed;
   right: 12px;
-  bottom: 72px;
+  --rail-bottom: max(72px, calc(var(--corner-offset, 0px) + 8px));
+  bottom: var(--rail-bottom);
+  max-block-size: calc(100dvh - var(--rail-bottom) - 12px - env(safe-area-inset-top));
   z-index: var(--aw-z-hud-pill, 15);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
-  pointer-events: auto;
+  pointer-events: none;
 }
+.aw-sidekick-rail:has(dialog[open]) { z-index: var(--aw-z-hud-popover, 50); }
 .aw-sidekick-opener {
+  /* Keep the toggle in place above the vehicle strip as the dialog grows upward. */
+  order: 1;
+  pointer-events: auto;
   min-block-size: 44px;
   min-inline-size: 44px;
   padding: 0 14px;
@@ -79,6 +85,31 @@ const RAIL_CSS = `
   font: inherit;
 }
 `;
+
+// The vehicle controls and privacy card share a stack that can mount after the rail.
+function watchHudCorner(host: HTMLElement, rail: HTMLElement, signal: AbortSignal): void {
+  const pending = new MutationObserver(connect);
+  function connect() {
+    const hud = host.querySelector('.aw-ui');
+    const corner = hud?.querySelector('.aw-bottom-right');
+    if (!hud || !corner) return;
+    pending.disconnect();
+    const resize = new ResizeObserver(() => {
+      const viewport = host.ownerDocument.documentElement.clientHeight;
+      const offset = viewport - corner.getBoundingClientRect().top;
+      rail.style.setProperty('--corner-offset', `${Math.ceil(offset)}px`);
+    });
+    // The HUD fills the viewport. In portrait the left stack moves the right stack up.
+    resize.observe(hud);
+    resize.observe(corner);
+    const lower = hud.querySelector('.aw-bottom-left');
+    if (lower) resize.observe(lower);
+    signal.addEventListener('abort', () => resize.disconnect());
+  }
+  pending.observe(host, { childList: true, subtree: true });
+  signal.addEventListener('abort', () => pending.disconnect());
+  connect();
+}
 
 /** Mounts the DOM rail, HUD dialog, text command form, voice PTT, and direct commands (or headless commands in Node). */
 export function mountSidekickUi(options: SidekickUiMountOptions): SidekickUiMount {
@@ -115,6 +146,7 @@ export function mountSidekickUi(options: SidekickUiMountOptions): SidekickUiMoun
   openerBtn.textContent = 'Sidekick';
   railEl.append(openerBtn);
   hostParent.append(styleEl, railEl);
+  watchHudCorner(hostParent, railEl, domAbort.signal);
 
   const panel = mountSidekickPanel({
     rail: railEl,

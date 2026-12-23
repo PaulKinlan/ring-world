@@ -37,7 +37,7 @@ dialog.aw-sidekick {
 .aw-sidekick p[dir] { white-space: pre-wrap; }
 .aw-sidekick label { border-block-start: 1px solid var(--aw-line, #46505f); padding-block-start: .6em; font-weight: 600; }
 .aw-sidekick label + p { color: var(--aw-dim, #c3ccdc); }
-.aw-sidekick input { flex: none; inline-size: 1.25em; block-size: 1.25em; accent-color: var(--aw-accent, #ffc872); }
+.aw-sidekick input[type="checkbox"] { flex: none; inline-size: 1.25em; block-size: 1.25em; accent-color: var(--aw-accent, #ffc872); }
 dialog.aw-sidekick :is(label,button) { min-block-size: 44px; }
 dialog.aw-sidekick button {
   font: inherit; padding: .45em .8em; max-inline-size: 100%; white-space: normal;
