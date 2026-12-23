@@ -4,6 +4,7 @@
 import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, setText } from '../../dom.ts';
 import type { Panel, PanelInstance } from '../../types.ts';
+import { createStationRenderer, type StationFilter } from './stations.ts';
 import { renderTransitRouteSvg } from './svg.ts';
 import {
   formatTransitDistanceKm,
@@ -21,8 +22,6 @@ import {
   type UiTransitRoutePreview,
   type UiTransitStation,
 } from './types.ts';
-
-type StationFilter = 'all' | 'unlocked' | 'hubs';
 
 const STYLE_ID = 'aw-transit-ride-style';
 
@@ -590,7 +589,6 @@ export function mountTransitRidePanel(
   let destroyed = false;
   let filter: StationFilter = 'all';
   let selectedStationId: string | null = null;
-  let stationKey = '';
   let previewKey = '';
   let lastDetail: TransitRidePanelDetail | null = null;
   let lastAnnouncedKey = '';
@@ -962,70 +960,15 @@ export function mountTransitRidePanel(
     );
   }
 
-  function renderStations(stations: readonly UiTransitStation[]): void {
-    if (!stationListEl) return;
-    const visible = stations.filter((s) => {
-      if (filter === 'unlocked') return s.unlocked;
-      if (filter === 'hubs') return s.kind === 'rim-terminal' || s.kind === 'surface-hub';
-      return true;
-    });
-
-    // Keep focused buttons in place when only the route or ride telemetry changes.
-    const key = JSON.stringify([
-      filter,
-      selectedStationId,
-      visible.map((s) => [
-        s.id,
-        s.name,
-        s.unlocked,
-        s.kind,
-        s.direction,
-        formatTransitDistanceKm(s.distanceKm),
-        s.segmentState,
-      ]),
-    ]);
-    if (key === stationKey) return;
-    stationKey = key;
-    stationListEl.replaceChildren();
-    for (const s of visible) {
-      const isSelected = selectedStationId === s.id;
-      const statusText = s.unlocked ? 'Unlocked' : 'Locked';
-      const dirText = s.direction === 'spinward' ? 'Spinward' : 'Anti-Spinward';
-      const btn = h(
-        'button',
-        {
-          type: 'button',
-          class: 'aw-transit-station-btn',
-          'data-station-id': s.id,
-          'aria-pressed': isSelected ? 'true' : 'false',
-        },
-        h(
-          'div',
-          { class: 'aw-transit-station-top' },
-          h('span', undefined, s.name),
-          h('span', undefined, statusText),
-        ),
-        h(
-          'div',
-          { class: 'aw-transit-station-meta' },
-          h('span', undefined, UI_TRANSIT_STATION_KIND_LABELS[s.kind]),
-          h('span', undefined, dirText),
-          h('span', undefined, formatTransitDistanceKm(s.distanceKm)),
-          h('span', undefined, UI_TRANSIT_SEGMENT_STATE_LABELS[s.segmentState]),
-        ),
-      ) as HTMLButtonElement;
-      btn.addEventListener('click', () => {
-        if (destroyed) return;
-        selectedStationId = s.id;
-        emitAction({ action: 'select-station', stationId: s.id });
-        if (lastDetail) renderStationsAndPreview(lastDetail);
-      });
-      stationListEl.appendChild(h('div', { class: 'aw-transit-station-row' }, btn));
-    }
-  }
+  const renderStations = createStationRenderer((stationId) => {
+    if (destroyed) return;
+    selectedStationId = stationId;
+    emitAction({ action: 'select-station', stationId });
+    if (lastDetail && dialog?.open) renderStationsAndPreview(lastDetail);
+  });
 
   function renderStationsAndPreview(detail: TransitRidePanelDetail): void {
-    if (!previewSvg || !previewStatsEl || !boardBtn || !repairBtn) return;
+    if (!stationListEl || !previewSvg || !previewStatsEl || !boardBtn || !repairBtn) return;
     const stations = detail.stations ?? [];
     if (subtitleEl) {
       const unlocked = stations.filter((s) => s.unlocked).length;
@@ -1036,7 +979,7 @@ export function mountTransitRidePanel(
     }
     const selected = findSelectedStation(detail);
     selectedStationId = selected?.id ?? null;
-    renderStations(stations);
+    renderStations(stationListEl, stations, filter, selectedStationId);
     const preview: UiTransitRoutePreview | null =
       detail.routePreview && (!selected || detail.routePreview.toId === selected.id)
         ? detail.routePreview
