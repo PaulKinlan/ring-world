@@ -677,11 +677,29 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     deliver({ __arcwardSidekickPlace: true, op: 'name', name: 'camp', pos: site });
     deliver({ ...build, step: { ...build.step, at: site } });
     expect(states()).toEqual([]);
-    return { deliver, posted, states, build, world, address, job, site, spec };
+    const batches = () =>
+      posted.filter((m) => (m as { type: string }).type === '__arcwardSidekickParts');
+    return { deliver, posted, states, batches, build, world, address, job, site, spec };
   }
 
+  it('publishes only committed geometry, before completion, and clears on undo', async () => {
+    const { deliver, posted, batches, build, world, address, spec } = await buildWorker();
+    deliver(build);
+    vi.advanceTimersByTime(50);
+    expect(batches()).toEqual([]);
+    vi.advanceTimersByTime(400);
+    const parts = structuredClone(getBuildingLog(world).parts);
+    expect(parts).toHaveLength(1);
+    expect(batches()).toMatchObject([{ ...address, ringKey: ringKey(spec), parts }]);
+    expect(posted.indexOf(batches()[0])).toBeLessThan(
+      posted.findIndex((m) => (m as { phase?: string }).phase === 'done'),
+    );
+    deliver({ v: 1, type: 'sidekickUndo', ...address, taskId: build.job.id });
+    expect(batches()).toMatchObject([{ parts }, { parts: [] }]);
+  });
+
   it('flies, builds and stops on worker ticks, discarding stale commands and jobs', async () => {
-    const { deliver, posted, states, build, world, address, job } = await buildWorker();
+    const { deliver, posted, states, batches, build, world, address, job } = await buildWorker();
     deliver(build);
     expect(states()).toMatchObject([{ ...job, phase: 'waiting' }]);
     vi.advanceTimersByTime(50);
@@ -716,6 +734,7 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     deliver(build);
     vi.advanceTimersByTime(100);
     expect(states()).toEqual(before);
+    expect(batches().at(-1)).toMatchObject({ ...address, parts: [] });
     expect(getBuildingLog(world).ops).toHaveLength(1);
   });
 
@@ -746,7 +765,8 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
   });
 
   it('uses live selection for modify and drops the old queue on ring change', async () => {
-    const { deliver, states, build, world, address, job, site, spec } = await buildWorker();
+    const { deliver, states, batches, build, world, address, job, site, spec } =
+      await buildWorker();
     deliver(build);
     vi.advanceTimersByTime(450);
     teleport(world, { ...site, s: 2, h: site.h + 1.5 }, [0, 0]);
@@ -762,18 +782,23 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     });
     vi.advanceTimersByTime(50);
     expect(states().at(-1)).toMatchObject({ id: 'raise', phase: 'done' });
+    expect(getBuildingLog(world).parts).toHaveLength(2);
+    expect(batches().at(-1)).toMatchObject({ parts: getBuildingLog(world).parts });
     deliver({ ...modify, job: { ...job, id: 'again' } });
     const before = states();
     deliver({ v: 1, type: 'setRing', spec: { ...spec }, spawn: site, look: [0, 0] });
     deliver({ v: 1, type: 'sidekickSpawn', ...address });
     vi.advanceTimersByTime(100);
     expect(states()).toEqual(before);
+    expect(batches().at(-1)).toMatchObject({ parts: [] });
     deliver(modify);
     expect(states().at(-1)).toMatchObject({ phase: 'failed', reason: 'unknown-instance' });
   });
 
   it('requires live shared permissions and respects the agent burst across ticks', async () => {
-    const { deliver, states, build, world, address, job } = await buildWorker(['shared-edits']);
+    const { deliver, states, batches, build, world, address, job } = await buildWorker([
+      'shared-edits',
+    ]);
     deliver(build);
     vi.advanceTimersByTime(450);
     expect(states().at(-1)).toMatchObject({ phase: 'failed', reason: 'claimed' });
@@ -796,6 +821,7 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     expect(states().at(-1)).toMatchObject({ id: 'block', phase: 'stopped', partsPlaced: 8 });
     vi.advanceTimersByTime(1100);
     expect(getBuildingLog(world).ops).toHaveLength(8);
+    expect(batches().at(-1)).toMatchObject({ parts: getBuildingLog(world).parts });
   });
 
   it('round-trips @selected through the sidekick worker with owner/ring isolation and no new edit authority (#7298)', async () => {

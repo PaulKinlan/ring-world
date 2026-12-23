@@ -146,6 +146,7 @@ export function loadWorkerOptionalModules(
   getPendingSidekickSession: () => TrustedSidekickSession | null,
   canApply: () => boolean,
   finishStart: (r: Running) => void,
+  postParts: (message: unknown) => void,
 ): void {
   const systemLoads = pendingLazy.map((entry) =>
     Promise.resolve()
@@ -210,7 +211,7 @@ export function loadWorkerOptionalModules(
         }
       }
       if (sidekickMod) {
-        const bridge = sidekickMod.createSidekickWorkerBridge();
+        const bridge = sidekickMod.createSidekickWorkerBridge({ postParts });
         currentRun.sidekickBridge = bridge;
         if (currentRun.world.ring) bridge.onRingChanged(currentRun.world);
         const pendingSession = getPendingSidekickSession();

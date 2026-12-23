@@ -9,6 +9,7 @@ import {
   type SimToMain,
 } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
+import { getBuildingLog } from './building/system.ts';
 import type { World } from './core/types.ts';
 import {
   normalizeTrustedSidekickSession,
@@ -38,6 +39,7 @@ type RefsResolvedReply = Extract<SimToMain, { type: 'refsResolved' }>;
 
 export interface SidekickWorkerBridgeOptions {
   readonly resolverOptions?: RefResolverOptions;
+  readonly postParts?: (message: unknown) => void;
 }
 
 interface SidekickPlacesReply {
@@ -62,13 +64,6 @@ interface SidekickWorkerBridge {
   dispose(world: World): void;
 }
 
-function undoBuild(world: World, ownerId: string, sidekick: string, jobId: string) {
-  if (!getSidekickBuildJobState(world, jobId)) return undefined;
-  const result = undoWorldSidekickBuildJob(world, { ownerId, sidekick, jobId });
-  world.outbox.push(...drainSidekickBuildStates(world));
-  return result.ok;
-}
-
 /** Creates one isolated sidekick + ref-resolver controller bound to a single sim worker run. */
 export function createSidekickWorkerBridge(
   options: SidekickWorkerBridgeOptions = {},
@@ -77,7 +72,20 @@ export function createSidekickWorkerBridge(
   let trusted: TrustedSidekickSession | null = null;
   let resolver: ReturnType<typeof createRefResolver> | null = null;
 
+  let publishParts: ((clear?: boolean) => void) | undefined;
+
+  function undoBuild(world: World, ownerId: string, sidekick: string, jobId: string) {
+    if (!getSidekickBuildJobState(world, jobId)) return undefined;
+    const result = undoWorldSidekickBuildJob(world, { ownerId, sidekick, jobId });
+    // Rollback can restore removed parts without emitting a placement receipt.
+    if (result.ok) publishParts?.();
+    world.outbox.push(...drainSidekickBuildStates(world));
+    return result.ok;
+  }
+
   function rebind(world: World): void {
+    publishParts?.(true);
+    publishParts = undefined;
     if (!world.flags.has('sidekick') || !world.ring || !trusted || !resolver) {
       bindSidekick(world, null);
       bindSidekickBuild(world, null);
@@ -107,6 +115,30 @@ export function createSidekickWorkerBridge(
           }
         : {}),
     });
+    if (building && options.postParts && isFullRingSpec(world.ring)) {
+      const log = getBuildingLog(world);
+      // IDs increase across rollback. Exclude older sessions even for the same owner.
+      const firstId = log.nextId;
+      const prefix = `agent:sidekick:${bound.ownerId}:`;
+      const key = ringKey(world.ring);
+      let visible = false;
+      publishParts = (clear) => {
+        const parts = clear
+          ? []
+          : log.parts.filter(
+              (p) => p.id >= firstId && p.authorKind === 'agent' && p.author?.startsWith(prefix),
+            );
+        if (!visible && parts.length === 0) return;
+        visible = parts.length > 0;
+        options.postParts?.({
+          v: 1,
+          type: '__arcwardSidekickParts',
+          ...bound,
+          ringKey: key,
+          parts,
+        });
+      };
+    }
     // Keep the build runtime in this lazy worker module, not the shared entity chunk.
     bindSidekick(
       world,
@@ -118,6 +150,7 @@ export function createSidekickWorkerBridge(
             const pose = { pos: motion.pos, grounded: motion.mode === 'walk' };
             const result = stepWorldSidekickBuild(world, dt, pose);
             if (result.phase === 'idle') return 'idle';
+            if (result.statesEmitted.some((state) => state.receipt)) publishParts?.();
             motion.applyBuildPose(pose.pos, pose.grounded);
             world.outbox.push(...drainSidekickBuildStates(world));
             return result.activeJobId ? 'running' : 'finished';
