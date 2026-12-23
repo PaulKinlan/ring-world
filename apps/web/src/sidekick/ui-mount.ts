@@ -39,7 +39,9 @@ const RAIL_CSS = `
 .aw-sidekick-rail {
   position: fixed;
   right: 12px;
-  bottom: 72px;
+  --rail-bottom: max(72px, calc(var(--corner-height, 0px) + 20px + env(safe-area-inset-bottom)));
+  bottom: var(--rail-bottom);
+  max-block-size: calc(100dvh - var(--rail-bottom) - 12px - env(safe-area-inset-top));
   z-index: var(--aw-z-hud-pill, 15);
   display: flex;
   flex-direction: column;
@@ -47,6 +49,7 @@ const RAIL_CSS = `
   gap: 8px;
   pointer-events: auto;
 }
+.aw-sidekick-rail:has(dialog[open]) { z-index: var(--aw-z-hud-popover, 50); }
 .aw-sidekick-opener {
   min-block-size: 44px;
   min-inline-size: 44px;
@@ -79,6 +82,27 @@ const RAIL_CSS = `
   font: inherit;
 }
 `;
+
+// The vehicle controls and privacy card share a stack that can mount after the rail.
+function watchHudCorner(host: HTMLElement, rail: HTMLElement, signal: AbortSignal): void {
+  const resize = new ResizeObserver(([entry]) => {
+    if (entry)
+      rail.style.setProperty('--corner-height', `${Math.ceil(entry.contentRect.height)}px`);
+  });
+  const pending = new MutationObserver(connect);
+  function connect() {
+    const corner = host.querySelector('.aw-ui .aw-bottom-right');
+    if (!corner) return;
+    pending.disconnect();
+    resize.observe(corner);
+  }
+  pending.observe(host, { childList: true, subtree: true });
+  connect();
+  signal.addEventListener('abort', () => {
+    pending.disconnect();
+    resize.disconnect();
+  });
+}
 
 /** Mounts the DOM rail, HUD dialog, text command form, voice PTT, and direct commands (or headless commands in Node). */
 export function mountSidekickUi(options: SidekickUiMountOptions): SidekickUiMount {
@@ -115,6 +139,7 @@ export function mountSidekickUi(options: SidekickUiMountOptions): SidekickUiMoun
   openerBtn.textContent = 'Sidekick';
   railEl.append(openerBtn);
   hostParent.append(styleEl, railEl);
+  watchHudCorner(hostParent, railEl, domAbort.signal);
 
   const panel = mountSidekickPanel({
     rail: railEl,

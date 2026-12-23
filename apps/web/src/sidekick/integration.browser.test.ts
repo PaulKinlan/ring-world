@@ -139,6 +139,16 @@ describe('?flags=sidekick end-to-end browser flow (#4881)', () => {
     const panel = ctrl.getPanelElement();
     expect(opener).not.toBeNull();
     expect(panel).not.toBeNull();
+    // The play HUD can mount after the flag, then grow when the privacy card appears.
+    const hud = document.createElement('div');
+    hud.className = 'aw-ui';
+    hud.style.cssText = 'position:fixed;inset:0;z-index:30;pointer-events:none';
+    const corner = document.createElement('div');
+    corner.className = 'aw-area aw-bottom-right';
+    corner.style.cssText =
+      'position:absolute;bottom:12px;right:12px;width:300px;height:120px;pointer-events:auto';
+    hud.append(corner);
+    root.append(hud);
     opener?.click();
     expect(panel?.open).toBe(true);
 
@@ -147,7 +157,21 @@ describe('?flags=sidekick end-to-end browser flow (#4881)', () => {
     const form = panel?.querySelector<HTMLFormElement>('form.aw-sidekick-form');
     expect(input).not.toBeNull();
     expect(form).not.toBeNull();
-    if (input) input.value = 'flatten this area';
+    if (!input || !panel || !opener) throw new Error('Missing Sidekick controls');
+    expect(input.offsetWidth).toBeGreaterThan(150);
+    for (const height of ['120px', '40vh']) {
+      corner.style.height = height;
+      await vi.waitFor(() => {
+        expect(panel.getBoundingClientRect().bottom).toBeLessThan(
+          corner.getBoundingClientRect().top,
+        );
+        expect(opener.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+      });
+    }
+    input.scrollIntoView({ block: 'nearest' });
+    const box = input.getBoundingClientRect();
+    expect(document.elementFromPoint(box.left + 10, box.top + 10)).toBe(input);
+    input.value = 'flatten this area';
     form?.requestSubmit();
 
     // Answer resolveRefs from sim
