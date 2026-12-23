@@ -2,7 +2,7 @@
 type Param = string | number;
 
 export const PLAYERS_PARAM_DOC =
-  "1: leave out automated sessions (navigator.webdriver or Android with 64+ logical processors) and sessions on a software GPU (SwiftShader, llvmpipe, fallback adapter), i.e. agents' test runs; perf/counts/frames then read D1 (not perf groupBy, perf/center or capabilities)";
+  "1: leave out automated sessions (navigator.webdriver, high-concurrency Android or platformless boots, small local navigations) and sessions on a software GPU (SwiftShader, llvmpipe, fallback adapter), i.e. agents' test runs; perf/counts/frames then read D1 (not perf groupBy, perf/center or capabilities)";
 
 export function parsePlayers(v: string | null, Bad: new (m: string) => Error): boolean {
   if (v === null || v === '' || v === '0' || v === 'false') return false;
@@ -14,7 +14,8 @@ export function parsePlayers(v: string | null, Bad: new (m: string) => Error): b
 const PLAYERS_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 /**
  * Sessions that are not real players: driven by automation (`obs.start` `automated`,
- * from `navigator.webdriver`), Android probes (64+ logical processors), or sessions
+ * from `navigator.webdriver`), likely probes (high-concurrency boots without a platform
+ * or on Android, or small local navigations), or sessions
  * drawn on a software GPU (SwiftShader, llvmpipe, a
  * fallback adapter), as agents' headless test runs are. One `?` bound to the lower
  * time bound. The software-GPU rule also covers sessions from before `automated` existed.
