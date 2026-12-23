@@ -6,6 +6,10 @@ import { runBuildBench, sampleWorkers } from './index.ts';
 it('gives pending frames a task boundary before each launch and waits for each reply', async () => {
   const events: string[] = [];
   let frames = 0;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    events.push('frame');
+    callback(0);
+  });
   vi.stubGlobal('scheduler', { yield: async () => events.push('yield') });
   try {
     const dispatch = await sampleWorkers(
@@ -17,7 +21,7 @@ it('gives pending frames a task boundary before each launch and waits for each r
         events.push('reply');
       },
     );
-    expect(events).toEqual(['yield', 'launch', 'reply', 'yield', 'launch', 'reply']);
+    expect(events).toEqual(['yield', 'launch', 'reply', 'frame', 'yield', 'launch', 'reply']);
     expect(dispatch).toHaveLength(2);
     expect(dispatch.every(Number.isFinite)).toBe(true);
   } finally {

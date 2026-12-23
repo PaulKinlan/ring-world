@@ -34,6 +34,9 @@ async function sample(work: (frames: () => number) => Promise<void>, lag?: numbe
 export async function sampleWorkers(frames: () => number, launch: () => Promise<void>) {
   const dispatch: number[] = [];
   do {
+    // sample() already starts us at a frame boundary. Let the frame containing
+    // each reply finish before dispatching another cold worker.
+    if (dispatch.length) await frame();
     const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
     await (scheduler?.yield?.() ?? new Promise<void>((resolve) => setTimeout(resolve, 0)));
     const start = performance.now();
