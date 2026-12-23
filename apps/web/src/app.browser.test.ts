@@ -378,6 +378,7 @@ describe('startApp', () => {
       a.setQualityPreset?.('medium', { persist: false });
       expect(e.urls.at(-1)).toBe('/r/amber-hollow');
       expect(a.learnedDpr).toBeUndefined();
+      expect(a.backingSize.automatic).toBe(true);
       expect(localStorage.getItem(manual)).toBeNull();
     } finally {
       [key, manual].forEach((k, i) => {

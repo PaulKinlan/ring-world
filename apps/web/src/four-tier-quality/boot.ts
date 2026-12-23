@@ -9,15 +9,17 @@ import {
   detectDefaultQualityPreset,
   loadSavedQualityPreset,
   parseQualityPresetParam,
-  parseTierHeavyRecord,
-  probeWebGpuAdapterInfo,
   type QualityPreset,
   type QualityPresetStorageLike,
   readBrowserSmartQualityEnv,
   rememberAutomaticQuality,
-  shouldStepDownPresetOnTierHeavy,
   type WebGpuAdapterProbeInfo,
 } from '../quality.ts';
+import {
+  parseTierHeavyRecord,
+  probeWebGpuAdapterInfo,
+  shouldStepDownPresetOnTierHeavy,
+} from './runtime.ts';
 
 export const AUTO_DOWNSHIFT_COOLDOWN_MS = 3_000;
 export const AUTO_DOWNSHIFT_EVENT = 'quality.auto-downshift';

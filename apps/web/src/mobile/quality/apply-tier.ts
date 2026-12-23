@@ -10,13 +10,15 @@ import {
 import type { Sink } from '@arcward/obs';
 import type { App, AppOptions } from '../../app.ts';
 import {
+  parseTierHeavyRecord,
+  RENDER_DYNRES_EVENT,
+  shouldEngageLowTierGovernor,
+} from '../../four-tier-quality/runtime.ts';
+import {
   effectiveDpr,
   loadSavedQualityPreset,
   parseQualityPresetParam,
-  parseTierHeavyRecord,
-  RENDER_DYNRES_EVENT,
   rememberAutomaticQuality,
-  shouldEngageLowTierGovernor,
 } from '../../quality.ts';
 import {
   refreshFromIntervals,
