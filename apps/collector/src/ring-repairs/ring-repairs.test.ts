@@ -529,6 +529,14 @@ describe('collector-ring-repairs (#4937)', () => {
     const url = 'https://arcward.app/r/amber-hollow/repairs/events?class=small';
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
+      const ac = new AbortController();
+      const aborted = await handleRingRepairs(new Request(url, { signal: ac.signal }), env);
+      ac.abort();
+      expect(await aborted.text()).toContain('event: snapshot');
+      expect(vi.getTimerCount()).toBe(0);
+      const cancelled = await handleRingRepairs(new Request(url), env);
+      await cancelled.body?.cancel();
+      expect(vi.getTimerCount()).toBe(0);
       const first = await complete(0);
       const live = await handleRingRepairs(new Request(url), env);
       vi.advanceTimersByTime(299_999);
