@@ -4,13 +4,16 @@ import { linkBootPortsToApp } from '../skeleton/flag-helpers.ts';
 import flag, { subscribeSidekick } from './sidekick.ts';
 
 const attach = vi.hoisted(() => vi.fn());
-vi.mock('../sidekick/boot.ts', () => ({ attachSidekick: attach }));
+vi.mock('../sidekick/boot.ts', async () => ({
+  attachSidekick: attach,
+  ...(await import('../sidekick/viewer.ts')),
+}));
 
 afterEach(() => vi.unstubAllGlobals());
 
 const ownerId = `p_${'a'.repeat(32)}`;
 function buildApp(shared = false) {
-  return { spec: {}, address: { shared }, flags: ['sidekick', 'sidekick-build'] } as App;
+  return { spec: {}, address: { shared }, flags: ['sidekick', 'sidekick-build'] } as unknown as App;
 }
 
 it('publishes only the verified build controller, with the same owner after reload', async () => {
@@ -22,10 +25,13 @@ it('publishes only the verified build controller, with the same owner after relo
     stop: vi.fn(),
   }));
   for (const app of [buildApp(), buildApp()]) {
-    const published = Promise.withResolvers<string | null>();
-    subscribeSidekick(app, (session) => published.resolve(session?.controller.ownerId ?? null));
+    const published = vi.fn();
+    subscribeSidekick(app, published);
     const stop = flag.apply?.(app);
-    expect(await published.promise).toBe(ownerId);
+    await vi.dynamicImportSettled();
+    expect(published).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ controller: expect.objectContaining({ ownerId }) }),
+    );
     stop?.();
   }
   expect(fetch).toHaveBeenCalledTimes(2);
@@ -42,19 +48,22 @@ it('publishes only the verified build controller, with the same owner after relo
 it('never attaches after teardown or a switch to shared during lookup', async () => {
   attach.mockReset();
   for (const dispose of [true, false]) {
-    const pending = Promise.withResolvers<Response>();
-    const started = Promise.withResolvers<AbortSignal>();
-    vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
-      if (init.signal) started.resolve(init.signal);
-      return pending.promise;
-    });
+    let finish!: (response: Response) => void;
+    const fetch = vi.fn(
+      (_url: string, _init: RequestInit) =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    vi.stubGlobal('fetch', fetch);
     const app = buildApp();
     const stop = flag.apply?.(app);
-    const signal = await started.promise;
+    await vi.dynamicImportSettled();
+    const signal = fetch.mock.calls[0]?.[1].signal;
     if (dispose) stop?.();
     else Object.assign(app.address, { shared: true });
-    expect(signal.aborted).toBe(dispose);
-    pending.resolve(Response.json({ ownerId }));
+    expect(signal?.aborted).toBe(dispose);
+    finish(Response.json({ ownerId }));
     await vi.dynamicImportSettled();
     stop?.();
   }

@@ -1,6 +1,6 @@
 import type { BuildStep } from '@arcward/core';
 import type { Env } from '../env.ts';
-import { viewer } from '../identity/world.ts';
+import { viewer, withWorldActor } from '../identity/world.ts';
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
 import { worldDb } from '../lib/d1.ts';
 import {
@@ -25,14 +25,26 @@ function soloPage(request: Request, origin: string) {
   return page.origin === origin && page.pathname.startsWith('/r/');
 }
 
+async function buildLimit(request: Request, env: Env, owner: string) {
+  const now = Date.now();
+  const ip = clientIpRateKey(request);
+  return checkDualRateLimit({
+    identityMemory: tokenBucketQuota(identities, owner, now),
+    ipMemory: tokenBucketQuota(ips, ip, now),
+    identityBinding: { binding: env.RL_WORLD_WRITE_ID, key: `build:${owner}` },
+    ipBinding: { binding: env.RL_WORLD_WRITE_IP, key: `build:${ip}` },
+  });
+}
+
 export async function handleBuildBrain(
   request: Request,
   env: Env & { BUILD_BRAIN_API_KEY?: string },
 ): Promise<Response> {
   const url = new URL(request.url);
   const warm = url.pathname === `${path}/warm`;
+  const bootstrap = url.pathname === `${path}/viewer`;
   if (
-    (!warm && url.pathname !== path) ||
+    (!bootstrap && !warm && url.pathname !== path) ||
     !url.searchParams.get('flags')?.split(',').includes('sidekick-build')
   )
     return json({ error: 'not_found' }, 404);
@@ -47,17 +59,17 @@ export async function handleBuildBrain(
     request.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json'
   )
     return json({ error: 'json_required' }, 415);
+  // Only bootstrap may mint an identity. Warm and plan require the cookie on the request.
+  if (bootstrap) {
+    return withWorldActor(request, env, async ({ authorId }) => {
+      const limit = await buildLimit(request, env, authorId);
+      return limit.allowed ? json({ ownerId: authorId }) : json({ error: 'rate_limit' }, 429);
+    });
+  }
   const owner = await viewer(request, env);
   if (!owner) return json({ error: 'owner_required' }, 401);
   if (!env.BUILD_BRAIN_API_KEY) return json({ error: 'unavailable' }, 503);
-  const now = Date.now();
-  const ip = clientIpRateKey(request);
-  const limit = await checkDualRateLimit({
-    identityMemory: tokenBucketQuota(identities, owner, now),
-    ipMemory: tokenBucketQuota(ips, ip, now),
-    identityBinding: { binding: env.RL_WORLD_WRITE_ID, key: `build:${owner}` },
-    ipBinding: { binding: env.RL_WORLD_WRITE_IP, key: `build:${ip}` },
-  });
+  const limit = await buildLimit(request, env, owner);
   if (!limit.allowed) return json({ error: 'rate_limit' }, 429);
   let raw: Record<string, unknown>;
   try {
