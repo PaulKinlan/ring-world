@@ -5,7 +5,7 @@
 // How it decides. GPU times arrive as samples (the frame loop's timestamp queries time
 // one frame in four and report a frame or two late). At most once per `intervalFrames`
 // (30) it looks at the samples gathered at the current scale:
-//   - most of them over the budget (the 40th percentile is over): one step down;
+//   - p40 over budget: step down, predicting the affordable pixel count above 1.5x;
 //   - nearly all of them far enough under it that one step up is *predicted* to still be
 //     under (the 75th percentile, scaled by the pixel count, is below `upAt`): one step up.
 // Two things keep it from oscillating.
@@ -39,8 +39,7 @@ export interface DynResStepInfo {
 }
 
 /**
- * Payload delivered to `DynResOptions.onFloorOverBudget` after `floorStreakToNotify` consecutive
- * decisions at `min` scale remain over budget (#4573).
+ * Floor overload after consecutive slow decisions or a severe cut with little GPU relief.
  */
 export interface DynResFloorInfo {
   readonly tier: string;
@@ -133,6 +132,7 @@ export class DynamicResolution {
   #gpuSeen = false;
   #lastStat = 0;
   #floorOverStreak = 0;
+  #beforeJumpMs = 0;
   #floorNotified = false;
   #fallbackCleanIntervals = 0;
   #fallbackHoldIntervals = FALLBACK_UP_MIN_INTERVALS;
@@ -272,6 +272,7 @@ export class DynamicResolution {
       if (typical > this.budgetMs * this.#downAt) {
         this.#handleOverBudget(typical);
       } else {
+        this.#beforeJumpMs = 0;
         this.#floorOverStreak = 0;
         this.#floorNotified = false;
         if (this.#index < this.#top) {
@@ -314,6 +315,7 @@ export class DynamicResolution {
   /** Goes to `scale` (default: the top) and starts measuring again: a quality or output size change. */
   reset(scale: number = this.max): void {
     this.#index = this.#indexOf(scale);
+    this.#beforeJumpMs = 0;
     this.#sinceStep = 0;
     this.#floorOverStreak = 0;
     this.#floorNotified = false;
@@ -330,6 +332,7 @@ export class DynamicResolution {
   setBudgetMs(budgetMs: number): void {
     if (!Number.isFinite(budgetMs) || !(budgetMs > 0) || this.budgetMs === budgetMs) return;
     this.budgetMs = budgetMs;
+    this.#beforeJumpMs = 0;
     this.#floorOverStreak = 0;
     this.#floorNotified = false;
   }
@@ -345,10 +348,20 @@ export class DynamicResolution {
   }
 
   #handleOverBudget(statMs: number): void {
+    // Compare only adjacent, settled GPU windows. A large pixel cut saving less
+    // than 10% points to output or fixed cost rather than internal shading.
+    const ineffective = this.#beforeJumpMs > 0 && statMs >= 0.9 * this.#beforeJumpMs;
+    this.#beforeJumpMs = 0;
     if (this.#index > 0) {
       this.#floorOverStreak = 0;
       this.#floorNotified = false;
-      this.#stepTo(this.#index - 1, statMs);
+      let target = this.#index - 1;
+      if (this.#gpuSeen && statMs > this.budgetMs * 1.5) {
+        const predicted = this.scale * Math.sqrt(this.budgetMs / statMs);
+        target = ineffective ? 0 : Math.min(target, this.#indexOf(predicted));
+        if (this.#scaleAt(target) <= 0.85 * this.scale) this.#beforeJumpMs = statMs;
+      }
+      this.#stepTo(target, statMs);
       return;
     }
     // Wait a full `intervalFrames` before the next floor decision and clear stale slow samples
@@ -356,7 +369,10 @@ export class DynamicResolution {
     this.#sinceStep = 0;
     if (!this.#gpuSeen) this.#clear();
     this.#floorOverStreak++;
-    if (!this.#floorNotified && this.#floorOverStreak >= this.#floorStreakToNotify) {
+    if (
+      !this.#floorNotified &&
+      (ineffective || this.#floorOverStreak >= this.#floorStreakToNotify)
+    ) {
       this.#floorNotified = true;
       const cb = this.#onFloorOverBudget;
       if (cb) {
