@@ -1,7 +1,46 @@
 import { BUDGET_BUILDING_TICK_MS } from '@arcward/sim';
 import { expect, it, vi } from 'vitest';
 import { assess, build, layout, p95 } from './build.ts';
-import { runBuildBench } from './index.ts';
+import { runBuildBench, sampleWorkers } from './index.ts';
+
+it('gives pending frames a task boundary before each launch and waits for each reply', async () => {
+  const events: string[] = [];
+  let frames = 0;
+  vi.stubGlobal('scheduler', { yield: async () => events.push('yield') });
+  try {
+    const dispatch = await sampleWorkers(
+      () => frames,
+      async () => {
+        events.push('launch');
+        await Promise.resolve();
+        frames += 64;
+        events.push('reply');
+      },
+    );
+    expect(events).toEqual(['yield', 'launch', 'reply', 'yield', 'launch', 'reply']);
+    expect(dispatch).toHaveLength(2);
+    expect(dispatch.every(Number.isFinite)).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('defers worker construction to a timer task without the scheduling API', async () => {
+  vi.stubGlobal('scheduler', undefined);
+  vi.useFakeTimers();
+  try {
+    const launch = vi.fn(async () => {});
+    const sampling = sampleWorkers(() => 65, launch);
+    await Promise.resolve();
+    expect(launch).not.toHaveBeenCalled();
+    await vi.runAllTimersAsync();
+    await sampling;
+    expect(launch).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
 
 it('refuses to start without both flags or with an explicit opt-out', async () => {
   try {

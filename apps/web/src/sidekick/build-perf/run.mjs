@@ -28,6 +28,9 @@ const config = {
   preview: {
     host: '127.0.0.1',
     headers: {
+      // The build is fixed for this fresh browser context. Match deployed asset
+      // caching so each new worker need not revalidate its modules and Wasm.
+      'Cache-Control': 'private, max-age=3600, immutable',
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'require-corp',
     },
