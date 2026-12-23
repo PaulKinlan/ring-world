@@ -12,9 +12,9 @@ import { A11Y_SETTINGS_CHANGE_EVENT, AUDIO_SOUNDSCAPE_CUE_EVENT } from '@arcward
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_A11Y_SETTINGS_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
-import * as sidekickFlag from '../flags/sidekick.ts';
 import { registerSharedEditsHost } from '../shared-edits/player-tools.ts';
 import { SHARED_EDITS_DELTA_EVENT } from '../shared-edits/types.ts';
+import { linkBootPortsToApp } from '../skeleton/flag-helpers.ts';
 import {
   computeBuildingAcoustics,
   computeBuildingPartPan,
@@ -737,14 +737,13 @@ describe('building/boot (#1382)', () => {
     Object.assign(app, { flags: ['building', 'sidekick', 'sidekick-build'] });
     const simWorker = new EventTarget();
     const controller = { ownerId: 'alice', sidekick: 'alice:1' };
-    const unsubscribe = vi.fn();
-    const spy = vi
-      .spyOn(sidekickFlag, 'subscribeSidekick')
-      .mockImplementationOnce((target, notify) => {
-        expect(target).toBe(app);
-        notify({ controller, simWorker } as sidekickFlag.ActiveSidekick);
-        return unsubscribe;
-      });
+    const unsubscribe = vi.spyOn(simWorker, 'removeEventListener');
+    linkBootPortsToApp(
+      {} as Parameters<typeof linkBootPortsToApp>[0],
+      app,
+      '',
+      () => simWorker as Worker,
+    );
     const env = makeStubEnv();
     const channel = new MessageChannel();
     const batches: import('./render-bridge.ts').BuildingRenderBatchPayload[] = [];
@@ -762,6 +761,8 @@ describe('building/boot (#1382)', () => {
       ctrl.placePartAt('stone-wall', { ts0: 0, s: 10, u: 0, h: 10 }, 0);
       const part = {
         id: 1,
+        author: 'agent:sidekick:alice:tower',
+        authorKind: 'agent',
         kind: 'roof-slate',
         pos: { ts0: 0, s: 20, u: 4, h: 14 },
         yawRad: 1.25,
@@ -805,7 +806,6 @@ describe('building/boot (#1382)', () => {
     } finally {
       ctrl.stop();
       channel.port2.close();
-      spy.mockRestore();
     }
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
