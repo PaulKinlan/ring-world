@@ -1,7 +1,7 @@
 // Static test-hygiene gates across `*.test.ts` and `*.browser.test.ts` (Refs #2047, #2528, #2575, #2609):
 //   1. Forbids skipping browser tests (`skip(` / `skipIf(`) conditioned on `isSoftwareWebGpuAdapter`
 //      (allow gating ONLY GPU timing assertions / `timestamp-query` on `!isSoftwareWebGpuAdapter(adapter)`).
-//   2. Forbids flaky relative wall-clock speedup-ratio assertions (`expect(speedup).toBeGreaterThan*`,
+//   2. Forbids relative wall-clock speedup-ratio assertions (`expect(speedup).toBeGreaterThan*`,
 //      `expect(tsMs / wasmMs).toBeGreaterThan*`, `expect(wasmMs).toBeLessThan(tsMs)`) per Rule 9;
 //      tests must assert constant 10x `measureBudget().normalisedMs` ceilings and log speedups.
 //   3. Requires `vi.dynamicImportSettled()` in `apps/web/src/**/*.test.ts` Node tests that `.apply(`
@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { stripNonCode } from './determinism.ts';
 import { readSnapshotStrippedCode, readSnapshotText } from './snapshot.ts';
+import { findBootImport, mightNeedDynamicImportSettled } from './test-hygiene-boot.ts';
 import { GROUPS, listTs } from './workspace.ts';
 
 const SW_ADAPTER_RE = /\b(?:isSoftwareWebGpuAdapter|isSoftwareWebGpuAdapterInfo|tierForAdapter)\b/;
@@ -571,7 +572,7 @@ function checkSpeedupRatioAssertionsInStripped(rel: string, code: string): strin
 }
 
 /**
- * Gate 2: Rejects flaky relative wall-clock speedup-ratio assertions in `*.test.ts` (Rule 9, #2609).
+ * Gate 2: Rejects relative wall-clock speedup-ratio assertions in `*.test.ts` (Rule 9, #2609).
  * Constant `10x` `measureBudget().normalisedMs` caps and non-timing assertions remain allowed.
  */
 export function checkSpeedupRatioAssertionsInSource(rel: string, source: string): string[] {
@@ -581,7 +582,6 @@ export function checkSpeedupRatioAssertionsInSource(rel: string, source: string)
 
 /** Workspace-relative directory holding lazy page feature flags (`apps/web/src/flags/<name>.ts`). */
 export const WEB_FLAGS_DIR = 'apps/web/src/flags';
-const WEB_SRC_PREFIX = 'apps/web/src/';
 
 // `import x from './y.ts'`, `import x, { y } from '../flags/z.ts'`, `export { x } from '...'`.
 const STATIC_IMPORT_SPEC_RE =
@@ -592,35 +592,6 @@ const DYNAMIC_IMPORT_SPEC_RE = /\bimport\s*\(\s*(['"])(\.\.?\/[^'"\n]+)\1\s*\)/g
 const APPLY_CALL_RE = /(?:\?\.|\.)\s*apply\s*(?:\?\.)?\s*\(/g;
 // A dynamic `import(` call in stripped flag source (strings/comments already blanked).
 const DYNAMIC_IMPORT_CALL_RE = /(?<![\w$.])import\s*\(/;
-
-const BOOT_CALL_RE = /(?<![\w$])(startApp|startBareRingView|attachLazyInput)\s*(?:\?\.)?\s*\(/g;
-
-// A direct input test can replace the only lazy module and await the controller's import promise.
-function settlesMockedInput(rel: string, source: string, code: string, index: number): boolean {
-  const controller = /\bconst\s+(\w+)\s*=\s*$/.exec(code.slice(0, index))?.[1];
-  if (!controller) return false;
-  // Another test may reuse the same controller name for a different attachment.
-  const next = code.indexOf('attachLazyInput', index + 1);
-  const scope = code.slice(index, next < 0 ? undefined : next);
-  if (!new RegExp(`\\bawait\\s+${controller}\\.ready\\b`).test(scope)) return false;
-  for (const mock of code.matchAll(/\bvi\.mock\s*\(/g)) {
-    const args = source.slice(mock.index + mock[0].length);
-    const spec = /^\s*['"](\.\.?\/[^'"\n]*input-boot\.ts)['"]\s*,/.exec(args)?.[1];
-    if (spec && toPosix(join(dirname(rel), spec)) === 'apps/web/src/input-boot.ts') return true;
-  }
-  return false;
-}
-
-function mightNeedDynamicImportSettled(rel: string, source: string): boolean {
-  // `dynamicImportSettled` is checked on comment/string-stripped code later, so a mention that
-  // only appears in a comment (e.g. a TODO) does not satisfy the gate.
-  return (
-    rel.startsWith(WEB_SRC_PREFIX) &&
-    rel.endsWith('.test.ts') &&
-    !rel.endsWith('.browser.test.ts') &&
-    (source.includes('apply') || /startApp|startBareRingView|attachLazyInput/.test(source))
-  );
-}
 
 /**
  * Returns the workspace-relative paths of every `apps/web/src/flags/<name>.ts` module the test at
@@ -665,11 +636,9 @@ export function checkDynamicImportTeardownInSource(
   const report = (index: number, trigger: string): string[] => [
     `${rel}:${lineAt(code, index)}: calls ${trigger} but never awaits vi.dynamicImportSettled() (#4662/#4723); add \`afterEach(async () => { await vi.dynamicImportSettled(); })\` so lazy imports settle before Vitest tears the worker down`,
   ];
-  for (const call of code.matchAll(BOOT_CALL_RE)) {
-    if (call[1] === 'attachLazyInput' && settlesMockedInput(rel, source, code, call.index))
-      continue;
-    return report(call.index, `${call[1]}() which triggers dynamic imports`);
-  }
+  const boot = findBootImport(rel, source, code);
+  if (boot) return report(boot.index, `${boot.name}() which triggers dynamic imports`);
+
   APPLY_CALL_RE.lastIndex = 0;
   const applyMatch = APPLY_CALL_RE.exec(code);
   if (!applyMatch) return [];
