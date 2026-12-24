@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
+import { resolveBrowserWsEndpoint, webgpuLaunchOptions } from '@arcward/testkit';
+import { chromium, devices } from 'playwright';
 import { type Manifest, type PluginOption, type UserConfig, build as viteBuild } from 'vite';
 import { describe, expect, it } from 'vitest';
 import webViteConfig from '../vite.config.ts';
@@ -67,6 +69,56 @@ function collectRelativeFiles(rootDir: string, prefix = ''): string[] {
     }
   }
   return out;
+}
+
+// Exercise Vite's dynamic import preloads too, including post-first-frame attachments.
+async function checkPhoneBoot(outDir: string, files: string[], manifest: Manifest) {
+  const endpoint = resolveBrowserWsEndpoint();
+  const browser = endpoint
+    ? await chromium.connect(endpoint)
+    : await chromium.launch(webgpuLaunchOptions());
+  try {
+    const page = await browser.newPage({ ...devices['Pixel 7'], serviceWorkers: 'block' });
+    const requests = new Set<string>();
+    const origin = 'https://phone.test';
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      const file = url.pathname.slice(1) || 'index.html';
+      if (url.origin !== origin || !files.includes(file)) return route.abort();
+      if (file.endsWith('.js')) requests.add(file);
+      return route.fulfill({
+        path: join(outDir, file),
+        headers: {
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+        },
+      });
+    });
+    await Promise.all([
+      ...[
+        'src/options-drawer/life-density.ts',
+        'src/craft/craft-models.ts',
+        'src/arch-flight/boot.ts',
+        'src/day-thread/mount.ts',
+      ].map((source) => {
+        const entry = manifest[source];
+        expect.assert(entry, `missing phone boot entry for ${source}`);
+        return page.waitForResponse(`${origin}/${entry.file}`);
+      }),
+      page.goto(origin),
+    ]);
+    console.log('[phone-boot]', [...requests].sort().join(' '));
+    expect([...requests]).toContainEqual(
+      expect.stringMatching(/\/_virtual_arcward-default-boot-barrel-/),
+    );
+    expect(
+      [...requests].filter((file) =>
+        /^assets\/(?:world-features|world-worldgen|_virtual_arcward-world-boot-barrel)-/.test(file),
+      ),
+    ).toEqual([]);
+  } finally {
+    await browser.close();
+  }
 }
 
 describe('production dist client, worker and AudioWorklet output (#4780, #5565, #5587)', () => {
@@ -267,10 +319,16 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
           }
           return closure;
         };
+        const compressedSizes = new Map<string, number>();
         const closureGzipBytes = (closure: ReadonlySet<string>): number => {
           let total = 0;
           for (const chunk of closure) {
-            total += gzipSync(readFileSync(join(assetsDir, chunk))).length;
+            let size = compressedSizes.get(chunk);
+            if (size === undefined) {
+              size = gzipSync(readFileSync(join(assetsDir, chunk))).length;
+              compressedSizes.set(chunk, size);
+            }
+            total += size;
           }
           return total;
         };
@@ -291,6 +349,7 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
         const bootFeaturesClosure = collectClosure(bootFeatures);
         const bootFeaturesClosureGz = closureGzipBytes(bootFeaturesClosure);
 
+        await checkPhoneBoot(outDir, allFiles, manifest);
         const worldFeatures = jsAssets.filter((f) => f.startsWith('world-features-'));
         expect(worldFeatures).toHaveLength(1);
         const worldFeaturesClosure = collectClosure(worldFeatures);
