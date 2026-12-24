@@ -380,6 +380,9 @@ describe('startApp', () => {
       expect(a.learnedDpr).toBeUndefined();
       expect(a.backingSize.automatic).toBe(true);
       expect(localStorage.getItem(manual)).toBeNull();
+      // Picking the level already showing is still a choice.
+      a.setQualityPreset?.('medium');
+      expect(localStorage.getItem(manual)).toBe('medium');
     } finally {
       [key, manual].forEach((k, i) => {
         const previous = old[i];
@@ -387,6 +390,19 @@ describe('startApp', () => {
         else localStorage.setItem(k, previous);
       });
     }
+  });
+
+  it('leaves a size sent by a quality listener as the last one the renderer gets', async () => {
+    const e = env(makeProtocolWorkers());
+    const a = boot(e, '/r/amber-hollow', '?q=low', { dpr: 0.8, genWorkers: 1, hasWebGPU: true });
+    expect(await a.started).toBe(true);
+    const sizes = () => e.sent.filter((s) => s.kind === 'render' && s.msg.type === 'resize');
+    await until(() => sizes()[0]);
+    a.onQualityChange(() =>
+      a.render?.send({ v: 1, type: 'resize', width: 320, height: 200, dpr: 1.5 }),
+    );
+    a.setQualityPreset?.('medium');
+    expect(sizes().at(-1)?.msg.dpr).toBe(1.5);
   });
 
   it('defaults to high quality, drops invalid ?q=, and persists ?q=low when setQuality switches from default', async () => {

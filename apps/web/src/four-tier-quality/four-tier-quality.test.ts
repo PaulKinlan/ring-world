@@ -255,6 +255,17 @@ describe('four-tier-quality (#4603, default-on)', () => {
       expect(mock.qualityPreset).toBe('medium');
     });
 
+    it('leaves the level alone once the player picks the one already showing', () => {
+      const storage = createMemoryStorage();
+      const mock = createMockApp('medium');
+      attachFourTierQuality(mock, { storage, probeAdapter: async () => null });
+      mock.emit([tierHeavy('medium', 22, 10)]);
+      expect(mock.qualityPreset).toBe('low');
+      storage.setItem?.(QUALITY_PRESET_STORAGE_KEY, 'low');
+      for (let i = 0; i < 3; i++) mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('low');
+    });
+
     it('never raises a level nothing lowered', () => {
       const { mock } = session('medium');
       for (let i = 0; i < 5; i++) mock.emit(heldWindows());

@@ -610,7 +610,11 @@ export function startApp(opts: AppOptions): App {
       app.setQualityPreset(nextPreset);
     },
     setQualityPreset(preset: QualityPreset, setOpts?: { readonly persist?: boolean }) {
-      if (stopped || !isQualityPreset(preset) || preset === app.qualityPreset) return;
+      if (stopped || !isQualityPreset(preset)) return;
+      if (setOpts?.persist ?? opts.enableSmartQualityDefault === true) {
+        saveQualityPreset(preset);
+      }
+      if (preset === app.qualityPreset) return;
       const quality = QUALITY_PRESET_BASE[preset];
       app.qualityPreset = preset;
       app.quality = quality;
@@ -623,12 +627,6 @@ export function startApp(opts: AppOptions): App {
           initialQuality.urlParam,
           initialQuality.preset,
         );
-      }
-      if (
-        setOpts?.persist === true ||
-        (opts.enableSmartQualityDefault === true && setOpts?.persist !== false)
-      ) {
-        saveQualityPreset(preset);
       }
       hub.setContext({ quality });
       const msg: MainToRender = { v: 1, type: 'setQuality', quality, preset };
@@ -1178,8 +1176,9 @@ export function startApp(opts: AppOptions): App {
         () => app.qualityPreset,
         (width, height, dpr) => {
           if (stopped) return;
-          updateBackingSize(backingCanvasSizeForPreset(width, height, dpr, app.qualityPreset));
+          // Before the listeners: one of them may send a newer size, which must arrive last.
           render.send({ v: 1, type: 'resize', width, height, dpr });
+          updateBackingSize(backingCanvasSizeForPreset(width, height, dpr, app.qualityPreset));
         },
       );
       emitSize = sizeWatcher.emit;

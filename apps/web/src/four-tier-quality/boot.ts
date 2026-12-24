@@ -101,6 +101,11 @@ export function attachFourTierQuality(
       downshifting = false;
     }
   };
+  // Choosing the level already showing changes nothing to listen for, only the saved choice.
+  const playerChose = (): boolean => {
+    userChanged ||= loadSavedQualityPreset(safeOpts.storage) !== undefined;
+    return userChanged;
+  };
   const sink: Sink = {
     name: 'four-tier-quality-downshift',
     write(records: readonly ObsRecord[]) {
@@ -113,6 +118,7 @@ export function attachFourTierQuality(
         if (!heavy) {
           const up = trial.observe(rec, currentPreset);
           if (!up) continue;
+          if (playerChose()) return;
           setAutomatically(up);
           try {
             obs.event(AUTO_TRIAL_EVENT, { from: currentPreset, to: up });
@@ -123,6 +129,7 @@ export function attachFourTierQuality(
         }
         const lower = shouldStepDownPresetOnTierHeavy(currentPreset, heavy);
         if (!lower) continue;
+        if (playerChose()) return;
         // Act on every report: each preset's controller reports an overload once, so a report
         // dropped here is lost. Reports left over from the previous preset fail the tier match.
         const next = trial.overloaded(currentPreset, lower);
@@ -151,7 +158,7 @@ export function attachFourTierQuality(
     const probe = safeOpts.probeAdapter ?? (() => probeWebGpuAdapterInfo());
     void Promise.resolve(probe()).then(
       (info) => {
-        if (stopped || userChanged || downshifted || !info) return;
+        if (stopped || downshifted || !info || playerChose()) return;
         const detected = detectDefaultQualityPreset(readBrowserSmartQualityEnv(info));
         const currentPreset: QualityPreset =
           app.qualityPreset ?? (app.quality === 'low' ? 'low' : 'high');

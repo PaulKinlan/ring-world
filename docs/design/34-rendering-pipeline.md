@@ -195,7 +195,7 @@ that saves under 10% at the floor confirms overload on the next settled window. 
 budget, automatic quality can skip a preset; at Low the desktop governor can resize output
 directly from that GPU window. Interval-only fallback retains its normal confirmation.
 
-On desktop, once an automatic reduction has held for five render windows (about 25 s), smart
+On desktop, once the first automatic reduction of a visit has held for five render windows (about 25 s), smart
 quality tries the next level up again, one step at a time, up to where the visit started. If the
 try overloads, the lower level comes back and is remembered on this device with its learned Low
 output DPR; if it holds, it is kept and nothing is remembered. A slow machine therefore sees one
