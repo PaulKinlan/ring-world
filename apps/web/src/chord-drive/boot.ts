@@ -50,7 +50,7 @@ import {
   subscribeCraftTelemetry,
 } from '../craft/bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
-import { intersectArchCylinder, pointerRayDir } from '../quick-jump/target.ts';
+import { intersectArchCylinder, pointerRayDir } from '../quick-jump/geometry.ts';
 import { sectorOf } from '../world.ts';
 
 /** Collision-free hotkey locking/clearing a ballistic chord target when above the air slab. */

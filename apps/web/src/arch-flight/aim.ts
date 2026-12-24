@@ -2,12 +2,12 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { dayFractionAt } from '@arcward/light';
 import { provinceBlendAt, type RingContext } from '@arcward/worldgen';
-import { dayPartOf, formatLocalTime } from '../arch-telescope/model.ts';
+import { dayPartOf, formatLocalTime } from '../arch-telescope/local-time.ts';
 import {
   formatJumpDistance,
   intersectArchCylinder,
   snapQuickJumpPosToLandStrip,
-} from '../quick-jump/target.ts';
+} from '../quick-jump/geometry.ts';
 import { sectorOf } from '../world.ts';
 import { absS, directionTo } from './path.ts';
 

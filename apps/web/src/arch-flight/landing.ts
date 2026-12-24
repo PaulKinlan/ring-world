@@ -3,7 +3,7 @@
 import { floorMod, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
 import { EYE_HEIGHT_M, resolvePlacement } from '@arcward/sim';
 import { groundFor, type RingContext, sampleCoarse } from '@arcward/worldgen';
-import { snapQuickJumpPosToLandStrip } from '../quick-jump/target.ts';
+import { snapQuickJumpPosToLandStrip } from '../quick-jump/geometry.ts';
 import { EDGE_FRACTION } from './aim.ts';
 import { absS } from './path.ts';
 

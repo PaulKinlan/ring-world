@@ -10,7 +10,7 @@ import { DEFAULT_FOV_RAD, horizontalFovDegToVerticalRad, TICK_S } from '@arcward
 import type { App } from '../app.ts';
 import { readLatestCraftTelemetry } from '../craft/bridge.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
-import { formatJumpDistance } from '../quick-jump/target.ts';
+import { formatJumpDistance } from '../quick-jump/geometry.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { type ArchAim, aimAtArch, describeAim, placeName, projectToScreen } from './aim.ts';
 import {
