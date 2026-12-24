@@ -1,5 +1,8 @@
 import {
+  FRAME_BUDGET_MS,
+  GPU_FRAME_METRIC,
   isQualityPreset,
+  type ObsRecord,
   QUALITY_LEVEL_OF,
   QUALITY_PRESET_BASE,
   type Quality,
@@ -7,6 +10,8 @@ import {
   stepDownQualityPreset,
 } from '@arcward/core';
 import type { WebGpuAdapterProbeInfo } from '../quality.ts';
+import { LEARNED_KEY, learnedStart, type QualityPresetStorageLike } from './storage.ts';
+
 /** Render-worker event emitted when `DynamicResolution` steps internal scale (#4573). */
 export const RENDER_DYNRES_EVENT = 'render.dynres';
 /**
@@ -149,4 +154,85 @@ export function shouldStepDownPresetOnTierHeavy(
   return signal.usesGpuTime && signal.gpuMs > 2 * signal.budgetMs
     ? (stepDownQualityPreset(next) ?? next)
     : next;
+}
+
+/** GPU windows before this long after a downshift may still hold the overload that caused it, ms. */
+export const LEARN_SETTLE_MS = 20_000;
+/** Consecutive busy GPU windows that confirm a lower level (render histograms flush every 5 s). */
+export const LEARN_WINDOWS = 3;
+/**
+ * Share of its GPU budget a machine must still use at the lower level for that level to be
+ * remembered. Dynamic resolution settles a matching machine at about 0.7 to 1.0 of the budget;
+ * one that only had a brief overload sits well below.
+ */
+export const LEARN_MIN_LOAD = 0.65;
+/** GPU windows with fewer samples are a pause, not a measure. */
+const LEARN_MIN_SAMPLES = 10;
+
+const presetGpuBudgetMs = (preset: QualityPreset): number =>
+  preset === 'low'
+    ? FRAME_BUDGET_MS.gpu
+    : preset === 'medium'
+      ? (FRAME_BUDGET_MS.gpu + FRAME_BUDGET_MS.gpuHero) / 2
+      : FRAME_BUDGET_MS.gpuHero;
+
+/** Output DPR the desktop Low governor last chose, per app. */
+const governedDpr = new WeakMap<object, number>();
+
+export function setGovernedDpr(app: object, dpr: number | undefined): void {
+  if (dpr === undefined) governedDpr.delete(app);
+  else governedDpr.set(app, dpr);
+}
+
+function writeLearned(
+  preset: QualityPreset,
+  dpr: number | undefined,
+  at: number,
+  storage?: QualityPresetStorageLike | null,
+): void {
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    store?.setItem?.(LEARNED_KEY, JSON.stringify({ preset, dpr, at }));
+  } catch {
+    // Storage can be blocked or full.
+  }
+}
+
+/** Updates the output DPR of a remembered Low start. Its age is kept, so it still expires. */
+export function updateLearnedDpr(dpr: number, storage?: QualityPresetStorageLike | null): void {
+  const learned = learnedStart(storage);
+  if (learned?.preset === 'low') writeLearned('low', dpr, learned.at, storage);
+}
+
+/**
+ * Remembers an automatic downshift for the next visit, once GPU windows well after it show the
+ * machine still needs the lower level. Without GPU timing nothing is remembered.
+ */
+export function createQualityLearner(app: object, storage?: QualityPresetStorageLike | null) {
+  let pending: { preset: QualityPreset; t: number } | undefined;
+  let busy = 0;
+  return {
+    downshifted(preset: QualityPreset, t: number): void {
+      pending = { preset, t };
+      busy = 0;
+    },
+    observe(record: ObsRecord, preset: QualityPreset): void {
+      if (!pending || record?.k !== 'hist' || record.n !== GPU_FRAME_METRIC) return;
+      if (record.th !== 'render' || !(record.t - pending.t >= LEARN_SETTLE_MS)) return;
+      if (preset !== pending.preset) {
+        pending = undefined;
+        return;
+      }
+      if (!(record.count >= LEARN_MIN_SAMPLES)) return;
+      busy = record.p50 >= LEARN_MIN_LOAD * presetGpuBudgetMs(preset) ? busy + 1 : 0;
+      if (busy < LEARN_WINDOWS) return;
+      writeLearned(
+        preset,
+        preset === 'low' ? governedDpr.get(app) : undefined,
+        Date.now(),
+        storage,
+      );
+      pending = undefined;
+    },
+  };
 }

@@ -34,7 +34,6 @@ export {
   loadSavedQualityPreset,
   QUALITY_PRESET_STORAGE_KEY,
   type QualityPresetStorageLike,
-  rememberAutomaticQuality,
   saveQualityPreset,
 } from './four-tier-quality/storage.ts';
 

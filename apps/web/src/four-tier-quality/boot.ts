@@ -12,10 +12,10 @@ import {
   type QualityPreset,
   type QualityPresetStorageLike,
   readBrowserSmartQualityEnv,
-  rememberAutomaticQuality,
   type WebGpuAdapterProbeInfo,
 } from '../quality.ts';
 import {
+  createQualityLearner,
   parseTierHeavyRecord,
   probeWebGpuAdapterInfo,
   shouldStepDownPresetOnTierHeavy,
@@ -89,16 +89,20 @@ export function attachFourTierQuality(
         })
       : () => {};
 
+  const learner = createQualityLearner(app, safeOpts.storage);
   const sink: Sink = {
     name: 'four-tier-quality-downshift',
     write(records: readonly ObsRecord[]) {
       if (stopped || hasExplicitUrl || hasSaved || userChanged || !Array.isArray(records)) return;
       for (const rec of records) {
         if (stopped || userChanged) return;
-        const heavy = parseTierHeavyRecord(rec);
-        if (!heavy) continue;
         const currentPreset: QualityPreset =
           app.qualityPreset ?? (app.quality === 'low' ? 'low' : 'high');
+        const heavy = parseTierHeavyRecord(rec);
+        if (!heavy) {
+          learner.observe(rec, currentPreset);
+          continue;
+        }
         const next = shouldStepDownPresetOnTierHeavy(currentPreset, heavy);
         if (!next) continue;
         // Act on every report: each preset's controller reports an overload once, so a report
@@ -109,8 +113,7 @@ export function attachFourTierQuality(
           // Never persist automatic downshifts into arcward.quality-preset.v1 so storage strictly
           // reflects explicit player Options choices.
           app.setQualityPreset?.(next, { persist: false });
-          if (app.qualityPreset === next)
-            rememberAutomaticQuality(next, undefined, safeOpts.storage);
+          if (app.qualityPreset === next) learner.downshifted(next, rec.t);
         } finally {
           downshifting = false;
         }

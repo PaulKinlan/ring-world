@@ -15,6 +15,7 @@ import {
 import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import { flagsOn } from '../skeleton/flags.ts';
 import { attachFourTierQuality } from './boot.ts';
+import { updateLearnedDpr } from './runtime.ts';
 
 function createMemoryStorage(initial: Record<string, string> = {}): QualityPresetStorageLike {
   const map = new Map<string, string>(Object.entries(initial));
@@ -98,6 +99,27 @@ function tierHeavy(tier: string, gpuMs = 19, budgetMs = 12): ObsRecord {
   };
 }
 
+function gpuFrame(t: number, p50: number): ObsRecord {
+  return {
+    k: 'hist',
+    n: 'gpu.frame',
+    th: 'render',
+    t,
+    count: 75,
+    p50,
+    p95: p50,
+    p99: p50,
+    max: p50,
+  };
+}
+
+/** Five-second GPU windows for a minute after the downshift at record time 1000. */
+function settledGpu(p50: number): ObsRecord[] {
+  return Array.from({ length: 12 }, (_, i) => gpuFrame(1000 + (i + 1) * 5000, p50));
+}
+
+const LEARNED = 'arcward.quality-learned.v1';
+
 describe('four-tier-quality (#4603, default-on)', () => {
   it('replays severe High and Low windows and reuses the output until the next probe', async () => {
     const storage = createMemoryStorage();
@@ -122,6 +144,8 @@ describe('four-tier-quality (#4603, default-on)', () => {
       expect(boot.dpr).toBe(0.8);
       expect(now).toBeLessThan(8000);
       expect(storage.getItem?.(QUALITY_PRESET_STORAGE_KEY)).toBeNull();
+      expect(storage.getItem?.(LEARNED)).toBeNull();
+      mock.emit(settledGpu(7));
       stop?.();
       handle.stop();
       const start = (search = '') =>
@@ -169,11 +193,84 @@ describe('four-tier-quality (#4603, default-on)', () => {
       report('low', 8);
       expect(boot.dpr).toBe(0.8);
       expect(now).toBeLessThan(8000);
+      mock.emit(settledGpu(7));
       stop?.();
       handle.stop();
       expect(
         resolveQualityPresetStart('', null, { storage, smartDefaultEnabled: true }),
       ).toMatchObject({ preset: 'low', reason: 'learned', learnedDpr: 0.8 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('remembers a downshift only while the machine stays busy well after it', () => {
+    const learnedAfter = (preset: QualityPreset, windows: readonly ObsRecord[]) => {
+      const storage = createMemoryStorage();
+      const mock = createMockApp(preset);
+      const handle = attachFourTierQuality(mock, { storage, probeAdapter: async () => null });
+      mock.emit([tierHeavy(preset, 16, 10)]);
+      mock.emit(windows);
+      handle.stop();
+      return JSON.parse(storage.getItem?.(LEARNED) ?? 'null')?.preset ?? null;
+    };
+    expect(learnedAfter('medium', settledGpu(7))).toBe('low');
+    // A startup overload on a machine that then has plenty of headroom.
+    expect(learnedAfter('medium', settledGpu(5))).toBeNull();
+    // Still over budget right after the change, light once settled.
+    expect(
+      learnedAfter('medium', [...settledGpu(12).slice(0, 3), ...settledGpu(3).slice(3)]),
+    ).toBeNull();
+    // A visit that ends early, or a pause, proves nothing.
+    expect(learnedAfter('medium', settledGpu(7).slice(0, 5))).toBeNull();
+    expect(
+      learnedAfter(
+        'medium',
+        settledGpu(7).map((w) => ({ ...w, count: 2 }) as ObsRecord),
+      ),
+    ).toBeNull();
+  });
+
+  it('keeps the age of a remembered start when only its output DPR changes', () => {
+    const storage = createMemoryStorage();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(5000);
+    try {
+      updateLearnedDpr(0.9, storage);
+      expect(storage.getItem?.(LEARNED)).toBeNull();
+      storage.setItem?.(LEARNED, JSON.stringify({ preset: 'low', dpr: 0.8, at: 1000 }));
+      updateLearnedDpr(0.9, storage);
+      expect(JSON.parse(storage.getItem?.(LEARNED) ?? '')).toEqual({
+        preset: 'low',
+        dpr: 0.9,
+        at: 1000,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([
+    ['without GPU timing', undefined],
+    ['with GPU headroom', 2],
+  ])('lets a remembered output grow back %s', (_name, gpuMs) => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+    try {
+      const mock = Object.assign(createMockApp('low'), { learnedQuality: true, learnedDpr: 0.8 });
+      const boot = { enableSmartQualityDefault: true } as AppOptions;
+      let now = 0;
+      const env = { dpr: () => 2, now: () => now, search: '' } as TierEnv;
+      const stop = applyLowTierDesktopGovernor(mock as unknown as App, boot, env);
+      for (let i = 0; i < 120; i++) {
+        now += 5000;
+        const interval = {
+          ...gpuFrame(now, 8.3),
+          n: 'render.interval',
+          count: 600,
+        } as ObsRecord;
+        mock.emit(gpuMs === undefined ? [interval] : [interval, gpuFrame(now, gpuMs)]);
+      }
+      expect(boot.dpr).toBe(1.5);
+      stop?.();
     } finally {
       vi.unstubAllGlobals();
     }

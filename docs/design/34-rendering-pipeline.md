@@ -195,9 +195,12 @@ that saves under 10% at the floor confirms overload on the next settled window. 
 budget, automatic quality can skip a preset; at Low the desktop governor can resize output
 directly from that GPU window. Interval-only fallback retains its normal confirmation.
 
-On desktop, smart quality remembers automatic reductions and the learned Low output DPR
-on this device for seven days, then retries the hardware default. Explicit URL and player
-choices take priority; fixed-scale and benchmark runs ignore the hint.
+On desktop, smart quality remembers an automatic reduction and the learned Low output DPR on
+this device, but only once the machine still uses at least 65% of the lower level's GPU budget
+in three consecutive windows, 20 s or more after the change. A brief overload therefore lowers
+that visit only. The hint expires seven days after it was learned, whatever the output DPR does
+in between, and the hardware default is tried again. Without GPU timing nothing is remembered.
+Explicit URL and player choices take priority; fixed-scale and benchmark runs ignore the hint.
 
 The page also watches the frame rate itself (task
 `lighter-graphics-offer`, decision `2026-12-10-lighter-graphics-offer`): on `high`, about

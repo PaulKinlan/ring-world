@@ -12,14 +12,11 @@ import type { App, AppOptions } from '../../app.ts';
 import {
   parseTierHeavyRecord,
   RENDER_DYNRES_EVENT,
+  setGovernedDpr,
   shouldEngageLowTierGovernor,
+  updateLearnedDpr,
 } from '../../four-tier-quality/runtime.ts';
-import {
-  effectiveDpr,
-  loadSavedQualityPreset,
-  parseQualityPresetParam,
-  rememberAutomaticQuality,
-} from '../../quality.ts';
+import { effectiveDpr, loadSavedQualityPreset, parseQualityPresetParam } from '../../quality.ts';
 import {
   refreshFromIntervals,
   safeTierObsEvent,
@@ -37,6 +34,8 @@ import {
 export const INTERVAL_WINDOW_MS = 5000;
 /** Windows with fewer frames than this are a pause (hidden tab, stalled loop), not a measure. */
 export const MIN_WINDOW_FRAMES = 10;
+/** Windows without any GPU time after which a session counts as having no GPU timing. */
+const UNTIMED_WINDOWS = 3;
 /** Frames timed on the main thread to learn the display's refresh interval. */
 export const REFRESH_PROBE_FRAMES = 30;
 /** Severe mobile frame interval (ms) that triggers DPR downshift even before dynres reaches its floor. */
@@ -129,6 +128,8 @@ function runResolutionGovernor(
   let seenDynres = restored !== undefined;
   let dynresAtFloor = false;
   let desktopGpuBudgetMs = restored === undefined ? 0 : FRAME_BUDGET_MS.gpu;
+  let gpuTimed = false;
+  let untimedWindows = 0;
   const canLearn =
     waitForLowFloor &&
     boot.enableSmartQualityDefault === true &&
@@ -198,7 +199,8 @@ function runResolutionGovernor(
           c.to >= DYNRES_BACKING_MIN_SCALE &&
           !loadSavedQualityPreset()
         ) {
-          rememberAutomaticQuality('low', c.to);
+          setGovernedDpr(app, c.to);
+          updateLearnedDpr(c.to);
         }
         safeTierObsEvent('quality.scale', {
           from: c.from,
@@ -223,6 +225,7 @@ function runResolutionGovernor(
   const leaveLowTierDesktop = (emitResize: boolean): void => {
     engaged = false;
     restored = undefined;
+    setGovernedDpr(app, undefined);
     desktopGpuBudgetMs = 0;
     lastT = undefined;
     governor = undefined;
@@ -288,6 +291,7 @@ function runResolutionGovernor(
           }
           if (heavy && shouldEngageLowTierGovernor(app.quality, heavy)) {
             desktopGpuBudgetMs = heavy.usesGpuTime ? heavy.budgetMs : 0;
+            gpuTimed ||= heavy.usesGpuTime;
             if (engaged && restored === undefined) continue;
             engaged = true;
             lastT = undefined;
@@ -357,11 +361,14 @@ function runResolutionGovernor(
           p95 > GOVERNOR_DEFAULTS.downAboveMs &&
           p95 <= SEVERE_MOBILE_FRAME_MS;
         const effectiveP95 = deferMildDownshift ? GOVERNOR_DEFAULTS.downAboveMs : p95;
-        activeGovernor.observe(
-          effectiveP95,
-          Math.min(span, 2 * INTERVAL_WINDOW_MS),
-          gpuLoadForWindow(records, t, desktopGpuBudgetMs),
-        );
+        const gpuLoad = gpuLoadForWindow(records, t, desktopGpuBudgetMs);
+        if (typeof gpuLoad === 'number') gpuTimed = true;
+        // A remembered start assumes GPU timing. Where none arrives, frame intervals decide,
+        // as on a first visit; otherwise the output could never grow back.
+        else if (!gpuTimed && gpuLoad === null && ++untimedWindows >= UNTIMED_WINDOWS) {
+          desktopGpuBudgetMs = 0;
+        }
+        activeGovernor.observe(effectiveP95, Math.min(span, 2 * INTERVAL_WINDOW_MS), gpuLoad);
       }
     },
   };

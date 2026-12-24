@@ -7,22 +7,8 @@ import {
 
 /** localStorage key persisting the player's explicit 4-tier quality preset (#4603). */
 export const QUALITY_PRESET_STORAGE_KEY = 'arcward.quality-preset.v1';
-const LEARNED_KEY = 'arcward.quality-learned.v1';
+export const LEARNED_KEY = 'arcward.quality-learned.v1';
 const PROBE_AFTER_MS = 7 * 86400000;
-
-/** Device-local hint, never an Options choice. Expire it to retry the hardware default. */
-export function rememberAutomaticQuality(
-  preset: QualityPreset,
-  dpr?: number,
-  storage?: QualityPresetStorageLike | null,
-): void {
-  try {
-    const store = storage === undefined ? globalThis.localStorage : storage;
-    store?.setItem?.(LEARNED_KEY, JSON.stringify({ preset, dpr, at: Date.now() }));
-  } catch {
-    // Storage can be blocked or full.
-  }
-}
 
 export function learnedStart(storage?: QualityPresetStorageLike | null) {
   try {
@@ -48,6 +34,7 @@ export function learnedStart(storage?: QualityPresetStorageLike | null) {
       preset,
       quality: QUALITY_PRESET_BASE[preset],
       reason: 'learned' as const,
+      at: at as number,
       ...(typeof dpr === 'number' ? { learnedDpr: dpr } : {}),
     };
   } catch {

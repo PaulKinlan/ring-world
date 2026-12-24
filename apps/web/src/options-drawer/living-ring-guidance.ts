@@ -304,7 +304,7 @@ const OPTION_GUIDANCE_ENTRIES: readonly OptionVisualGuidance[] = Object.freeze([
     costRank: 'unranked',
     costLabel: 'Cost: Safeguard (prevents auto downshift)',
     evidenceNote:
-      'Monitors render.tier-heavy signals with 3 s cooldown (#4603); manual ?q= or Quality choices always take precedence.',
+      'Monitors render.tier-heavy signals (#4603); manual ?q= or Quality choices always take precedence.',
     needsHardwareCheck: false,
   }),
   Object.freeze({
