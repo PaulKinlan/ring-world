@@ -233,6 +233,10 @@ describe('four-tier-quality (#4603, default-on)', () => {
         mock.emit([tierHeavy('medium', 24, 10)]);
         expect(mock.qualityPreset).toBe('low');
         expect(boot.dpr).toBe(automatic ? dpr : undefined);
+        // The restored governor follows a later zoom change without another overload.
+        dpr = 2;
+        mock.emit(heldWindows().slice(0, 1));
+        expect(boot.dpr).toBe(automatic ? 0.8 : undefined);
       } finally {
         stop?.();
         handle.stop();

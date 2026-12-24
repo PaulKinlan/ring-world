@@ -12,7 +12,7 @@ import type { App, AppOptions } from '../../app.ts';
 import {
   parseTierHeavyRecord,
   RENDER_DYNRES_EVENT,
-  setGovernedDpr,
+  setGovernedOutput,
   shouldEngageLowTierGovernor,
   updateLearnedDpr,
 } from '../../four-tier-quality/runtime.ts';
@@ -199,7 +199,7 @@ function runResolutionGovernor(
           c.to >= DYNRES_BACKING_MIN_SCALE &&
           !loadSavedQualityPreset()
         ) {
-          setGovernedDpr(app, c.to);
+          setGovernedOutput(app, { dpr: c.to, restore: restoreLowOutput });
           updateLearnedDpr(c.to);
         }
         safeTierObsEvent('quality.scale', {
@@ -222,10 +222,22 @@ function runResolutionGovernor(
   };
   if (engaged) ensureGovernor();
 
+  // Medium and Low share the legacy Low ceiling. Seed the governor with today's
+  // bounds before the app reads boot.dpr for the first resize back to Low.
+  function restoreLowOutput(dpr: number): void {
+    if (stopped) return;
+    restored = dpr;
+    engaged = true;
+    desktopGpuBudgetMs = FRAME_BUDGET_MS.gpu;
+    gpuTimed = false;
+    untimedWindows = 0;
+    boot.dpr = ensureGovernor().scale;
+  }
+
   const leaveLowTierDesktop = (emitResize: boolean): void => {
     engaged = false;
     restored = undefined;
-    setGovernedDpr(app, undefined);
+    setGovernedOutput(app, undefined);
     desktopGpuBudgetMs = 0;
     lastT = undefined;
     governor = undefined;
@@ -460,6 +472,7 @@ function runResolutionGovernor(
   return () => {
     if (stopped) return;
     stopped = true;
+    if (waitForLowFloor) setGovernedOutput(app, undefined);
     restoreDesktopBootDpr(false);
     cancelRefreshProbe();
     try {
