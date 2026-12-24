@@ -1,6 +1,5 @@
 import {
-  FRAME_BUDGET_MS,
-  GPU_FRAME_METRIC,
+  FRAME_INTERVAL_METRIC,
   isQualityPreset,
   type ObsRecord,
   QUALITY_LEVEL_OF,
@@ -8,6 +7,7 @@ import {
   type Quality,
   type QualityPreset,
   stepDownQualityPreset,
+  stepUpQualityPreset,
 } from '@arcward/core';
 import type { WebGpuAdapterProbeInfo } from '../quality.ts';
 import { LEARNED_KEY, learnedStart, type QualityPresetStorageLike } from './storage.ts';
@@ -156,25 +156,10 @@ export function shouldStepDownPresetOnTierHeavy(
     : next;
 }
 
-/** GPU windows before this long after a downshift may still hold the overload that caused it, ms. */
-export const LEARN_SETTLE_MS = 20_000;
-/** Consecutive busy GPU windows that confirm a lower level (render histograms flush every 5 s). */
-export const LEARN_WINDOWS = 3;
-/**
- * Share of its GPU budget a machine must still use at the lower level for that level to be
- * remembered. Dynamic resolution settles a matching machine at about 0.7 to 1.0 of the budget;
- * one that only had a brief overload sits well below.
- */
-export const LEARN_MIN_LOAD = 0.65;
-/** GPU windows with fewer samples are a pause, not a measure. */
-const LEARN_MIN_SAMPLES = 10;
-
-const presetGpuBudgetMs = (preset: QualityPreset): number =>
-  preset === 'low'
-    ? FRAME_BUDGET_MS.gpu
-    : preset === 'medium'
-      ? (FRAME_BUDGET_MS.gpu + FRAME_BUDGET_MS.gpuHero) / 2
-      : FRAME_BUDGET_MS.gpuHero;
+/** Render windows (5 s each) a level must hold without an overload report before the next try. */
+export const TRIAL_WINDOWS = 5;
+/** Windows with fewer frames are a pause (hidden tab, stalled loop), not a measure. */
+const TRIAL_MIN_FRAMES = 10;
 
 /** Output DPR the desktop Low governor last chose, per app. */
 const governedDpr = new WeakMap<object, number>();
@@ -205,34 +190,47 @@ export function updateLearnedDpr(dpr: number, storage?: QualityPresetStorageLike
 }
 
 /**
- * Remembers an automatic downshift for the next visit, once GPU windows well after it show the
- * machine still needs the lower level. Without GPU timing nothing is remembered.
+ * Tells a machine that needs a lower level from one that had a brief overload. Once a downshift
+ * has held, each level is tried again, one step at a time, up to where the machine started. An
+ * overload during a try puts the lower level back and remembers it for the next visit; a try that
+ * holds is kept and nothing is remembered. Trying ends at the first failure, so a visit has at
+ * most one failed try.
  */
-export function createQualityLearner(app: object, storage?: QualityPresetStorageLike | null) {
-  let pending: { preset: QualityPreset; t: number } | undefined;
-  let busy = 0;
+export function createQualityTrial(app: object, storage?: QualityPresetStorageLike | null) {
+  let start: QualityPreset | undefined;
+  let trying: { readonly from: QualityPreset; readonly dpr: number | undefined } | undefined;
+  let held = 0;
+  let done = false;
   return {
-    downshifted(preset: QualityPreset, t: number): void {
-      pending = { preset, t };
-      busy = 0;
-    },
-    observe(record: ObsRecord, preset: QualityPreset): void {
-      if (!pending || record?.k !== 'hist' || record.n !== GPU_FRAME_METRIC) return;
-      if (record.th !== 'render' || !(record.t - pending.t >= LEARN_SETTLE_MS)) return;
-      if (preset !== pending.preset) {
-        pending = undefined;
-        return;
+    /** The level to go to for an overload report, given the one the step-down rule picked. */
+    overloaded(current: QualityPreset, next: QualityPreset): QualityPreset {
+      held = 0;
+      if (done) return next;
+      if (trying) {
+        const { from, dpr } = trying;
+        trying = undefined;
+        done = true;
+        writeLearned(from, from === 'low' ? dpr : undefined, Date.now(), storage);
+        return from;
       }
-      if (!(record.count >= LEARN_MIN_SAMPLES)) return;
-      busy = record.p50 >= LEARN_MIN_LOAD * presetGpuBudgetMs(preset) ? busy + 1 : 0;
-      if (busy < LEARN_WINDOWS) return;
-      writeLearned(
-        preset,
-        preset === 'low' ? governedDpr.get(app) : undefined,
-        Date.now(),
-        storage,
-      );
-      pending = undefined;
+      start ??= current;
+      return next;
+    },
+    /** The next level to try, once `current` has held for `TRIAL_WINDOWS` render windows. */
+    observe(record: ObsRecord, current: QualityPreset): QualityPreset | undefined {
+      if (done || start === undefined) return undefined;
+      if (record?.k !== 'hist' || record.n !== FRAME_INTERVAL_METRIC || record.th !== 'render') {
+        return undefined;
+      }
+      if (!(record.count >= TRIAL_MIN_FRAMES) || ++held < TRIAL_WINDOWS) return undefined;
+      held = 0;
+      const up = current === start ? null : stepUpQualityPreset(current);
+      if (up === null) {
+        done = true;
+        return undefined;
+      }
+      trying = { from: current, dpr: governedDpr.get(app) };
+      return up;
     },
   };
 }

@@ -15,13 +15,14 @@ import {
   type WebGpuAdapterProbeInfo,
 } from '../quality.ts';
 import {
-  createQualityLearner,
+  createQualityTrial,
   parseTierHeavyRecord,
   probeWebGpuAdapterInfo,
   shouldStepDownPresetOnTierHeavy,
 } from './runtime.ts';
 
 export const AUTO_DOWNSHIFT_EVENT = 'quality.auto-downshift';
+export const AUTO_TRIAL_EVENT = 'quality.auto-trial';
 
 export interface FourTierQualityHandle {
   stop(): void;
@@ -89,7 +90,17 @@ export function attachFourTierQuality(
         })
       : () => {};
 
-  const learner = createQualityLearner(app, safeOpts.storage);
+  const trial = createQualityTrial(app, safeOpts.storage);
+  // Automatic changes never reach arcward.quality-preset.v1, so storage strictly reflects
+  // explicit player Options choices.
+  const setAutomatically = (preset: QualityPreset): void => {
+    downshifting = true;
+    try {
+      app.setQualityPreset?.(preset, { persist: false });
+    } finally {
+      downshifting = false;
+    }
+  };
   const sink: Sink = {
     name: 'four-tier-quality-downshift',
     write(records: readonly ObsRecord[]) {
@@ -100,23 +111,23 @@ export function attachFourTierQuality(
           app.qualityPreset ?? (app.quality === 'low' ? 'low' : 'high');
         const heavy = parseTierHeavyRecord(rec);
         if (!heavy) {
-          learner.observe(rec, currentPreset);
+          const up = trial.observe(rec, currentPreset);
+          if (!up) continue;
+          setAutomatically(up);
+          try {
+            obs.event(AUTO_TRIAL_EVENT, { from: currentPreset, to: up });
+          } catch {
+            // Isolate telemetry failures.
+          }
           continue;
         }
-        const next = shouldStepDownPresetOnTierHeavy(currentPreset, heavy);
-        if (!next) continue;
+        const lower = shouldStepDownPresetOnTierHeavy(currentPreset, heavy);
+        if (!lower) continue;
         // Act on every report: each preset's controller reports an overload once, so a report
         // dropped here is lost. Reports left over from the previous preset fail the tier match.
+        const next = trial.overloaded(currentPreset, lower);
         downshifted = true;
-        downshifting = true;
-        try {
-          // Never persist automatic downshifts into arcward.quality-preset.v1 so storage strictly
-          // reflects explicit player Options choices.
-          app.setQualityPreset?.(next, { persist: false });
-          if (app.qualityPreset === next) learner.downshifted(next, rec.t);
-        } finally {
-          downshifting = false;
-        }
+        setAutomatically(next);
         try {
           obs.event(AUTO_DOWNSHIFT_EVENT, {
             from: currentPreset,
@@ -144,14 +155,7 @@ export function attachFourTierQuality(
         const detected = detectDefaultQualityPreset(readBrowserSmartQualityEnv(info));
         const currentPreset: QualityPreset =
           app.qualityPreset ?? (app.quality === 'low' ? 'low' : 'high');
-        if (detected.preset !== currentPreset) {
-          downshifting = true;
-          try {
-            app.setQualityPreset?.(detected.preset, { persist: false });
-          } finally {
-            downshifting = false;
-          }
-        }
+        if (detected.preset !== currentPreset) setAutomatically(detected.preset);
       },
       () => {
         // Ignore adapter probe failures; synchronous heuristic remains active.

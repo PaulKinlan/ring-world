@@ -15,7 +15,7 @@ import {
 import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import { flagsOn } from '../skeleton/flags.ts';
 import { attachFourTierQuality } from './boot.ts';
-import { updateLearnedDpr } from './runtime.ts';
+import { TRIAL_WINDOWS, updateLearnedDpr } from './runtime.ts';
 
 function createMemoryStorage(initial: Record<string, string> = {}): QualityPresetStorageLike {
   const map = new Map<string, string>(Object.entries(initial));
@@ -113,10 +113,12 @@ function gpuFrame(t: number, p50: number): ObsRecord {
   };
 }
 
-/** Five-second GPU windows for a minute after the downshift at record time 1000. */
-function settledGpu(p50: number): ObsRecord[] {
-  return Array.from({ length: 12 }, (_, i) => gpuFrame(1000 + (i + 1) * 5000, p50));
-}
+/** Render windows with no overload report: enough for the next try. */
+const heldWindows = (count = 300): ObsRecord[] =>
+  Array.from(
+    { length: TRIAL_WINDOWS },
+    (_, i) => ({ ...gpuFrame(5000 * i, 16.7), n: 'render.interval', count }) as ObsRecord,
+  );
 
 const LEARNED = 'arcward.quality-learned.v1';
 
@@ -145,7 +147,11 @@ describe('four-tier-quality (#4603, default-on)', () => {
       expect(now).toBeLessThan(8000);
       expect(storage.getItem?.(QUALITY_PRESET_STORAGE_KEY)).toBeNull();
       expect(storage.getItem?.(LEARNED)).toBeNull();
-      mock.emit(settledGpu(7));
+      // The try at Medium overloads, so Low and its output size are remembered.
+      mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('medium');
+      mock.emit([tierHeavy('medium', 22, 10)]);
+      expect(mock.qualityPreset).toBe('low');
       stop?.();
       handle.stop();
       const start = (search = '') =>
@@ -193,7 +199,9 @@ describe('four-tier-quality (#4603, default-on)', () => {
       report('low', 8);
       expect(boot.dpr).toBe(0.8);
       expect(now).toBeLessThan(8000);
-      mock.emit(settledGpu(7));
+      mock.emit(heldWindows());
+      mock.emit([tierHeavy('medium', 20, 10)]);
+      expect(mock.qualityPreset).toBe('low');
       stop?.();
       handle.stop();
       expect(
@@ -204,31 +212,54 @@ describe('four-tier-quality (#4603, default-on)', () => {
     }
   });
 
-  it('remembers a downshift only while the machine stays busy well after it', () => {
-    const learnedAfter = (preset: QualityPreset, windows: readonly ObsRecord[]) => {
+  describe('trying the higher level again', () => {
+    const session = (preset: QualityPreset) => {
       const storage = createMemoryStorage();
       const mock = createMockApp(preset);
-      const handle = attachFourTierQuality(mock, { storage, probeAdapter: async () => null });
-      mock.emit([tierHeavy(preset, 16, 10)]);
-      mock.emit(windows);
-      handle.stop();
-      return JSON.parse(storage.getItem?.(LEARNED) ?? 'null')?.preset ?? null;
+      attachFourTierQuality(mock, { storage, probeAdapter: async () => null });
+      return {
+        mock,
+        learned: () => JSON.parse(storage.getItem?.(LEARNED) ?? 'null')?.preset ?? null,
+      };
     };
-    expect(learnedAfter('medium', settledGpu(7))).toBe('low');
-    // A startup overload on a machine that then has plenty of headroom.
-    expect(learnedAfter('medium', settledGpu(5))).toBeNull();
-    // Still over budget right after the change, light once settled.
-    expect(
-      learnedAfter('medium', [...settledGpu(12).slice(0, 3), ...settledGpu(3).slice(3)]),
-    ).toBeNull();
-    // A visit that ends early, or a pause, proves nothing.
-    expect(learnedAfter('medium', settledGpu(7).slice(0, 5))).toBeNull();
-    expect(
-      learnedAfter(
-        'medium',
-        settledGpu(7).map((w) => ({ ...w, count: 2 }) as ObsRecord),
-      ),
-    ).toBeNull();
+
+    it('returns to where the visit started after a brief overload, and remembers nothing', () => {
+      const { mock, learned } = session('high');
+      mock.emit([tierHeavy('high', 30, 12)]);
+      expect(mock.qualityPreset).toBe('low');
+      mock.emit(heldWindows().slice(1));
+      expect(mock.qualityPreset).toBe('low');
+      mock.emit(heldWindows(2));
+      expect(mock.qualityPreset).toBe('low');
+      mock.emit(heldWindows().slice(0, 1));
+      expect(mock.qualityPreset).toBe('medium');
+      mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('high');
+      for (let i = 0; i < 5; i++) mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('high');
+      expect(learned()).toBeNull();
+    });
+
+    it('settles on the highest level that holds, remembers it, and does not try again', () => {
+      const { mock, learned } = session('high');
+      mock.emit([tierHeavy('high', 30, 12)]);
+      mock.emit(heldWindows());
+      mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('high');
+      expect(learned()).toBeNull();
+      // Twice the budget would normally skip to Low, but Medium has just held.
+      mock.emit([tierHeavy('high', 30, 12)]);
+      expect(mock.qualityPreset).toBe('medium');
+      expect(learned()).toBe('medium');
+      for (let i = 0; i < 5; i++) mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('medium');
+    });
+
+    it('never raises a level nothing lowered', () => {
+      const { mock } = session('medium');
+      for (let i = 0; i < 5; i++) mock.emit(heldWindows());
+      expect(mock.setPresetCalls).toEqual([]);
+    });
   });
 
   it('keeps the age of a remembered start when only its output DPR changes', () => {
