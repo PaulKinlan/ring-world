@@ -4,7 +4,7 @@
 import { PROTOCOL_VERSION } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { NoWebGpuError, Renderer } from '@arcward/render';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type App,
   defaultWorkers,
@@ -12,6 +12,9 @@ import {
   startApp,
   type WorkerFactory,
 } from './app.ts';
+
+import { applyLowTierDesktopGovernor } from './mobile/quality/apply-tier.ts';
+import { browserTierEnv } from './mobile/quality/configure.ts';
 
 interface Env {
   canvas: HTMLCanvasElement;
@@ -356,6 +359,143 @@ describe('startApp', () => {
     } finally {
       renderer.destroy();
     }
+  });
+
+  it('boots the render worker at learned Low size without pinning automatic changes in the URL', async () => {
+    const key = 'arcward.quality-learned.v1';
+    const manual = 'arcward.quality-preset.v1';
+    const old = [key, manual].map((k) => localStorage.getItem(k));
+    try {
+      localStorage.removeItem(manual);
+      localStorage.setItem(key, JSON.stringify({ preset: 'low', dpr: 0.8, at: Date.now() }));
+      const e = env(makeProtocolWorkers());
+      const a = boot(e, '/r/amber-hollow', '', {
+        enableSmartQualityDefault: true,
+        hasWebGPU: true,
+      });
+      expect(await a.started).toBe(true);
+      expect(e.sent.find((s) => s.kind === 'render' && s.msg.type === 'init')?.msg).toMatchObject({
+        preset: 'low',
+        dpr: 0.8,
+      });
+      a.setQualityPreset?.('medium', { persist: false });
+      expect(e.urls.at(-1)).toBe('/r/amber-hollow');
+      expect(a.learnedDpr).toBeUndefined();
+      expect(a.backingSize.automatic).toBe(true);
+      expect(localStorage.getItem(manual)).toBeNull();
+      // Picking the level already showing is still a choice.
+      a.setQualityPreset?.('medium');
+      expect(localStorage.getItem(manual)).toBe('medium');
+    } finally {
+      [key, manual].forEach((k, i) => {
+        const previous = old[i];
+        if (previous == null) localStorage.removeItem(k);
+        else localStorage.setItem(k, previous);
+      });
+    }
+  });
+
+  it('reports the governor resize and the restored backing size on a Medium retry', async () => {
+    const e = env(makeProtocolWorkers());
+    const opts = {
+      canvas: e.canvas,
+      message: e.message,
+      workers: e.workers,
+      history: e.history,
+      location: { pathname: '/r/amber-hollow', search: '?q=low', hash: '' },
+      hasWebGPU: true,
+      telemetry: false,
+      dpr: 2,
+    };
+    const a = startApp(opts);
+    app = a;
+    expect(await a.started).toBe(true);
+    const lastResize = () =>
+      e.sent.findLast((s) => s.kind === 'render' && s.msg.type === 'resize')?.msg;
+    await until(lastResize);
+    // Feed only the floor report; no unrelated telemetry during the retry.
+    const add = vi.spyOn(a.hub, 'addSink').mockImplementation(() => {});
+    const stop = applyLowTierDesktopGovernor(a, opts, {
+      ...browserTierEnv('?q=low', new Set(), opts),
+      dpr: () => 2,
+    });
+    const reports: number[] = [];
+    a.onQualityChange((size) => reports.push(size.dpr));
+    try {
+      add.mock.calls[0]?.[0].write(
+        [
+          {
+            k: 'event',
+            n: 'render.tier-heavy',
+            th: 'render',
+            t: 1000,
+            d: {
+              tier: 'low',
+              scale: 0.6,
+              gpuMs: 21.9,
+              statMs: 21.9,
+              budgetMs: 8,
+              usesGpuTime: true,
+              streak: 2,
+            },
+          },
+        ],
+        {} as never,
+      );
+      expect(lastResize()).toMatchObject({ width: 320, height: 200, dpr: 0.8 });
+      const low = a.backingSize;
+      a.setQualityPreset?.('medium', { persist: false });
+      expect(lastResize()).toMatchObject({ width: 320, height: 200, dpr: 1.5 });
+      expect(a.backingSize).toMatchObject({
+        preset: 'medium',
+        width: 480,
+        height: 300,
+        dpr: 1.5,
+        automatic: true,
+      });
+      expect(low).toMatchObject({ preset: 'low', width: 256, height: 160, dpr: 0.8 });
+      expect(reports).toEqual([0.8, 1.5]);
+    } finally {
+      stop?.();
+      add.mockRestore();
+    }
+  });
+
+  it.each(['low', 'high'] as const)(
+    'records an explicit %s even when unchanged and storage rejects writes',
+    async (preset) => {
+      const a = boot(env(makeProtocolWorkers()), '/r/amber-hollow', '', {
+        preset: 'medium',
+        enableSmartQualityDefault: true,
+        hasWebGPU: true,
+      });
+      expect(await a.started).toBe(true);
+      a.setQualityPreset?.(preset, { persist: false });
+      expect(a.playerPickedQuality).toBe(false);
+      const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Storage blocked', 'SecurityError');
+      });
+      try {
+        a.setQualityPreset?.(preset);
+        expect(write).toHaveBeenCalledWith('arcward.quality-preset.v1', preset);
+        expect(a.playerPickedQuality).toBe(true);
+      } finally {
+        write.mockRestore();
+      }
+    },
+  );
+
+  it('leaves a size sent by a quality listener as the last one the renderer gets', async () => {
+    const e = env(makeProtocolWorkers());
+    const a = boot(e, '/r/amber-hollow', '?q=low', { dpr: 0.8, genWorkers: 1, hasWebGPU: true });
+    expect(await a.started).toBe(true);
+    const sizes = () => e.sent.filter((s) => s.kind === 'render' && s.msg.type === 'resize');
+    await until(() => sizes()[0]);
+    a.onQualityChange(() =>
+      a.render?.send({ v: 1, type: 'resize', width: 320, height: 200, dpr: 1.5 }),
+    );
+    a.setQualityPreset?.('medium');
+    expect(sizes().at(-1)?.msg.dpr).toBe(1.5);
   });
 
   it('defaults to high quality, drops invalid ?q=, and persists ?q=low when setQuality switches from default', async () => {

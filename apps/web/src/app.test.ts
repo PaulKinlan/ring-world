@@ -164,10 +164,15 @@ function installNodeDomStubs() {
 }
 
 let cleanupDom: (() => void) | undefined;
-afterEach(() => {
-  cleanupDom?.();
-  cleanupDom = undefined;
-  vi.restoreAllMocks();
+afterEach(async () => {
+  try {
+    // Stopping boot cancels the search, not its pending worldgen imports.
+    await vi.dynamicImportSettled();
+  } finally {
+    cleanupDom?.();
+    cleanupDom = undefined;
+    vi.restoreAllMocks();
+  }
 });
 
 describe('genWorkerCount (#693)', () => {
@@ -392,6 +397,7 @@ describe('startApp lifecycle and guards (#693)', () => {
       toClass: 'bishop',
       keepView: true,
     });
+    expect(app.openedAddress?.t).toBe(0.45);
 
     expect(app.spec).toBe(bishopSpec);
     expect(app.address.overrides.ringClass).toBe('bishop');
@@ -514,6 +520,8 @@ describe('startApp lifecycle and guards (#693)', () => {
     const ok = await app.started;
     expect(ok).toBe(true);
 
+    // Let the cancelled start-view import resume before checking for stale messages.
+    await vi.dynamicImportSettled();
     // Sim must only have received bishopSpec's setRing — never a stale post-swap setRing from greatSpec.
     const setRings = simW.sent.filter(
       (m): m is { type: 'setRing'; spec: { ringClass: string }; spawn: { ts0: number } } =>

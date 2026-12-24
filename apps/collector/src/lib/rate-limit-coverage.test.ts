@@ -217,6 +217,30 @@ function makeOgg(): Uint8Array<ArrayBuffer> {
 }
 
 describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4862)', () => {
+  it('denies repair event connections by IP before catalogue, DO or D1 access', async () => {
+    const { db, close } = makeFullSqliteD1();
+    try {
+      const { env, rlWorldIp } = makeSpyEnv(db, { denyWorldIp: 'repair-events:' });
+      env.RING_REPAIRS_DO = testCoordinator(env).namespace;
+      const lookup = vi.spyOn(env.RING_REPAIRS_DO, 'idFromName');
+      const prepare = vi.spyOn(db, 'prepare');
+      for (const ring of ['amber-hollow', 'invalid!']) {
+        const response = await handleRingRepairs(
+          new Request(`https://arcward.app/r/${ring}/repairs/events?class=small`, {
+            headers: { 'CF-Connecting-IP': '203.0.113.97' },
+          }),
+          env,
+        );
+        expect(response.status).toBe(429);
+      }
+      expect(rlWorldIp.calls).toEqual(Array(2).fill('repair-events:ip:203.0.113.97'));
+      expect(lookup).not.toHaveBeenCalled();
+      expect(prepare).not.toHaveBeenCalled();
+    } finally {
+      close();
+    }
+  });
+
   it('declares matching production and preview ratelimits bindings with valid period/limit and disjoint namespace_ids', () => {
     const raw = readFileSync(join(collectorRoot, 'wrangler.jsonc'), 'utf8');
     const parsed = JSON.parse(stripJsonComments(raw)) as WranglerConfigShape;

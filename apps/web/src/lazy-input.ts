@@ -3,6 +3,25 @@
 // until `startInput` attaches, keeping `capture.ts` and `wheel.ts` off bare `/` preloads.
 import type { InputHandle, InputOptions } from '@arcward/input';
 
+/** Remember play across deferred input loading and staggered page flag mounts. */
+export function trackPlay() {
+  let acted = false;
+  const win = globalThis.window;
+  function stop() {
+    win?.removeEventListener?.('keydown', onInput, true);
+    win?.removeEventListener?.('pointerdown', onInput, true);
+  }
+  function onInput(e: Event) {
+    // Opening the game on a phone is not yet play.
+    if ((e.target as Element | null)?.closest?.('.aw-mobile-start')) return;
+    acted = true;
+    stop();
+  }
+  win?.addEventListener?.('keydown', onInput, true);
+  win?.addEventListener?.('pointerdown', onInput, true);
+  return { hasActed: () => acted, stop };
+}
+
 interface LazyInputParams {
   readonly canvas: HTMLCanvasElement;
   readonly buffer: ArrayBuffer | SharedArrayBuffer;

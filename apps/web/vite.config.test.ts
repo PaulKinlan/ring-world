@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import viteConfig, {
@@ -26,6 +26,20 @@ function collectGroupTests(target: 'main' | 'worker') {
 }
 
 describe('apps/web/vite.config.ts (#5442)', () => {
+  it('allows the resolved QuickJS Wasm file in dev without allowing its store directory', () => {
+    const dev =
+      typeof viteConfig === 'function'
+        ? viteConfig({ command: 'serve', mode: 'development' })
+        : viteConfig;
+    const wasm = realpathSync(
+      join(
+        import.meta.dirname,
+        'node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm',
+      ),
+    );
+    expect(dev.server?.fs?.allow).toEqual([join(import.meta.dirname, '../..'), wasm]);
+  });
+
   it('sets build.sourcemap to "hidden" on both main and Service Worker builds', () => {
     const prod =
       typeof viteConfig === 'function'
@@ -559,6 +573,8 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       '/repo/packages/sim/src/pump-basin/basin.ts',
       '/repo/packages/sim/src/thermals/field.ts',
       '/repo/packages/sim/src/weather-terminator/field.ts',
+      '/repo/packages/sim/src/sidekick-build/session.ts',
+      '/repo/packages/sim/src/blueprints/index.ts',
       '/repo/packages/sim/src/sidekick-terraform/session.ts',
       '/repo/packages/sim/src/agent-api/autopilot.ts',
       '/repo/packages/sim/src/craft/chord/control.ts',
@@ -649,6 +665,8 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       'survival/system.ts',
       'inventory/system.ts',
       'pump-basin/system.ts',
+      'sim/src/sidekick-build/',
+      'sim/src/blueprints/',
       'sidekick-terraform/',
     ];
     for (const chunk of seen) {

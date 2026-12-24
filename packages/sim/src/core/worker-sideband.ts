@@ -34,6 +34,13 @@ export interface SidekickSessionSimMessage {
   readonly sidekick?: SidekickId;
 }
 
+/** The page requests a reticle pick, never a particular part or build ID. */
+export interface SidekickSelectSimMessage extends TrustedSidekickSession {
+  readonly __arcwardSidekickSelect: true;
+  readonly ringKey: string;
+  readonly op: 'select' | 'clear';
+}
+
 /** Private sideband message managing world-local named places for the trusted sidekick (#5762). */
 export type SidekickPlaceSimMessage =
   | {
@@ -65,7 +72,7 @@ export type DiggingSimPortPayload = { readonly command?: number; readonly revisi
     }
 );
 
-const MAX_DIG_SIM_RING_KEY_CHARS = 256;
+const MAX_SIM_RING_KEY_CHARS = 256;
 const MAX_SIDEKICK_ID_CHARS = 128;
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
@@ -76,8 +83,8 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isValidDigRingKey(raw: unknown): raw is string {
-  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_DIG_SIM_RING_KEY_CHARS;
+function isValidRingKey(raw: unknown): raw is string {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_SIM_RING_KEY_CHARS;
 }
 
 function isValidOwnerId(raw: unknown): raw is string {
@@ -145,6 +152,18 @@ export function isSidekickSessionSimMessage(value: unknown): value is SidekickSe
   return sidekick === undefined || isValidSidekickForOwner(ownerId, sidekick);
 }
 
+export function isSidekickSelectSimMessage(value: unknown): value is SidekickSelectSimMessage {
+  if (!isPlainRecord(value) || ownProp(value, '__arcwardSidekickSelect') !== true) return false;
+  const owner = ownProp(value, 'ownerId');
+  const op = ownProp(value, 'op');
+  return (
+    (op === 'select' || op === 'clear') &&
+    isValidOwnerId(owner) &&
+    isValidSidekickForOwner(owner, ownProp(value, 'sidekick')) &&
+    isValidRingKey(ownProp(value, 'ringKey'))
+  );
+}
+
 /** Type guard identifying private `__arcwardSidekickPlace` place-memory messages (#5762). */
 export function isSidekickPlaceSimMessage(value: unknown): value is SidekickPlaceSimMessage {
   if (!isPlainRecord(value)) return false;
@@ -180,7 +199,7 @@ export function sanitizeDigSimPayload(raw: unknown): DiggingSimPortPayload | nul
   if (!isPlainRecord(raw)) return null;
   const type = ownProp(raw, 'type');
   const rk = ownProp(raw, 'ringKey');
-  if (rk !== undefined && !isValidDigRingKey(rk)) return null;
+  if (rk !== undefined && !isValidRingKey(rk)) return null;
   const command = ownProp(raw, 'command');
   const revision = ownProp(raw, 'revision');
   const ringKeyOpt = {
@@ -229,6 +248,7 @@ export function createChannelPortSkippingSideband(scope: WorkerScope): PortLike 
           isCameraFovSimMessage(ev?.data) ||
           isServerOffsetMessage(ev?.data) ||
           isSidekickSessionSimMessage(ev?.data) ||
+          isSidekickSelectSimMessage(ev?.data) ||
           isSidekickPlaceSimMessage(ev?.data)
         ) {
           return;

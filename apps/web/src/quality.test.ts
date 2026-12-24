@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  parseTierHeavyRecord,
+  RENDER_DYNRES_EVENT,
+  RENDER_TIER_HEAVY_EVENT,
+  shouldEngageLowTierGovernor,
+  shouldStepDownPresetOnTierHeavy,
+} from './four-tier-quality/runtime.ts';
+import {
   backingCanvasSize,
   backingCanvasSizeForPreset,
   detectDefaultQualityPreset,
@@ -12,18 +19,13 @@ import {
   nextQualityUrlParam,
   parseQualityParam,
   parseQualityPresetParam,
-  parseTierHeavyRecord,
   QUALITY_PRESET_BASE,
   QUALITY_PRESET_MAX_DPR,
   QUALITY_PRESET_STORAGE_KEY,
-  RENDER_DYNRES_EVENT,
-  RENDER_TIER_HEAVY_EVENT,
   resolveQuality,
   resolveQualityPresetStart,
   saveQualityPreset,
   scaledCanvasSize,
-  shouldEngageLowTierGovernor,
-  shouldStepDownPresetOnTierHeavy,
   startQuality,
   stepDownQualityPreset,
 } from './quality.ts';

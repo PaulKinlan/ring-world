@@ -94,7 +94,7 @@ pnpm -s logs errors --remote --since 24h --automation agent --json
 
 These rows (including slow histograms) carry `automation` plus `browser` (family/major),
 `platform`, `webdriver` (1/0) and `hardwareConcurrency` from the first `obs.start`.
-Any retained automated boot, Android probe or software GPU marker (as for `players=1` below) makes
+Any retained automated boot, probe or software GPU marker (as for `players=1` below) makes
 the session `agent`, even without a boot or with `webdriver: 0`. Otherwise `human`
 requires an explicit negative automation flag at first boot, **not proof of a person**.
 Unknown sessions appear only in `all`. Older markers may lack browser details. New clients split
@@ -106,10 +106,12 @@ check the session's GPU as well. `gpu: "unknown"` is not evidence of a player
 budget breach or proof of automation. An empty digest is not a pass.
 
 **Real players only (`players=1`).** Agents test against production in headless
-Chromium, so their sessions land in the same tables as players'. `players=1` leaves out
+Chromium. Point production harnesses at `?telemetry=off` or send `Sec-GPC: 1`
+to avoid recording test traffic. `players=1` leaves out
 sessions that ran under automation (`obs.start` carries `automated: true` when
-`navigator.webdriver` is set), likely probes (`obs.start` reports `platform: "Android"`
-and numeric `hardwareConcurrency >= 64` even with WebDriver off), or sessions
+`navigator.webdriver` is set), likely probes (`obs.start` reports numeric `hardwareConcurrency`
+of at least 64 on Android or at least 32 with missing or empty `platform`, or a
+`navigation` reports 0–5 ms TTFB, 0–80 ms DCL and a positive transfer below 5000 bytes), or sessions
 on a software GPU (`isSoftware` on `gpu` or
 `perf.device`, `perf.device` arch SwiftShader or llvmpipe, or `render.adapter`
 `isFallbackAdapter`); the software-GPU rule also catches

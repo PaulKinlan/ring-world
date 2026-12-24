@@ -130,7 +130,7 @@ describe('?flags=sidekick web integration (#4881)', () => {
     expect(sidekickFlag.task).toBe('web-sidekick-integration');
     expect(sidekickFlag.defaultEnabled).toBeUndefined();
     expect(sidekickFlag.defaults).toBeUndefined();
-    expect(typeof sidekickFlag.configure).toBe('function');
+    expect(sidekickFlag.configure).toBeUndefined();
     expect(typeof sidekickFlag.apply).toBe('function');
   });
 

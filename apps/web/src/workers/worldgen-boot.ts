@@ -19,6 +19,15 @@ export function startWorldgenWorker(
   handlers?: Map<string, WorldgenJobHandler<GenJob, GenResult>>,
   opfsOpts?: WorldgenOpfsOptions,
 ): WorldgenWorkerHandle & { readonly opfs: WorldgenOpfsHandle } {
+  scope.addEventListener('message', (ev: MessageEvent<unknown>) => {
+    const data = ev.data as Record<string, unknown> | null | undefined;
+    if (!data || !Object.hasOwn(data, '__arcwardLandmarkPort')) return;
+    if (!(data.port instanceof MessagePort)) return;
+    const port = data.port;
+    void import('../arch-flight/landmark-service.ts')
+      .then(({ serveLandmarks }) => serveLandmarks(port))
+      .catch(() => port.close());
+  });
   return withStartViewSidebandScope(scope, (sidebandScope) =>
     withWorldgenOpfsScope(
       sidebandScope,

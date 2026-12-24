@@ -30,13 +30,14 @@ import type { InputHandle, InputOptions } from '@arcward/input';
 import { applyTelemetryQuery, gpuClass, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
+import { watchSize } from './four-tier-quality/watch-size.ts';
 import {
   gpuHelpNote,
   gpuHelpPlatform,
   needsGpuHelp,
   renderFatalReport,
 } from './gpu-help/classify.ts';
-import { attachLazyInput } from './lazy-input.ts';
+import { attachLazyInput, trackPlay } from './lazy-input.ts';
 import {
   type BackingResolution,
   backingCanvasSizeForPreset,
@@ -198,10 +199,17 @@ export interface App {
   readonly quality: Quality;
   /** Active 4-tier quality preset (`'low' | 'medium' | 'high' | 'ultra'`, #4603). */
   readonly qualityPreset?: QualityPreset;
+  /** Device hint used at startup, distinct from an explicit quality pin. */
+  readonly learnedQuality?: boolean;
+  /** An explicit preset pick this visit, even if unchanged or storage is unavailable. */
+  readonly playerPickedQuality?: boolean;
+  readonly learnedDpr?: number;
   /** Active resting horizontal camera field of view in degrees (`50..110`, default `80`, #4857). */
   readonly fovDeg?: number;
   /** Active offscreen WebGPU backing dimensions and quality tier (#300). */
   readonly backingSize: BackingResolution;
+  /** Send CSS dimensions and effective DPR to render and publish the resulting backing size. */
+  resizeBacking?(width: number, height: number, dpr: number): void;
   /** True when snapshots are shared memory, false when they are copied over ports. */
   readonly shared: boolean;
   readonly render: Channel<RenderToMain, MainToRender> | undefined;
@@ -232,6 +240,8 @@ export interface App {
   onRingChange?(listener: (next: AppRingUpdate) => void): () => void;
   /** The running input capture, once input has started; undefined before and after stop. */
   readonly input?: InputHandle;
+  /** Input history for arrival effects that mount after controls become available. */
+  readonly play?: ReturnType<typeof trackPlay>;
   /** Programmatically releases pointer lock so the next `Tab` can re-lock without Escape cooldown. */
   exitPointerLock(): void;
   stop(): void;
@@ -452,7 +462,9 @@ export function startApp(opts: AppOptions): App {
     smartDefaultEnabled: opts.enableSmartQualityDefault === true,
   });
   let keptQuality: QualityPreset | undefined = initialQuality.urlParam;
-  const readDpr = (): number => opts.dpr ?? globalThis.devicePixelRatio;
+  let learnedDpr = opts.dpr === undefined ? initialQuality.learnedDpr : undefined;
+  const readDpr = (): number =>
+    opts.dpr ?? Math.min(learnedDpr ?? Infinity, globalThis.devicePixelRatio);
   const link = (a: WorldAddress): string => {
     const base = appendKeptQueryExtras(addressPath(a), {
       cylinder: keptCylinder,
@@ -491,8 +503,6 @@ export function startApp(opts: AppOptions): App {
 
   let stopped = false;
   let emitSize: (() => void) | undefined;
-  let adjustInputSpeed: ((notches: number) => void) | undefined;
-  let exitInputPointerLock: (() => void) | undefined;
   let clearPendingUrlSync: (() => void) | undefined;
   let sendRingUpdate: ((next: AppRingUpdate) => void) | undefined;
   let abortStartView: (() => void) | undefined;
@@ -545,6 +555,7 @@ export function startApp(opts: AppOptions): App {
     initialScaled.dpr,
     initialQuality.preset,
   );
+  let automaticQuality = false;
   const updateBackingSize = (next: BackingResolution): void => {
     if (
       backingSize.quality === next.quality &&
@@ -555,10 +566,13 @@ export function startApp(opts: AppOptions): App {
     ) {
       return;
     }
-    backingSize = next;
+    const published = automaticQuality ? { ...next, automatic: true } : next;
+    backingSize = published;
     for (const listener of [...qualityListeners]) {
+      // A nested resize already notified the remaining listeners of the newer size.
+      if (backingSize !== published) break;
       try {
-        listener(next);
+        listener(backingSize);
       } catch (e) {
         obs.error(e, { kind: 'app.quality-listener' });
       }
@@ -580,7 +594,18 @@ export function startApp(opts: AppOptions): App {
     flags: [] as string[],
     quality: initialQuality.quality as Quality,
     qualityPreset: initialQuality.preset as QualityPreset,
+    learnedQuality: initialQuality.reason === 'learned',
+    playerPickedQuality: false,
+    get learnedDpr() {
+      return learnedDpr;
+    },
     fovDeg: initialFovDeg,
+    resizeBacking(width: number, height: number, dpr: number) {
+      if (stopped || !app.render) return;
+      // A listener may restore the governor's DPR and send a newer size synchronously.
+      app.render.send({ v: 1, type: 'resize', width, height, dpr });
+      updateBackingSize(backingCanvasSizeForPreset(width, height, dpr, app.qualityPreset));
+    },
     get backingSize(): BackingResolution {
       return backingSize;
     },
@@ -588,30 +613,33 @@ export function startApp(opts: AppOptions): App {
     render: undefined as Channel<RenderToMain, MainToRender> | undefined,
     sim: undefined as Channel<SimToMain, MainToSim> | undefined,
     input: undefined as InputHandle | undefined,
+    play: undefined as ReturnType<typeof trackPlay> | undefined,
     started: started.promise,
     ringReady: ringReady.promise,
     firstFrame: firstFrame.promise,
     setQuality(quality: Quality) {
       if (stopped || (quality !== 'low' && quality !== 'high')) return;
-      const nextPreset = qualityPresetFromLegacy(quality);
-      if (quality === app.quality && nextPreset === app.qualityPreset) return;
-      app.setQualityPreset(nextPreset);
+      app.setQualityPreset(qualityPresetFromLegacy(quality));
     },
     setQualityPreset(preset: QualityPreset, setOpts?: { readonly persist?: boolean }) {
-      if (stopped || !isQualityPreset(preset) || preset === app.qualityPreset) return;
+      if (stopped || !isQualityPreset(preset)) return;
+      if (setOpts?.persist !== false) app.playerPickedQuality = true;
+      if (setOpts?.persist ?? opts.enableSmartQualityDefault === true) {
+        saveQualityPreset(preset);
+      }
+      if (preset === app.qualityPreset) return;
       const quality = QUALITY_PRESET_BASE[preset];
       app.qualityPreset = preset;
       app.quality = quality;
-      keptQuality = nextQualityPresetUrlParam(
-        preset,
-        initialQuality.urlParam,
-        initialQuality.preset,
-      );
-      if (
-        setOpts?.persist === true ||
-        (opts.enableSmartQualityDefault === true && setOpts?.persist !== false)
-      ) {
-        saveQualityPreset(preset);
+      learnedDpr = undefined;
+      automaticQuality = setOpts?.persist === false;
+      // An automatic change must not turn a reload into an explicit URL pin.
+      if (setOpts?.persist !== false) {
+        keptQuality = nextQualityPresetUrlParam(
+          preset,
+          initialQuality.urlParam,
+          initialQuality.preset,
+        );
       }
       hub.setContext({ quality });
       const msg: MainToRender = { v: 1, type: 'setQuality', quality, preset };
@@ -644,7 +672,7 @@ export function startApp(opts: AppOptions): App {
       };
     },
     adjustSpeed(notches: number) {
-      if (!stopped) adjustInputSpeed?.(notches);
+      if (!stopped) app.input?.adjustSpeed?.(notches);
     },
     readLiveView(): LiveViewPose | null {
       if (stopped || !viewReader) return null;
@@ -697,6 +725,7 @@ export function startApp(opts: AppOptions): App {
       abortStartView = undefined;
       app.spec = next.spec;
       app.address = next.address;
+      app.openedAddress = next.address;
       const liveTv =
         typeof globalThis.location?.search === 'string'
           ? new URLSearchParams(globalThis.location.search).get('terrainVersion')?.trim()
@@ -751,7 +780,7 @@ export function startApp(opts: AppOptions): App {
       };
     },
     exitPointerLock() {
-      if (!stopped) exitInputPointerLock?.();
+      if (!stopped) app.input?.exitPointerLock?.();
     },
     stop() {
       if (stopped) return;
@@ -1046,8 +1075,7 @@ export function startApp(opts: AppOptions): App {
         if (!stopped) obs.event('sim.ready');
       });
       // For the UI and the bench, which add their own listeners through app.sim.
-      sim.on('survey', () => {});
-      sim.on('pathDone', () => {});
+      for (const t of ['survey', 'pathDone', 'atlas', 'discovery'] as const) sim.on(t, () => {});
       const simObs = (obsPorts[1] as MessageChannel).port2;
       sim.send(
         { v: 1, type: 'init', flags, snapshots, snapshotPort: simRender.port1, obs: simObs },
@@ -1132,13 +1160,14 @@ export function startApp(opts: AppOptions): App {
 
     // (6) input, resize and the address bar.
     step('input', () => {
-      const render = app.render as Channel<RenderToMain, MainToRender>;
       const sim = app.sim as Channel<SimToMain, MainToSim>;
       const activeWiring = wiring as NonNullable<typeof wiring>;
       const writer = new SnapshotWriter(activeWiring.input, {
         name: 'input',
         ports: [live[0] as Worker, live[1] as Worker],
       });
+      app.play = trackPlay();
+      stops.push(app.play.stop);
       const lazyInput = attachLazyInput({
         canvas: opts.canvas,
         buffer: activeWiring.input,
@@ -1146,9 +1175,7 @@ export function startApp(opts: AppOptions): App {
         inputOptions: opts.inputOptions,
         isStopped: () => stopped,
         onInput(input) {
-          adjustInputSpeed = input?.adjustSpeed;
           app.input = input;
-          exitInputPointerLock = input?.exitPointerLock;
         },
         onError: (err) => obs.error(err, { kind: 'boot.input' }),
       });
@@ -1160,11 +1187,7 @@ export function startApp(opts: AppOptions): App {
         readDpr,
         opts.dpr === undefined,
         () => app.qualityPreset,
-        (width, height, dpr) => {
-          if (stopped) return;
-          updateBackingSize(backingCanvasSizeForPreset(width, height, dpr, app.qualityPreset));
-          render.send({ v: 1, type: 'resize', width, height, dpr });
-        },
+        app.resizeBacking,
       );
       emitSize = sizeWatcher.emit;
       stops.push(sizeWatcher.stop);
@@ -1304,66 +1327,4 @@ function deferred<T>(): { promise: Promise<T>; resolve(v: T): void } {
 function withoutPlace(a: WorldAddress): WorldAddress {
   const { sector: _s, x: _x, y: _y, ...rest } = a;
   return rest;
-}
-
-/** Calls `fn` with the capped offscreen canvas size and DPR now and on every resize. */
-function watchSize(
-  canvas: HTMLCanvasElement,
-  readDpr: () => number,
-  useDeviceBox: boolean,
-  getPreset: () => QualityPreset,
-  fn: (width: number, height: number, dpr: number) => void,
-): { stop(): void; emit(): void } {
-  let lastCssWidth = 0;
-  let lastCssHeight = 0;
-  let lastBox: { readonly inlineSize: number; readonly blockSize: number } | undefined;
-  let observed = false;
-
-  const emit = (): void => {
-    const css = observed
-      ? { width: lastCssWidth, height: lastCssHeight }
-      : canvas.getBoundingClientRect();
-    if (css.width <= 0 || css.height <= 0) return;
-    const { width, height, dpr } = scaledCanvasSizeForPreset(
-      css.width,
-      css.height,
-      readDpr(),
-      getPreset(),
-      observed && useDeviceBox ? lastBox : undefined,
-    );
-    fn(width, height, dpr);
-  };
-
-  if (typeof ResizeObserver !== 'function') {
-    return { stop: () => {}, emit };
-  }
-  const ro = new ResizeObserver((entries) => {
-    const e = entries[entries.length - 1];
-    if (!e) return;
-    observed = true;
-    lastCssWidth = e.contentRect.width;
-    lastCssHeight = e.contentRect.height;
-    const box = e.devicePixelContentBoxSize?.[0];
-    lastBox = box ? { inlineSize: box.inlineSize, blockSize: box.blockSize } : undefined;
-    emit();
-  });
-  try {
-    ro.observe(canvas, { box: 'device-pixel-content-box' });
-  } catch {
-    try {
-      ro.observe(canvas);
-    } catch {
-      // Ignore observe errors on synthetic canvas stubs.
-    }
-  }
-  return {
-    stop: () => {
-      try {
-        ro.disconnect();
-      } catch {
-        // Ignore disconnect errors on torn-down observers.
-      }
-    },
-    emit,
-  };
 }

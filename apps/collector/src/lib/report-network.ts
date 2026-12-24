@@ -35,7 +35,7 @@ function networkPrefix(ip: string): string | null {
 export async function reportNetworkHash(
   request: Request,
   env: Env,
-  kind: 'trace' | 'echo',
+  kind: 'trace' | 'echo' | 'build',
   ringKey: string,
   targetId: string,
 ): Promise<string | null> {

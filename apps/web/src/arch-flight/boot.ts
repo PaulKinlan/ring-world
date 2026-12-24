@@ -12,23 +12,18 @@ import { readLatestCraftTelemetry } from '../craft/bridge.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { formatJumpDistance } from '../quick-jump/target.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
-import {
-  type ArchAim,
-  aimAtArch,
-  describeAim,
-  groundUnder,
-  type Landing,
-  placeName,
-  planLanding,
-  projectToScreen,
-} from './aim.ts';
+import { type ArchAim, aimAtArch, describeAim, placeName, projectToScreen } from './aim.ts';
 import {
   bearingWords,
   LANDMARKS_TO_EARN,
   type LandmarkLog,
   nextLandmark,
+  POINT_OUT_M,
   watchLandmarks,
 } from './earn.ts';
+import type { Landing } from './landing.ts';
+import { createLandmarkFinder } from './landmark-client.ts';
+import type { PlannedLanding } from './landmark-service.ts';
 import { type ArchFlightPath, directionTo, isOnPath, planArchFlight } from './path.ts';
 import { createArchFlightUi } from './ui.ts';
 
@@ -80,6 +75,7 @@ export interface ArchFlightController {
 
 export function attachArchFlight(
   app: App,
+  port: MessagePort,
   watch: (onReached: (entry: AtlasEntry) => void) => LandmarkLog = (on) => watchLandmarks(app, on),
 ): ArchFlightController {
   const doc = document;
@@ -93,6 +89,11 @@ export function attachArchFlight(
   let holdFrom: number | null = null;
   let padHeld = false;
   let surveyKeys: readonly string[] = ['KeyE'];
+  const finder = createLandmarkFinder(port);
+  /** A search for the place to land is under way. */
+  let planning = false;
+  /** Counts what the page has begun to say, so that a late answer is not told. */
+  let told = 0;
   let flight: Flight | null = null;
   let home: RingPos | null = null;
   /** What the gold ring is drawn round: the start of the last flight, or the next landmark. */
@@ -163,17 +164,26 @@ export function attachArchFlight(
     }, TELL_MS);
   };
 
-  /** Marks the next landmark to walk to and says where it is. */
-  const pointOutLandmark = (): string => {
-    const view = app.readLiveView();
-    const next = spec && view ? nextLandmark(spec, contextFor(spec), view.pos, log) : null;
-    if (!spec || !view || !next) {
-      unmark();
-      return '';
-    }
-    mark({ ...next.pos, h: next.pos.h + 2 }, LANDMARK_MARK_S);
-    const metres = Math.max(10, Math.round(next.distanceM / 10) * 10);
-    return ` The nearest is ${metres.toLocaleString('en')} m ${bearingWords(spec, view.pos, view.look[0], next.pos)}.`;
+  /** Says `text` and where the next landmark to walk to is, and marks it. */
+  const tellTheNext = (text: string): void => {
+    const near = spec;
+    const from = app.readLiveView();
+    if (!near || !from) return;
+    const turn = ++told;
+    finder.near({ spec: near, pos: { ...from.pos }, radiusM: POINT_OUT_M }, (features) => {
+      const view = app.readLiveView();
+      if (stopped || flight || turn !== told || spec !== near || !view) return;
+      const next = features && nextLandmark(near, features, view.pos, log);
+      if (!next) {
+        unmark();
+        tell(text);
+        return;
+      }
+      mark({ ...next.pos, h: next.pos.h + 2 }, LANDMARK_MARK_S);
+      const metres = Math.max(10, Math.round(next.distanceM / 10) * 10);
+      const way = bearingWords(near, view.pos, view.look[0], next.pos);
+      tell(`${text} The nearest is ${metres.toLocaleString('en')} m ${way}.`);
+    });
   };
 
   const onReached = (entry: AtlasEntry): void => {
@@ -182,10 +192,10 @@ export function attachArchFlight(
     const name = featureName(entry.kind, entry.nameSeed);
     obs.event('arch-flight.landmark', { reached: log.reached });
     if (left > 0) {
-      const where = pointOutLandmark();
-      tell(`You found ${name}. ${left} more and you can fly to the arch.${where}`);
+      tellTheNext(`You found ${name}. ${left} more and you can fly to the arch.`);
       return;
     }
+    told++;
     unmark();
     const key = keyLabel();
     tell(
@@ -199,9 +209,7 @@ export function attachArchFlight(
     if (now - toldAt < REMIND_MS) return;
     toldAt = now;
     const left = LANDMARKS_TO_EARN - log.reached;
-    tell(
-      `Walk to ${left} landmark${left === 1 ? '' : 's'} and you can fly up there.${pointOutLandmark()}`,
-    );
+    tellTheNext(`Walk to ${left} landmark${left === 1 ? '' : 's'} and you can fly up there.`);
   };
 
   const poll = (): void => {
@@ -211,7 +219,8 @@ export function attachArchFlight(
       return;
     }
     const view = app.readLiveView();
-    const next = view && canOffer() ? aimAtArch(spec, view.pos, view.look, home) : null;
+    const next =
+      view && !planning && canOffer() ? aimAtArch(spec, view.pos, view.look, home) : null;
     const now = performance.now();
     if (!next) {
       if (aim) withdraw();
@@ -262,20 +271,34 @@ export function attachArchFlight(
 
   const contextFor = (s: RingSpec) => sharedMainRingContext(s);
 
+  /** Asks for a place to land at what the player is aiming at, then flies there. */
   const launch = (): void => {
     const view = app.readLiveView();
     const target = aim;
-    if (stopped || flight || !spec || !view || !target || !app.sim) return;
+    const ring = spec;
+    if (stopped || flight || planning || !ring || !view || !target || !app.sim) return;
     withdraw();
-    const ctx = contextFor(spec);
-    const land = planLanding(spec, ctx, target.pos, target.distanceM);
+    planning = true;
+    finder.land(
+      { spec: ring, from: { ...view.pos }, target: target.pos, distanceM: target.distanceM },
+      (planned) => {
+        planning = false;
+        if (planned && !stopped && !flight && spec === ring) takeOff(ring, target, planned);
+      },
+    );
+  };
+
+  const takeOff = (ring: RingSpec, target: ArchAim, planned: PlannedLanding): void => {
+    const view = app.readLiveView();
+    if (!view || !app.sim) return;
+    const land = planned.landing;
     const from = { ...view.pos };
     const path = planArchFlight(
-      spec,
+      ring,
       from,
       [view.look[0], view.look[1]],
       land.pos,
-      groundUnder(spec, ctx, from),
+      planned.groundFromM,
       land.groundM,
     );
     flight = {
@@ -283,8 +306,8 @@ export function attachArchFlight(
       mode: land.mode,
       from,
       startTick: view.tick,
-      place: placeName(spec, ctx, land.pos),
-      distanceM: Math.hypot(...directionTo(spec, land.pos, from)),
+      place: placeName(ring, contextFor(ring), land.pos),
+      distanceM: Math.hypot(...directionTo(ring, land.pos, from)),
       startedAt: performance.now(),
       landed: false,
     };
@@ -293,7 +316,7 @@ export function attachArchFlight(
     unmark();
     hideHud(true);
     obs.event('arch-flight.start', {
-      ringClass: spec.ringClass,
+      ringClass: ring.ringClass,
       distanceM: Math.round(target.distanceM),
       home: target.home,
     });
@@ -454,6 +477,7 @@ export function attachArchFlight(
     withdraw();
     flight = null;
     home = null;
+    told++;
     toldAt = Number.NEGATIVE_INFINITY;
   };
   const offRing = app.onRingChange?.((next) => {
@@ -480,6 +504,7 @@ export function attachArchFlight(
       abandon();
       stopped = true;
       log.stop();
+      finder.stop();
       clearInterval(timer);
       win.cancelAnimationFrame(raf);
       win.removeEventListener('keydown', onKeyDown, true);

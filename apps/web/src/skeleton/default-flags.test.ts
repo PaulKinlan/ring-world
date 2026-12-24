@@ -65,6 +65,22 @@ describe('default-on membership comes from the flag definitions', () => {
     }
   });
 
+  it('the ring of light reaches the render worker on a plain link, also on a low-quality start', () => {
+    expect(resolveSkeletonDefaultFlags(new Set())).toContain('ring-pulse');
+    expect(resolveSkeletonDefaultFlags(new Set(), { lowStart: true })).toContain('ring-pulse');
+  });
+
+  it('a page flag that is on by default and has a render pass of its own name sends that name to the workers', () => {
+    const pageOnly = [...PAGE_FLAGS.values()].filter(
+      (f) =>
+        f.defaultEnabled &&
+        PASS_FLAG_NAMES.has(f.name) &&
+        !f.defaults &&
+        !f.bootWorkerFlags?.includes(f.name),
+    );
+    expect(pageOnly.map((f) => f.name)).toEqual([]);
+  });
+
   it('the resolver returns every group on a plain start and nothing outside them', () => {
     const resolved = resolveSkeletonDefaultFlags(new Set());
     const expected = DEFAULT_GROUPS.filter(

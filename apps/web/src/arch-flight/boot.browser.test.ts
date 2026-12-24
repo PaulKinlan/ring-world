@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { type ArchFlightController, attachArchFlight, HOLD_MS, QUIET_MS, TELL_MS } from './boot.ts';
 import { LANDMARKS_TO_EARN } from './earn.ts';
+import { serveLandmarks } from './landmark-service.ts';
 import { angleBetween, directionTo, lookAlong } from './path.ts';
 
 const { spec } = ringSpecFromName('amber-hollow');
@@ -38,7 +39,9 @@ function start(reducedMotion = false, reached = LANDMARKS_TO_EARN) {
   } as unknown as App;
   const log = { ready: true, reached, has: () => false, stop: () => undefined };
   let onReached: (entry: AtlasEntry) => void = () => undefined;
-  controller = attachArchFlight(app, (on) => {
+  const channel = new MessageChannel();
+  serveLandmarks(channel.port2);
+  controller = attachArchFlight(app, channel.port1, (on) => {
     onReached = on;
     return log;
   });
@@ -55,6 +58,14 @@ function start(reducedMotion = false, reached = LANDMARKS_TO_EARN) {
     lookUp: () => (view.look = lookAlong(directionTo(spec, EYE, TARGET))),
   };
 }
+
+/** Waits in real time, since the searches answer over a real port while the timers are faked. */
+const realTimeout = window.setTimeout.bind(window);
+const until = async (done: () => boolean | undefined): Promise<void> => {
+  for (let i = 0; i < 500 && !done(); i++) await new Promise((r) => realTimeout(r, 10));
+  expect(done()).toBe(true);
+};
+const tookOff = () => until(() => controller?.flying);
 
 const key = (type: 'keydown' | 'keyup', code: string) =>
   window.dispatchEvent(new KeyboardEvent(type, { code, bubbles: true }));
@@ -75,7 +86,7 @@ describe('arch flight on the page', () => {
     expect(t.$('offer').hidden).toBe(true);
   });
 
-  it('says what is left to do until three landmarks are reached, then offers the flight', () => {
+  it('says what is left to do until three landmarks are reached, then offers the flight', async () => {
     const t = start(false, 1);
     t.lookUp();
     document.documentElement.classList.add('aw-arriving');
@@ -84,6 +95,7 @@ describe('arch flight on the page', () => {
     document.documentElement.classList.remove('aw-arriving');
     vi.advanceTimersByTime(600);
     expect(t.$('offer').hidden).toBe(true);
+    await until(() => t.$('line').textContent !== '');
     expect(t.$('line').textContent).toMatch(/^Walk to 2 landmarks and you can fly up there\./);
     key('keydown', 'KeyE');
     vi.advanceTimersByTime(HOLD_MS * 2);
@@ -93,6 +105,7 @@ describe('arch flight on the page', () => {
     expect(t.$('line').dataset.shown).toBe('false');
 
     t.reach();
+    await until(() => t.$('line').dataset.shown === 'true');
     expect(t.$('line').textContent).toMatch(/^You found .+\. 1 more and you can fly to the arch\./);
     t.reach();
     expect(t.$('line').textContent).toMatch(
@@ -106,7 +119,7 @@ describe('arch flight on the page', () => {
     expect(t.$('line').dataset.shown).toBe('false');
   });
 
-  it('keeps a tap for the survey and flies on a hold', () => {
+  it('keeps a tap for the survey and flies on a hold', async () => {
     const t = start();
     t.lookUp();
     vi.advanceTimersByTime(600);
@@ -118,6 +131,7 @@ describe('arch flight on the page', () => {
 
     key('keydown', 'KeyE');
     vi.advanceTimersByTime(HOLD_MS + 200);
+    await tookOff();
     const flight = path(t.sent);
     if (flight?.type !== 'followPath') throw new Error('no flight');
     expect(flight.keyframes[0]?.pos).toEqual(EYE);
@@ -127,11 +141,12 @@ describe('arch flight on the page', () => {
     expect(t.$('line').checkVisibility()).toBe(true);
   });
 
-  it('gives the page back at the end, marks the start and offers the way home', () => {
+  it('gives the page back at the end, marks the start and offers the way home', async () => {
     const t = start();
     t.lookUp();
     vi.advanceTimersByTime(600);
     t.$('offer').click();
+    await tookOff();
     const flight = path(t.sent);
     if (flight?.type !== 'followPath') throw new Error('no flight');
     const last = flight.keyframes.at(-1);
@@ -152,11 +167,12 @@ describe('arch flight on the page', () => {
     expect(t.$('offer').textContent).toContain('Fly back');
   });
 
-  it('lands at once when skipped', () => {
+  it('lands at once when skipped', async () => {
     const t = start();
     t.lookUp();
     vi.advanceTimersByTime(600);
     t.$('offer').click();
+    await tookOff();
     key('keydown', 'Escape');
     vi.advanceTimersByTime(1000);
     expect(t.sent.at(-1)).toMatchObject({ type: 'setMode', mode: 'walk' });
@@ -166,11 +182,12 @@ describe('arch flight on the page', () => {
     expect(clean()).toBe(false);
   });
 
-  it('lets go when something else moves the player in mid flight', () => {
+  it('lets go when something else moves the player in mid flight', async () => {
     const t = start();
     t.lookUp();
     vi.advanceTimersByTime(600);
     t.$('offer').click();
+    await tookOff();
     const flight = path(t.sent);
     if (flight?.type !== 'followPath') throw new Error('no flight');
     const mid = flight.keyframes.find((k) => k.atS >= 10);
@@ -189,22 +206,24 @@ describe('arch flight on the page', () => {
     expect(t.sent.some((m) => m.type === 'teleport')).toBe(false);
   });
 
-  it('never moves the camera for a player who asked for less motion', () => {
+  it('never moves the camera for a player who asked for less motion', async () => {
     const t = start(true);
     t.lookUp();
     vi.advanceTimersByTime(600);
     t.$('offer').click();
+    await tookOff();
     vi.advanceTimersByTime(1000);
     expect(path(t.sent)).toBeUndefined();
     expect(t.sent.some((m) => m.type === 'teleport')).toBe(true);
     expect(controller?.flying).toBe(false);
   });
 
-  it('leaves nothing behind when switched off in mid flight', () => {
+  it('leaves nothing behind when switched off in mid flight', async () => {
     const t = start();
     t.lookUp();
     vi.advanceTimersByTime(600);
     t.$('offer').click();
+    await tookOff();
     controller?.stop();
     expect(clean()).toBe(false);
     expect(document.querySelector('.aw-af')).toBeNull();

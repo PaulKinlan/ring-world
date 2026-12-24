@@ -1,19 +1,21 @@
 // Runtime resolution governor wiring for `mobile-quality-tier` (loaded lazily from
 // `flags/mobile-quality-tier.ts` after workers start so `governor.ts` stays off cold boot, Refs #4765).
 import {
+  FRAME_BUDGET_MS,
   FRAME_INTERVAL_METRIC,
   GPU_FRAME_METRIC,
-  type MainToRender,
   type ObsRecord,
 } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { App, AppOptions } from '../../app.ts';
 import {
-  effectiveDpr,
   parseTierHeavyRecord,
   RENDER_DYNRES_EVENT,
+  setGovernedDpr,
   shouldEngageLowTierGovernor,
-} from '../../quality.ts';
+  updateLearnedDpr,
+} from '../../four-tier-quality/runtime.ts';
+import { effectiveDpr, loadSavedQualityPreset, parseQualityPresetParam } from '../../quality.ts';
 import {
   refreshFromIntervals,
   safeTierObsEvent,
@@ -31,6 +33,8 @@ import {
 export const INTERVAL_WINDOW_MS = 5000;
 /** Windows with fewer frames than this are a pause (hidden tab, stalled loop), not a measure. */
 export const MIN_WINDOW_FRAMES = 10;
+/** Windows without any GPU time after which a session counts as having no GPU timing. */
+const UNTIMED_WINDOWS = 3;
 /** Frames timed on the main thread to learn the display's refresh interval. */
 export const REFRESH_PROBE_FRAMES = 30;
 /** Severe mobile frame interval (ms) that triggers DPR downshift even before dynres reaches its floor. */
@@ -118,10 +122,21 @@ function runResolutionGovernor(
   let lastT: number | undefined;
   let lastRefreshMs: number | undefined;
   let stopped = false;
-  let engaged = !waitForLowFloor;
-  let seenDynres = false;
+  let restored = waitForLowFloor && app.qualityPreset === 'low' ? app.learnedDpr : undefined;
+  let engaged = !waitForLowFloor || restored !== undefined;
+  let seenDynres = restored !== undefined;
   let dynresAtFloor = false;
-  let desktopGpuBudgetMs = 0;
+  let desktopGpuBudgetMs = restored === undefined ? 0 : FRAME_BUDGET_MS.gpu;
+  let gpuTimed = false;
+  let untimedWindows = 0;
+  const canLearn =
+    waitForLowFloor &&
+    boot.enableSmartQualityDefault === true &&
+    boot.quality === undefined &&
+    boot.preset === undefined &&
+    initialBootDpr === undefined &&
+    !parseQualityPresetParam(env.search) &&
+    !new URLSearchParams(env.search).has('bench');
 
   const sendCanvasResize = (dpr: number): void => {
     try {
@@ -133,14 +148,7 @@ function runResolutionGovernor(
         rect.width > 0 &&
         rect.height > 0
       ) {
-        const msg: MainToRender = {
-          v: 1,
-          type: 'resize',
-          width: rect.width,
-          height: rect.height,
-          dpr,
-        };
-        app.render?.send(msg);
+        app.resizeBacking?.(rect.width, rect.height, dpr);
       }
     } catch {
       // Isolate transient canvas/render-worker send errors during scale updates.
@@ -169,6 +177,7 @@ function runResolutionGovernor(
   const makeGovernor = (): ResolutionGovernor => {
     const gov = createResolutionGovernor({
       maxScale: ceiling(),
+      ...(restored !== undefined ? { initialScale: restored } : {}),
       minScale: minScaleFloor(),
       now: env.now,
       onScale: (c) => {
@@ -176,6 +185,15 @@ function runResolutionGovernor(
         // quality change) keep the governor's scale; this one is sent at once.
         boot.dpr = c.to;
         sendCanvasResize(c.to);
+        if (
+          canLearn &&
+          c.reason !== 'max' &&
+          c.to >= DYNRES_BACKING_MIN_SCALE &&
+          !loadSavedQualityPreset()
+        ) {
+          setGovernedDpr(app, c.to);
+          updateLearnedDpr(c.to);
+        }
         safeTierObsEvent('quality.scale', {
           from: c.from,
           to: c.to,
@@ -198,6 +216,8 @@ function runResolutionGovernor(
 
   const leaveLowTierDesktop = (emitResize: boolean): void => {
     engaged = false;
+    restored = undefined;
+    setGovernedDpr(app, undefined);
     desktopGpuBudgetMs = 0;
     lastT = undefined;
     governor = undefined;
@@ -263,12 +283,17 @@ function runResolutionGovernor(
           }
           if (heavy && shouldEngageLowTierGovernor(app.quality, heavy)) {
             desktopGpuBudgetMs = heavy.usesGpuTime ? heavy.budgetMs : 0;
-            if (engaged) continue;
+            gpuTimed ||= heavy.usesGpuTime;
+            if (engaged && restored === undefined) continue;
             engaged = true;
             lastT = undefined;
-            // Create cleanly at the current low-tier ceiling so engaging does not emit a
-            // spurious high -> low `max` resize on top of `app.setQuality('low')`.
-            governor = makeGovernor();
+            const active = ensureGovernor();
+            restored = undefined;
+            // The settled GPU floor report already confirms severe overload. Use
+            // zero for unavailable interval p95; only GPU load drives this cut.
+            if (heavy.usesGpuTime && heavy.gpuMs > 2 * heavy.budgetMs) {
+              active.observe(0, GOVERNOR_DEFAULTS.downWindowMs, heavy.gpuMs / heavy.budgetMs);
+            }
           }
           if (!engaged) continue;
         }
@@ -328,11 +353,14 @@ function runResolutionGovernor(
           p95 > GOVERNOR_DEFAULTS.downAboveMs &&
           p95 <= SEVERE_MOBILE_FRAME_MS;
         const effectiveP95 = deferMildDownshift ? GOVERNOR_DEFAULTS.downAboveMs : p95;
-        activeGovernor.observe(
-          effectiveP95,
-          Math.min(span, 2 * INTERVAL_WINDOW_MS),
-          gpuLoadForWindow(records, t, desktopGpuBudgetMs),
-        );
+        const gpuLoad = gpuLoadForWindow(records, t, desktopGpuBudgetMs);
+        if (typeof gpuLoad === 'number') gpuTimed = true;
+        // A remembered start assumes GPU timing. Where none arrives, frame intervals decide,
+        // as on a first visit; otherwise the output could never grow back.
+        else if (!gpuTimed && gpuLoad === null && ++untimedWindows >= UNTIMED_WINDOWS) {
+          desktopGpuBudgetMs = 0;
+        }
+        activeGovernor.observe(effectiveP95, Math.min(span, 2 * INTERVAL_WINDOW_MS), gpuLoad);
       }
     },
   };

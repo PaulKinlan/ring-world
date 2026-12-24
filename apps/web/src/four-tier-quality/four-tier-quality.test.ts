@@ -1,17 +1,21 @@
 import type { ObsContext, ObsRecord } from '@arcward/core';
 import type { Hub, Sink } from '@arcward/obs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import flag, { FOUR_TIER_QUALITY_FLAG } from '../flags/four-tier-quality.ts';
+import { applyLowTierDesktopGovernor } from '../mobile/quality/apply-tier.ts';
+import type { TierEnv } from '../mobile/quality/configure.ts';
 import {
   type BackingResolution,
   QUALITY_PRESET_STORAGE_KEY,
   type QualityPreset,
   type QualityPresetStorageLike,
+  resolveQualityPresetStart,
 } from '../quality.ts';
 import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import { flagsOn } from '../skeleton/flags.ts';
-import { AUTO_DOWNSHIFT_COOLDOWN_MS, attachFourTierQuality } from './boot.ts';
+import { attachFourTierQuality } from './boot.ts';
+import { TRIAL_WINDOWS, updateLearnedDpr } from './runtime.ts';
 
 function createMemoryStorage(initial: Record<string, string> = {}): QualityPresetStorageLike {
   const map = new Map<string, string>(Object.entries(initial));
@@ -77,7 +81,7 @@ function createMockApp(initialPreset: QualityPreset = 'ultra') {
   return app;
 }
 
-function tierHeavy(tier: string): ObsRecord {
+function tierHeavy(tier: string, gpuMs = 19, budgetMs = 12): ObsRecord {
   return {
     k: 'event',
     n: 'render.tier-heavy',
@@ -86,16 +90,244 @@ function tierHeavy(tier: string): ObsRecord {
     d: {
       tier,
       scale: 0.7,
-      gpuMs: 19,
-      statMs: 19,
-      budgetMs: 12,
+      gpuMs,
+      statMs: gpuMs,
+      budgetMs,
       usesGpuTime: true,
       streak: 2,
     },
   };
 }
 
+function gpuFrame(t: number, p50: number): ObsRecord {
+  return {
+    k: 'hist',
+    n: 'gpu.frame',
+    th: 'render',
+    t,
+    count: 75,
+    p50,
+    p95: p50,
+    p99: p50,
+    max: p50,
+  };
+}
+
+/** Render windows with no overload report: enough for the next try. */
+const heldWindows = (count = 300): ObsRecord[] =>
+  Array.from(
+    { length: TRIAL_WINDOWS },
+    (_, i) => ({ ...gpuFrame(5000 * i, 16.7), n: 'render.interval', count }) as ObsRecord,
+  );
+
+const LEARNED = 'arcward.quality-learned.v1';
+
 describe('four-tier-quality (#4603, default-on)', () => {
+  it('replays severe High and Low windows and reuses the output until the next probe', async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      const mock = createMockApp('high');
+      const boot = { enableSmartQualityDefault: true } as AppOptions;
+      let now = 3800;
+      const env = { dpr: () => 2, now: () => now, search: '' } as TierEnv;
+      const handle = attachFourTierQuality(mock, {
+        probeAdapter: async () => null,
+      });
+      const stop = applyLowTierDesktopGovernor(mock as unknown as App, boot, env);
+      // High jumps at 35.7 ms. Its next 30-frame decision confirms the fixed cost.
+      now = 5400;
+      mock.emit([tierHeavy('high', 46.1)]);
+      expect(mock.qualityPreset).toBe('low');
+      // Low: cut internally, then confirm at the floor without an interval histogram.
+      now += 30 * (20.8 + 21.9);
+      mock.emit([tierHeavy('low', 21.9, 8)]);
+      expect(boot.dpr).toBe(0.8);
+      expect(now).toBeLessThan(8000);
+      expect(storage.getItem?.(QUALITY_PRESET_STORAGE_KEY)).toBeNull();
+      expect(storage.getItem?.(LEARNED)).toBeNull();
+      // The try at Medium overloads, so Low and its output size are remembered.
+      mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('medium');
+      mock.emit([tierHeavy('medium', 22, 10)]);
+      expect(mock.qualityPreset).toBe('low');
+      stop?.();
+      handle.stop();
+      const start = (search = '') =>
+        resolveQualityPresetStart(search, null, { smartDefaultEnabled: true });
+      expect(start()).toMatchObject({ preset: 'low', reason: 'learned', learnedDpr: 0.8 });
+      const second = Object.assign(createMockApp('low'), {
+        learnedQuality: true,
+        learnedDpr: start().learnedDpr,
+      });
+      const probeAdapter = vi.fn(async () => null);
+      const next = attachFourTierQuality(second, { probeAdapter });
+      await Promise.resolve();
+      expect(probeAdapter).not.toHaveBeenCalled();
+      next.stop();
+      expect(start('?q=high').preset).toBe('high');
+      expect(start('?scale=fixed').reason).not.toBe('learned');
+      expect(start('?bench').reason).not.toBe('learned');
+      clock.mockReturnValue(1000 + 7 * 86400000);
+      expect(start().reason).not.toBe('learned');
+    } finally {
+      clock.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('walks a steady 20 ms GPU from High to Low and its smallest output on one report per preset', () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    try {
+      const mock = createMockApp('high');
+      const boot = { enableSmartQualityDefault: true } as AppOptions;
+      let now = 3800;
+      const env = { dpr: () => 2, now: () => now, search: '' } as TierEnv;
+      const handle = attachFourTierQuality(mock, { probeAdapter: async () => null });
+      const stop = applyLowTierDesktopGovernor(mock as unknown as App, boot, env);
+      // Two 30-frame decisions at 20 ms: one jump to the floor, then one report.
+      const report = (tier: string, budgetMs: number) => {
+        now += 60 * 20;
+        mock.emit([tierHeavy(tier, 20, budgetMs)]);
+      };
+      report('high', 12);
+      expect(mock.qualityPreset).toBe('medium');
+      report('medium', 10);
+      expect(mock.qualityPreset).toBe('low');
+      report('low', 8);
+      expect(boot.dpr).toBe(0.8);
+      expect(now).toBeLessThan(8000);
+      mock.emit(heldWindows());
+      mock.emit([tierHeavy('medium', 20, 10)]);
+      expect(mock.qualityPreset).toBe('low');
+      stop?.();
+      handle.stop();
+      expect(
+        resolveQualityPresetStart('', null, { storage, smartDefaultEnabled: true }),
+      ).toMatchObject({ preset: 'low', reason: 'learned', learnedDpr: 0.8 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  describe('trying the higher level again', () => {
+    const session = (preset: QualityPreset) => {
+      const storage = createMemoryStorage();
+      const mock = createMockApp(preset);
+      attachFourTierQuality(mock, { storage, probeAdapter: async () => null });
+      return {
+        mock,
+        learned: () => JSON.parse(storage.getItem?.(LEARNED) ?? 'null')?.preset ?? null,
+      };
+    };
+
+    it('returns to where the visit started after a brief overload, and remembers nothing', () => {
+      const { mock, learned } = session('high');
+      mock.emit([tierHeavy('high', 30, 12)]);
+      expect(mock.qualityPreset).toBe('low');
+      mock.emit(heldWindows().slice(1));
+      expect(mock.qualityPreset).toBe('low');
+      mock.emit(heldWindows(2));
+      expect(mock.qualityPreset).toBe('low');
+      mock.emit(heldWindows().slice(0, 1));
+      expect(mock.qualityPreset).toBe('medium');
+      mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('high');
+      for (let i = 0; i < 5; i++) mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('high');
+      expect(learned()).toBeNull();
+    });
+
+    it('settles on the highest level that holds, remembers it, and does not try again', () => {
+      const { mock, learned } = session('high');
+      mock.emit([tierHeavy('high', 30, 12)]);
+      mock.emit(heldWindows());
+      mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('high');
+      expect(learned()).toBeNull();
+      // Twice the budget would normally skip to Low, but Medium has just held.
+      mock.emit([tierHeavy('high', 30, 12)]);
+      expect(mock.qualityPreset).toBe('medium');
+      expect(learned()).toBe('medium');
+      for (let i = 0; i < 5; i++) mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('medium');
+    });
+
+    it('leaves the level alone once the player picks the one already showing', () => {
+      const storage = createMemoryStorage();
+      const mock = createMockApp('medium');
+      attachFourTierQuality(mock, { storage, probeAdapter: async () => null });
+      mock.emit([tierHeavy('medium', 22, 10)]);
+      expect(mock.qualityPreset).toBe('low');
+      storage.setItem?.(QUALITY_PRESET_STORAGE_KEY, 'low');
+      for (let i = 0; i < 3; i++) mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('low');
+    });
+
+    it('keeps an explicit Low through recovery windows without storage', () => {
+      const mock = Object.assign(createMockApp('medium'), { playerPickedQuality: false });
+      attachFourTierQuality(mock, { storage: null, probeAdapter: async () => null });
+      mock.emit([tierHeavy('medium', 22, 10)]);
+      expect(mock.qualityPreset).toBe('low');
+      mock.playerPickedQuality = true;
+      mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('low');
+    });
+
+    it('never raises a level nothing lowered', () => {
+      const { mock } = session('medium');
+      for (let i = 0; i < 5; i++) mock.emit(heldWindows());
+      expect(mock.setPresetCalls).toEqual([]);
+    });
+  });
+
+  it('keeps the age of a remembered start when only its output DPR changes', () => {
+    const storage = createMemoryStorage();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(5000);
+    try {
+      updateLearnedDpr(0.9, storage);
+      expect(storage.getItem?.(LEARNED)).toBeNull();
+      storage.setItem?.(LEARNED, JSON.stringify({ preset: 'low', dpr: 0.8, at: 1000 }));
+      updateLearnedDpr(0.9, storage);
+      expect(JSON.parse(storage.getItem?.(LEARNED) ?? '')).toEqual({
+        preset: 'low',
+        dpr: 0.9,
+        at: 1000,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([
+    ['without GPU timing', undefined],
+    ['with GPU headroom', 2],
+  ])('lets a remembered output grow back %s', (_name, gpuMs) => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+    try {
+      const mock = Object.assign(createMockApp('low'), { learnedQuality: true, learnedDpr: 0.8 });
+      const boot = { enableSmartQualityDefault: true } as AppOptions;
+      let now = 0;
+      const env = { dpr: () => 2, now: () => now, search: '' } as TierEnv;
+      const stop = applyLowTierDesktopGovernor(mock as unknown as App, boot, env);
+      for (let i = 0; i < 120; i++) {
+        now += 5000;
+        const interval = {
+          ...gpuFrame(now, 8.3),
+          n: 'render.interval',
+          count: 600,
+        } as ObsRecord;
+        mock.emit(gpuMs === undefined ? [interval] : [interval, gpuFrame(now, gpuMs)]);
+      }
+      expect(boot.dpr).toBe(1.5);
+      stop?.();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('graduates to defaultEnabled: true, toggles enableSmartQualityDefault, and honours ?flags=no-four-tier-quality', () => {
     expect(flag.name).toBe(FOUR_TIER_QUALITY_FLAG);
     expect(flag.defaultEnabled).toBe(true);
@@ -111,12 +343,10 @@ describe('four-tier-quality (#4603, default-on)', () => {
   });
 
   it('auto-downshifts ultra -> high -> medium -> low on unpinned bare / without persisting, skips ?scale=fixed, and cleans up', () => {
-    let now = 10_000;
     const mock = createMockApp('ultra');
     const handle = attachFourTierQuality(mock as unknown as App, {
       search: '',
       storage: createMemoryStorage(),
-      nowMs: () => now,
       probeAdapter: async () => null,
     });
     expect(mock.sinkCount()).toBe(1);
@@ -125,18 +355,17 @@ describe('four-tier-quality (#4603, default-on)', () => {
     mock.emit([tierHeavy('ultra')]);
     expect(mock.qualityPreset).toBe('high');
 
-    // Within cooldown: ignored
-    now += AUTO_DOWNSHIFT_COOLDOWN_MS - 1;
-    mock.emit([tierHeavy('high')]);
+    // A late report from the previous preset is ignored.
+    mock.emit([tierHeavy('ultra')]);
     expect(mock.qualityPreset).toBe('high');
 
     // high -> medium
-    now += 2;
     mock.emit([tierHeavy('high')]);
     expect(mock.qualityPreset).toBe('medium');
 
     // medium -> low
-    now += AUTO_DOWNSHIFT_COOLDOWN_MS;
+    mock.emit([tierHeavy('high')]);
+    expect(mock.qualityPreset).toBe('medium');
     mock.emit([tierHeavy('medium')]);
     expect(mock.qualityPreset).toBe('low');
     expect(mock.setPresetCalls).toEqual([

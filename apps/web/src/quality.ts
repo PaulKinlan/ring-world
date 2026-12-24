@@ -4,13 +4,11 @@
 // framebuffer size on high-DPR laptops and 3x mobile displays (design 34).
 import {
   isQualityPreset,
-  QUALITY_LEVEL_OF,
   QUALITY_PRESET_BASE,
   QUALITY_PRESET_MAX_DPR,
   type Quality,
   type QualityPreset,
   qualityPresetFromLegacy,
-  stepDownQualityPreset,
 } from '@arcward/core';
 
 export type { QualityPreset } from '@arcward/core';
@@ -26,8 +24,18 @@ export {
   stepUpQualityPreset,
 } from '@arcward/core';
 
-/** localStorage key persisting an explicit or auto-downshifted 4-tier quality preset (#4603). */
-export const QUALITY_PRESET_STORAGE_KEY = 'arcward.quality-preset.v1';
+import {
+  learnedStart,
+  loadSavedQualityPreset,
+  type QualityPresetStorageLike,
+} from './four-tier-quality/storage.ts';
+
+export {
+  loadSavedQualityPreset,
+  QUALITY_PRESET_STORAGE_KEY,
+  type QualityPresetStorageLike,
+  saveQualityPreset,
+} from './four-tier-quality/storage.ts';
 
 /** Maximum offscreen canvas DPR at `high` quality (caps 3x mobile/HiDPI to 2x). */
 export const MAX_DPR_HIGH = 2;
@@ -182,6 +190,8 @@ export const DEFAULT_MAX_BACKING_DIM = 8192;
 
 /** Active offscreen WebGPU backing dimensions alongside the quality tier that produced them (#300). */
 export interface BackingResolution {
+  /** Automatic changes are not answers to the lighter-graphics offer. */
+  readonly automatic?: boolean;
   readonly quality: Quality;
   readonly preset?: QualityPreset;
   readonly width: number;
@@ -239,129 +249,8 @@ export function nextQualityUrlParam(
   return safeNext === safeDefault ? undefined : safeNext;
 }
 
-/** Render-worker event emitted when `DynamicResolution` steps internal scale (#4573). */
-export const RENDER_DYNRES_EVENT = 'render.dynres';
-/**
- * Render-worker event emitted when `DynamicResolution` reaches its `min` scale floor and remains
- * over budget across consecutive decisions (#4573).
- */
-export const RENDER_TIER_HEAVY_EVENT = 'render.tier-heavy';
-
-export interface TierHeavySignal {
-  readonly tier: string;
-  readonly scale: number;
-  readonly gpuMs: number;
-  readonly statMs: number;
-  readonly budgetMs: number;
-  readonly usesGpuTime: boolean;
-  readonly streak: number;
-}
-
 function ownRecordField(obj: object, key: string): unknown {
   return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
-}
-
-/**
- * Validates and extracts a `render.tier-heavy` event from an incoming `ObsRecord` emitted by the
- * render worker. Returns `undefined` for unrelated or malformed records.
- */
-export function parseTierHeavyRecord(record: unknown): TierHeavySignal | undefined {
-  if (!record || typeof record !== 'object' || Array.isArray(record)) return undefined;
-  if (
-    ownRecordField(record, 'k') !== 'event' ||
-    ownRecordField(record, 'n') !== RENDER_TIER_HEAVY_EVENT ||
-    ownRecordField(record, 'th') !== 'render'
-  ) {
-    return undefined;
-  }
-  const d = ownRecordField(record, 'd');
-  if (!d || typeof d !== 'object' || Array.isArray(d)) return undefined;
-  const tier = ownRecordField(d, 'tier');
-  const scale = ownRecordField(d, 'scale');
-  const gpuMs = ownRecordField(d, 'gpuMs');
-  const statMs = ownRecordField(d, 'statMs');
-  const budgetMs = ownRecordField(d, 'budgetMs');
-  const usesGpuTime = ownRecordField(d, 'usesGpuTime');
-  const streak = ownRecordField(d, 'streak');
-  if (
-    typeof tier !== 'string' ||
-    tier.length === 0 ||
-    typeof scale !== 'number' ||
-    !Number.isFinite(scale) ||
-    !(scale > 0) ||
-    typeof gpuMs !== 'number' ||
-    !Number.isFinite(gpuMs) ||
-    gpuMs < 0 ||
-    typeof statMs !== 'number' ||
-    !Number.isFinite(statMs) ||
-    statMs < 0 ||
-    typeof budgetMs !== 'number' ||
-    !Number.isFinite(budgetMs) ||
-    !(budgetMs > 0) ||
-    typeof usesGpuTime !== 'boolean' ||
-    typeof streak !== 'number' ||
-    !Number.isFinite(streak) ||
-    streak < 1
-  ) {
-    return undefined;
-  }
-  return {
-    tier,
-    scale,
-    gpuMs,
-    statMs,
-    budgetMs,
-    usesGpuTime,
-    streak: Math.round(streak),
-  };
-}
-
-/**
- * True when a device running on `low` quality has exhausted `DynamicResolution` at the `low` /
- * `laptop` floor and should engage the backing DPR resolution governor (#4573).
- */
-export function shouldEngageLowTierGovernor(
-  quality: Quality,
-  signal: TierHeavySignal | undefined,
-): boolean {
-  if (quality !== 'low' || !signal) return false;
-  return signal.tier === 'low' || signal.tier === 'laptop';
-}
-
-/** Storage interface accepted by `loadSavedQualityPreset` / `saveQualityPreset`. */
-export interface QualityPresetStorageLike {
-  getItem?(key: string): string | null;
-  setItem?(key: string, value: string): void;
-}
-
-/** Loads a persisted 4-tier quality preset cleanly inside `try/catch`, or `undefined`. */
-export function loadSavedQualityPreset(
-  storage?: QualityPresetStorageLike | null,
-): QualityPreset | undefined {
-  try {
-    const store = storage === undefined ? globalThis.localStorage : storage;
-    if (!store || typeof store.getItem !== 'function') return undefined;
-    const raw = store.getItem(QUALITY_PRESET_STORAGE_KEY)?.trim().toLowerCase();
-    return isQualityPreset(raw) ? raw : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Persists a 4-tier quality preset cleanly inside `try/catch`; returns false on error. */
-export function saveQualityPreset(
-  preset: QualityPreset,
-  storage?: QualityPresetStorageLike | null,
-): boolean {
-  if (!isQualityPreset(preset)) return false;
-  try {
-    const store = storage === undefined ? globalThis.localStorage : storage;
-    if (!store || typeof store.setItem !== 'function') return false;
-    store.setItem(QUALITY_PRESET_STORAGE_KEY, preset);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /** Hardware / GPU adapter signals used by `detectDefaultQualityPreset` (#4603). */
@@ -382,6 +271,7 @@ export type QualityPresetStartReason =
   | 'override'
   | 'url'
   | 'saved'
+  | 'learned'
   | 'smart-mobile'
   | 'smart-integrated'
   | 'smart-discrete'
@@ -507,37 +397,6 @@ export function readBrowserSmartQualityEnv(
   };
 }
 
-/** Safely probes `GPU.requestAdapter()` metadata for smart GPU tier refinement (`null` when unavailable). */
-export async function probeWebGpuAdapterInfo(
-  gpu?: Pick<GPU, 'requestAdapter'> | null,
-): Promise<WebGpuAdapterProbeInfo | null> {
-  try {
-    const target =
-      gpu === undefined
-        ? (globalThis.navigator as { gpu?: Pick<GPU, 'requestAdapter'> } | undefined)?.gpu
-        : gpu;
-    if (!target || typeof target.requestAdapter !== 'function') return null;
-    const adapter = await target.requestAdapter({ powerPreference: 'high-performance' });
-    if (!adapter) return null;
-    const info = (adapter as { info?: WebGpuAdapterProbeInfo; isFallbackAdapter?: boolean }).info;
-    const isFallbackAdapter =
-      info?.isFallbackAdapter === true ||
-      (adapter as { isFallbackAdapter?: boolean }).isFallbackAdapter === true;
-    return {
-      ...(typeof info?.vendor === 'string' && info.vendor ? { vendor: info.vendor } : {}),
-      ...(typeof info?.architecture === 'string' && info.architecture
-        ? { architecture: info.architecture }
-        : {}),
-      ...(typeof info?.description === 'string' && info.description
-        ? { description: info.description }
-        : {}),
-      ...(isFallbackAdapter ? { isFallbackAdapter: true } : {}),
-    };
-  } catch {
-    return null;
-  }
-}
-
 export interface ResolveQualityPresetOptions {
   readonly override?: QualityPreset;
   readonly legacyOverride?: Quality;
@@ -559,6 +418,7 @@ export function resolveQualityPresetStart(
   readonly preset: QualityPreset;
   readonly quality: Quality;
   readonly reason: QualityPresetStartReason;
+  readonly learnedDpr?: number;
   readonly urlParam?: QualityPreset;
 } {
   const fromUrl = parseQualityPresetParam(search);
@@ -596,6 +456,11 @@ export function resolveQualityPresetStart(
         quality: QUALITY_PRESET_BASE[saved],
         reason: 'saved',
       };
+    }
+    const params = new URLSearchParams(typeof search === 'string' ? search : '');
+    if (params.get('scale') !== 'fixed' && !params.has('bench') && !env?.coarsePointer) {
+      const learned = learnedStart(opts.storage);
+      if (learned) return learned;
     }
     const detected = detectDefaultQualityPreset(env);
     return {
@@ -656,26 +521,4 @@ export function nextQualityPresetUrlParam(
   const safeNext: QualityPreset = isQualityPreset(next) ? next : safeDefault;
   if (isQualityPreset(initialUrlParam)) return safeNext;
   return safeNext === safeDefault ? undefined : safeNext;
-}
-
-/**
- * Returns the next lighter `QualityPreset` (`ultra -> high -> medium -> low`) when `signal`
- * confirms `DynamicResolution` is saturated at the floor of `preset`, or `null` at `'low'`.
- */
-export function shouldStepDownPresetOnTierHeavy(
-  preset: QualityPreset,
-  signal: TierHeavySignal | undefined,
-): QualityPreset | null {
-  if (!isQualityPreset(preset) || !signal) return null;
-  const next = stepDownQualityPreset(preset);
-  if (next === null) return null;
-  const expectedBaseLevel = QUALITY_LEVEL_OF[QUALITY_PRESET_BASE[preset]];
-  if (
-    signal.tier !== preset &&
-    signal.tier !== expectedBaseLevel &&
-    signal.tier !== QUALITY_PRESET_BASE[preset]
-  ) {
-    return null;
-  }
-  return next;
 }
