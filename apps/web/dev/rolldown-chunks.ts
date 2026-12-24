@@ -37,7 +37,7 @@ export const DEFAULT_WORLD_BOOT_DIRS = [
 ] as const;
 
 const DEFAULT_MAIN_BOOT_RE = new RegExp(
-  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?!vista-hunts[\\\\/]stamp\\.ts$)(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/]bare-launchers\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|world-probe-math)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|ring-real-time[\\\\/]arrival\\.ts$)`,
+  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?!vista-hunts[\\\\/]stamp\\.ts$)(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/]bare-launchers\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|world-probe-math)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|ring-real-time[\\\\/]arrival\\.ts$|survival[\\\\/](?:ring-pos|surface-sampler)\\.ts$)`,
 );
 
 const DEFAULT_WORLD_BOOT_RE = new RegExp(
@@ -101,6 +101,13 @@ const EARLY_FLAG_GROUPS = [
   {
     name: 'mobile-quality',
     test: /apps[\\/]web[\\/]src[\\/]mobile[\\/]quality[\\/](?:apply-tier|governor)\.ts$/,
+  },
+  // Small helpers that default-on features load on every page, phones included. In `lazy-shared`
+  // or `world-features` they brought the simulation, world generation and flight chunks with them.
+  // None may import `@arcward/sim` or `@arcward/worldgen` (#7569).
+  {
+    name: 'default-shared',
+    test: /apps[\\/]web[\\/]src[\\/](?:arch-telescope[\\/]local-time|craft[\\/]craft-models|day-thread[\\/]marks|expedition-journal[\\/]model|immersion[\\/]preferences|models[\\/](?:chase-driver|chase-flight|chase-reticle|craft-camera-view|mounted-view|packer|render-bridge)|options-drawer[\\/](?:life-density|living-ring-guidance|packs|preferences|storage)|quick-jump[\\/]geometry|ring-of-the-day[\\/]model|seed-carrying[\\/]keys|shared-directory[\\/](?:explorers|model)|signal-fires[\\/]keys)\.ts$/,
   },
   // Replay needs keyboard guards, not the rest of boot-shared.
   {
@@ -208,7 +215,7 @@ const MAIN_BOOT_UI_GROUP = {
  */
 const MAIN_BOOT_AUDIO_GROUP = {
   name: 'boot-audio',
-  test: /packages[\\/]audio[\\/]src[\\/](?:(?:lifecycle|wind-params)\.ts$|worklet[\\/]protocol\.ts$|(?:ambience|bus|echo-stones|fauna|habitat-acoustics|music|stings|weather)[\\/](?!.*(?:worklet|panel|start)\.ts$)|soundscape[\\/](?:cues|dsp|params|protocol|shared)\.ts$|[^\\/]+[\\/]types\.ts$)/,
+  test: /(?:apps[\\/]web[\\/]src[\\/]audio[\\/]stings-audio-shim\.ts$|packages[\\/]audio[\\/]src[\\/](?:(?:lifecycle|wind-params)\.ts$|worklet[\\/]protocol\.ts$|(?:ambience|bus|echo-stones|fauna|habitat-acoustics|music|stings|weather)[\\/](?!.*(?:worklet|panel|start)\.ts$)|soundscape[\\/](?:cues|dsp|params|protocol|shared)\.ts$|[^\\/]+[\\/]types\.ts$))/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -386,7 +393,8 @@ const SIM_OPTIN_SHARED_GROUP = {
  */
 const WORKER_WORLDGEN_CORE_SHARED_GROUP = {
   name: 'worldgen-core-shared',
-  test: /packages[\\/]worldgen[\\/]src[\\/](?:(?:climate|context|terrain)[\\/]|water[\\/]water-at\.ts$|overview[\\/](?:overview\.ts$|wasm[\\/])|generators[\\/](?:(?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|(?:overview-wasm|wasm)[\\/]))/,
+  // The arch flight's landing search runs in this worker and uses these page helpers.
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:quick-jump[\\/]geometry|world)\.ts$|packages[\\/]worldgen[\\/]src[\\/](?:(?:climate|context|terrain)[\\/]|water[\\/]water-at\.ts$|overview[\\/](?:overview\.ts$|wasm[\\/])|generators[\\/](?:(?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|(?:overview-wasm|wasm)[\\/])))/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,

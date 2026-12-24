@@ -510,6 +510,58 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     }
   });
 
+  it('keeps the chunks phones load free of lazy-shared and the desktop-only world code (#7569)', () => {
+    const assetsDir = join(import.meta.dirname, 'dist', 'assets');
+    if (!existsSync(assetsDir)) return;
+
+    // Lazy modules every page loads, phones included. Chunk names such as `boot-` repeat, so find
+    // each module's chunk by its source map. Low starts load all of these without `world-*`.
+    const phoneModules = [
+      'src/arch-flight/boot.ts',
+      'src/audio/stings-boot.ts',
+      'src/craft/craft-models.ts',
+      'src/day-thread/boot.ts',
+      'src/exploration-history/shell.ts',
+      'src/immersion/keyboard-lock.ts',
+      'src/options-drawer/life-density.ts',
+      'src/shared-world/entry.ts',
+      'src/survival/surface-sampler.ts',
+    ];
+    const chunkOf = new Map<string, string>();
+    for (const map of readdirSync(assetsDir).filter((f) => f.endsWith('.js.map'))) {
+      const { sources = [] } = JSON.parse(readFileSync(join(assetsDir, map), 'utf8')) as {
+        sources?: string[];
+      };
+      for (const rel of phoneModules) {
+        if (sources.some((source) => source.endsWith(`/${rel}`))) {
+          chunkOf.set(rel, map.slice(0, -'.map'.length));
+        }
+      }
+    }
+
+    for (const rel of phoneModules) {
+      const entry = chunkOf.get(rel);
+      expect(entry, `expected a chunk holding ${rel}`).toBeDefined();
+      const seen = new Set<string>();
+      const queue = [entry as string];
+      while (queue.length > 0) {
+        const file = queue.shift();
+        if (!file || seen.has(file)) continue;
+        seen.add(file);
+        const code = readFileSync(join(assetsDir, file), 'utf8');
+        for (const match of code.matchAll(/(?:\bfrom|\bimport)\s*["']\.\/([^"']+\.js)["']/g)) {
+          if (match[1]) queue.push(match[1]);
+        }
+      }
+      const heavy = [...seen].filter((file) =>
+        /^(?:lazy-shared|world-features|world-worldgen|_virtual_arcward-world-boot-barrel)-/.test(
+          file,
+        ),
+      );
+      expect(heavy, `${rel} must not statically import these`).toEqual([]);
+    }
+  });
+
   it('publishes only the density-patch workbench as a production HTML entry', () => {
     const cfg =
       typeof viteConfig === 'function'
