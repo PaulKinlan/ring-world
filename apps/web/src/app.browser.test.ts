@@ -461,6 +461,30 @@ describe('startApp', () => {
     }
   });
 
+  it.each(['low', 'high'] as const)(
+    'records an explicit %s even when unchanged and storage rejects writes',
+    async (preset) => {
+      const a = boot(env(makeProtocolWorkers()), '/r/amber-hollow', '', {
+        preset: 'medium',
+        enableSmartQualityDefault: true,
+        hasWebGPU: true,
+      });
+      expect(await a.started).toBe(true);
+      a.setQualityPreset?.(preset, { persist: false });
+      expect(a.playerPickedQuality).toBe(false);
+      const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Storage blocked', 'SecurityError');
+      });
+      try {
+        a.setQualityPreset?.(preset);
+        expect(write).toHaveBeenCalledWith('arcward.quality-preset.v1', preset);
+        expect(a.playerPickedQuality).toBe(true);
+      } finally {
+        write.mockRestore();
+      }
+    },
+  );
+
   it('leaves a size sent by a quality listener as the last one the renderer gets', async () => {
     const e = env(makeProtocolWorkers());
     const a = boot(e, '/r/amber-hollow', '?q=low', { dpr: 0.8, genWorkers: 1, hasWebGPU: true });

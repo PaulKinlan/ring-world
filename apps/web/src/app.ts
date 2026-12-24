@@ -201,6 +201,8 @@ export interface App {
   readonly qualityPreset?: QualityPreset;
   /** Device hint used at startup, distinct from an explicit quality pin. */
   readonly learnedQuality?: boolean;
+  /** An explicit preset pick this visit, even if unchanged or storage is unavailable. */
+  readonly playerPickedQuality?: boolean;
   readonly learnedDpr?: number;
   /** Active resting horizontal camera field of view in degrees (`50..110`, default `80`, #4857). */
   readonly fovDeg?: number;
@@ -593,6 +595,7 @@ export function startApp(opts: AppOptions): App {
     quality: initialQuality.quality as Quality,
     qualityPreset: initialQuality.preset as QualityPreset,
     learnedQuality: initialQuality.reason === 'learned',
+    playerPickedQuality: false,
     get learnedDpr() {
       return learnedDpr;
     },
@@ -616,12 +619,11 @@ export function startApp(opts: AppOptions): App {
     firstFrame: firstFrame.promise,
     setQuality(quality: Quality) {
       if (stopped || (quality !== 'low' && quality !== 'high')) return;
-      const nextPreset = qualityPresetFromLegacy(quality);
-      if (quality === app.quality && nextPreset === app.qualityPreset) return;
-      app.setQualityPreset(nextPreset);
+      app.setQualityPreset(qualityPresetFromLegacy(quality));
     },
     setQualityPreset(preset: QualityPreset, setOpts?: { readonly persist?: boolean }) {
       if (stopped || !isQualityPreset(preset)) return;
+      if (setOpts?.persist !== false) app.playerPickedQuality = true;
       if (setOpts?.persist ?? opts.enableSmartQualityDefault === true) {
         saveQualityPreset(preset);
       }
