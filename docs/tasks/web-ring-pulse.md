@@ -19,7 +19,7 @@ With `?flags=ring-pulse`, Shift+O, a button or the Tools dock sends the light. T
 
 ## Produces
 
-- The flag `ring-pulse`, off by default, and its Tools dock entry.
+- The flag `ring-pulse`, on by default, and its Tools dock entry.
 - A bridge to the render worker that keeps the pulse for a pass that loads later.
 - A soft sound that obeys mute.
 

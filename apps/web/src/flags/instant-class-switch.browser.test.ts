@@ -221,7 +221,7 @@ describe('instant-class-switch integration (#179)', () => {
             pathname: '/r/amber-hollow',
             // Launcher passes are independent of render-hifi; craft also enables models.
             search:
-              '?class=great&look=0,40&t=0.45&flags=no-render-hifi,no-craft,no-digging,no-world-markings,' +
+              '?class=great&look=0,40&t=0.45&flags=no-render-hifi,no-craft,no-digging,no-world-markings,no-ring-pulse,' +
               'render-sky,render-atmosphere,render-terrain,ui-onboarding-and-privacy,instant-class-switch&telemetry=off',
             hash: '',
           },

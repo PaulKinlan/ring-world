@@ -397,6 +397,7 @@ describe('startApp lifecycle and guards (#693)', () => {
       toClass: 'bishop',
       keepView: true,
     });
+    expect(app.openedAddress?.t).toBe(0.45);
 
     expect(app.spec).toBe(bishopSpec);
     expect(app.address.overrides.ringClass).toBe('bishop');

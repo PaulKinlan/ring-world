@@ -1,17 +1,22 @@
-// `?flags=ring-pulse` on the page (design 82): press Shift+O and light leaves you both ways round
+// The ring of light on the page (design 82): press Shift+O and light leaves you both ways round
 // the ring, climbs the arch on either side, meets overhead and comes home.
 import { absS, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type RingPulseTiming, ringPulseTiming } from '@arcward/render';
 import { A11Y_SETTINGS_STORAGE_KEY, loadA11yPreferences } from '@arcward/ui';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import type { PulsePayload } from './render-bridge.ts';
 import { playPulseSound } from './sound.ts';
 import { mountRingPulseView } from './view.ts';
 import { pulseLines } from './words.ts';
 
 export const RING_PULSE_OPEN_EVENT = 'arcward:open-ring-pulse';
+/** Set once this browser has sent the light, so the button is not offered again. */
+export const RING_PULSE_SENT_KEY = 'arcward.ring-pulse.v1';
+/** How far up the player looks, in radians, before the button is offered. */
+const OFFER_PITCH_RAD = 0.35;
+const OFFER_POLL_MS = 400;
 
 export interface RingPulseController {
   /** Sends the light. False when a trip is still under way or the ring is not ready. */
@@ -30,6 +35,22 @@ function storageOf(win: Window | null): Storage | null {
     return win?.localStorage ?? null;
   } catch {
     return null;
+  }
+}
+
+function hasSent(storage: Storage | null): boolean {
+  try {
+    return storage?.getItem(RING_PULSE_SENT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function rememberSent(storage: Storage | null): void {
+  try {
+    storage?.setItem(RING_PULSE_SENT_KEY, '1');
+  } catch {
+    // Storage is full or refused: the button is offered again next time.
   }
 }
 
@@ -52,6 +73,7 @@ export function attachRingPulse(
   let timers: ReturnType<typeof setTimeout>[] = [];
   let stopSound = (): void => {};
   let travelling = false;
+  let offerTimer: ReturnType<typeof setInterval> | undefined;
 
   const post = (payload: PulsePayload): void => opts.port?.postMessage(payload);
 
@@ -74,7 +96,8 @@ export function attachRingPulse(
     if (travelling || !spec || !pos || !timing) return false;
     cancel();
     travelling = true;
-    view.offer(false);
+    endOffer();
+    rememberSent(storage);
     post({
       pulse: { originS: absS(pos), playS: timing.playS },
       reducedMotion: wantsReducedMotion(win, storage),
@@ -93,6 +116,25 @@ export function attachRingPulse(
   };
 
   const view = mountRingPulseView(doc, send);
+
+  const endOffer = (): void => {
+    clearInterval(offerTimer);
+    offerTimer = undefined;
+    view.offer(false);
+  };
+  // The button waits until the player looks up at the arch, and goes when they look away.
+  const offerWhenLookingUp = (): void => {
+    if (view.offerFocused) return;
+    const pitch = app.readLiveView()?.look[1] ?? 0;
+    view.offer(
+      pitch > OFFER_PITCH_RAD &&
+        !doc.documentElement.classList.contains('aw-arriving') &&
+        !hasOpenModalDialog(doc) &&
+        !isCleanViewActive(doc),
+    );
+  };
+  view.offer(false);
+  if (!hasSent(storage)) offerTimer = setInterval(offerWhenLookingUp, OFFER_POLL_MS);
 
   const onKey = (e: KeyboardEvent): void => {
     if (e.code !== 'KeyO' || !e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -116,6 +158,7 @@ export function attachRingPulse(
     send,
     stop() {
       cancel();
+      endOffer();
       post({ pulse: null, reducedMotion: false });
       opts.port?.close();
       win?.removeEventListener('keydown', onKey);

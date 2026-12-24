@@ -725,6 +725,7 @@ export function startApp(opts: AppOptions): App {
       abortStartView = undefined;
       app.spec = next.spec;
       app.address = next.address;
+      app.openedAddress = next.address;
       const liveTv =
         typeof globalThis.location?.search === 'string'
           ? new URLSearchParams(globalThis.location.search).get('terrainVersion')?.trim()
