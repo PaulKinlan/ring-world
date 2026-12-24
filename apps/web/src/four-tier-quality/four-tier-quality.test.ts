@@ -150,8 +150,10 @@ describe('four-tier-quality (#4603, default-on)', () => {
       // The try at Medium overloads, so Low and its output size are remembered.
       mock.emit(heldWindows());
       expect(mock.qualityPreset).toBe('medium');
+      expect(boot.dpr).toBeUndefined();
       mock.emit([tierHeavy('medium', 22, 10)]);
       expect(mock.qualityPreset).toBe('low');
+      expect(boot.dpr).toBe(0.8);
       stop?.();
       handle.stop();
       const start = (search = '') =>
@@ -211,6 +213,32 @@ describe('four-tier-quality (#4603, default-on)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each([true, false])(
+    'respects a changed ceiling on return to Low (automatic: %s)',
+    (automatic) => {
+      const mock = createMockApp('medium');
+      const boot = { enableSmartQualityDefault: true } as AppOptions;
+      let dpr = 2;
+      const env = { dpr: () => dpr, now: () => 1000, search: '' } as TierEnv;
+      const handle = attachFourTierQuality(mock, { storage: null, probeAdapter: async () => null });
+      const stop = applyLowTierDesktopGovernor(mock as unknown as App, boot, env);
+      try {
+        mock.emit([tierHeavy('medium', 24, 10), tierHeavy('low', 22, 8)]);
+        expect(boot.dpr).toBe(0.8);
+        mock.emit(heldWindows());
+        expect(mock.qualityPreset).toBe('medium');
+        dpr = 0.65;
+        if (!automatic) mock.setQualityPreset('low');
+        mock.emit([tierHeavy('medium', 24, 10)]);
+        expect(mock.qualityPreset).toBe('low');
+        expect(boot.dpr).toBe(automatic ? dpr : undefined);
+      } finally {
+        stop?.();
+        handle.stop();
+      }
+    },
+  );
 
   describe('trying the higher level again', () => {
     const session = (preset: QualityPreset) => {

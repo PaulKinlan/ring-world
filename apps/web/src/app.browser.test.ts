@@ -1,17 +1,22 @@
 // The page boots with the stand-in workers, in the isolated and the copy-fallback modes.
 // vitest.config.ts runs this cross-origin isolated; vitest.copy.config.ts runs it again
 // without isolation.
-import { PROTOCOL_VERSION } from '@arcward/core';
+import { type ObsRecord, PROTOCOL_VERSION } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { NoWebGpuError, Renderer } from '@arcward/render';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type App,
+  type AppOptions,
   defaultWorkers,
   NO_WEBGPU_MESSAGE,
   startApp,
   type WorkerFactory,
 } from './app.ts';
+import { attachFourTierQuality } from './four-tier-quality/boot.ts';
+import { TRIAL_WINDOWS } from './four-tier-quality/runtime.ts';
+import { applyLowTierDesktopGovernor } from './mobile/quality/apply-tier.ts';
+import { browserTierEnv } from './mobile/quality/configure.ts';
 
 interface Env {
   canvas: HTMLCanvasElement;
@@ -389,6 +394,85 @@ describe('startApp', () => {
         if (previous == null) localStorage.removeItem(k);
         else localStorage.setItem(k, previous);
       });
+    }
+  });
+
+  it('sends the governed DPR on the first Low resize after a full-size Medium trial', async () => {
+    const e = env(makeProtocolWorkers());
+    const opts: AppOptions = {
+      ...e,
+      location: { pathname: '/r/amber-hollow', search: '', hash: '' },
+      enableSmartQualityDefault: true,
+      hasWebGPU: true,
+      telemetry: false,
+      genWorkers: 1,
+    };
+    const manual = 'arcward.quality-preset.v1';
+    const learned = 'arcward.quality-learned.v1';
+    const previous = localStorage.getItem(manual);
+    const oldLearned = localStorage.getItem(learned);
+    localStorage.removeItem(manual);
+    localStorage.removeItem(learned);
+    let now = 0;
+    try {
+      const a = startApp(opts);
+      app = a;
+      expect(await a.started).toBe(true);
+      a.setQualityPreset?.('medium', { persist: false });
+      const sinks = vi.spyOn(a.hub, 'addSink');
+      const quality = attachFourTierQuality(a, { storage: null, probeAdapter: async () => null });
+      const stop = applyLowTierDesktopGovernor(a, opts, {
+        ...browserTierEnv('', new Set(), opts),
+        now: () => now,
+      });
+      const emit = (record: ObsRecord) => {
+        for (const [sink] of sinks.mock.calls) sink.write([record], a.hub.ctx);
+      };
+      const overload = (tier: string, budgetMs: number) => {
+        now += 1200;
+        emit({
+          k: 'event',
+          th: 'render',
+          n: 'render.tier-heavy',
+          t: now,
+          d: { tier, scale: 0.6, gpuMs: 24, statMs: 24, budgetMs, usesGpuTime: true, streak: 2 },
+        });
+      };
+      const sizes = () =>
+        e.sent.filter((s) => s.kind === 'render' && s.msg.type === 'resize').map((s) => s.msg.dpr);
+      try {
+        overload('medium', 10);
+        overload('low', 8);
+        expect(sizes().at(-1)).toBe(0.8);
+        for (let i = 0; i < TRIAL_WINDOWS; i++) {
+          now += 5000;
+          emit({
+            k: 'hist',
+            th: 'render',
+            n: 'render.interval',
+            t: now,
+            count: 300,
+            p50: 16.7,
+            p95: 16.7,
+            p99: 16.7,
+            max: 16.7,
+          });
+        }
+        expect(a.qualityPreset).toBe('medium');
+        expect(sizes().at(-1)).toBe(Math.min(devicePixelRatio, 1.5));
+        const before = sizes().length;
+        overload('medium', 10);
+        expect(a.qualityPreset).toBe('low');
+        expect(sizes().slice(before)).toEqual([0.8]);
+        expect(a.backingSize.dpr).toBe(0.8);
+      } finally {
+        stop?.();
+        quality.stop();
+        sinks.mockRestore();
+      }
+    } finally {
+      if (previous !== null) localStorage.setItem(manual, previous);
+      if (oldLearned !== null) localStorage.setItem(learned, oldLearned);
     }
   });
 
