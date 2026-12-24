@@ -1,6 +1,6 @@
 // Opt-in runtime controller for `?flags=four-tier-quality` (Refs #4603):
 // Watches `render.tier-heavy` signals on `app.hub` and steps down `ultra -> high -> medium -> low`
-// with cooldown, plus optional async WebGPU adapter info refinement when no explicit `?q=` or
+// one report at a time, plus optional async WebGPU adapter info refinement when no explicit `?q=` or
 // saved preset was selected. Never runs on `?scale=fixed` or `?bench=`.
 import type { ObsRecord } from '@arcward/core';
 import { obs, type Sink } from '@arcward/obs';
@@ -21,7 +21,6 @@ import {
   shouldStepDownPresetOnTierHeavy,
 } from './runtime.ts';
 
-export const AUTO_DOWNSHIFT_COOLDOWN_MS = 3_000;
 export const AUTO_DOWNSHIFT_EVENT = 'quality.auto-downshift';
 
 export interface FourTierQualityHandle {
@@ -30,9 +29,7 @@ export interface FourTierQualityHandle {
 
 export interface AttachFourTierQualityOptions {
   readonly search?: string;
-  readonly nowMs?: () => number;
   readonly probeAdapter?: () => Promise<WebGpuAdapterProbeInfo | null>;
-  readonly cooldownMs?: number;
   readonly storage?: QualityPresetStorageLike | null;
 }
 
@@ -71,18 +68,7 @@ export function attachFourTierQuality(
     };
   }
 
-  const nowMs =
-    typeof safeOpts.nowMs === 'function'
-      ? safeOpts.nowMs
-      : () => (typeof performance !== 'undefined' ? performance.now() : 0);
-  const cooldownMs =
-    typeof safeOpts.cooldownMs === 'number' &&
-    Number.isFinite(safeOpts.cooldownMs) &&
-    safeOpts.cooldownMs >= 0
-      ? safeOpts.cooldownMs
-      : AUTO_DOWNSHIFT_COOLDOWN_MS;
-
-  let lastDownshiftMs = Number.NEGATIVE_INFINITY;
+  let downshifted = false;
   let userChanged = false;
   let downshifting = false;
 
@@ -115,9 +101,9 @@ export function attachFourTierQuality(
           app.qualityPreset ?? (app.quality === 'low' ? 'low' : 'high');
         const next = shouldStepDownPresetOnTierHeavy(currentPreset, heavy);
         if (!next) continue;
-        const now = nowMs();
-        if (Number.isFinite(now) && now - lastDownshiftMs < cooldownMs) continue;
-        lastDownshiftMs = Number.isFinite(now) ? now : 0;
+        // Act on every report: each preset's controller reports an overload once, so a report
+        // dropped here is lost. Reports left over from the previous preset fail the tier match.
+        downshifted = true;
         downshifting = true;
         try {
           // Never persist automatic downshifts into arcward.quality-preset.v1 so storage strictly
@@ -151,7 +137,7 @@ export function attachFourTierQuality(
     const probe = safeOpts.probeAdapter ?? (() => probeWebGpuAdapterInfo());
     void Promise.resolve(probe()).then(
       (info) => {
-        if (stopped || userChanged || Number.isFinite(lastDownshiftMs) || !info) return;
+        if (stopped || userChanged || downshifted || !info) return;
         const detected = detectDefaultQualityPreset(readBrowserSmartQualityEnv(info));
         const currentPreset: QualityPreset =
           app.qualityPreset ?? (app.quality === 'low' ? 'low' : 'high');

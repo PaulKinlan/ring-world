@@ -14,7 +14,7 @@ import {
 } from '../quality.ts';
 import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import { flagsOn } from '../skeleton/flags.ts';
-import { AUTO_DOWNSHIFT_COOLDOWN_MS, attachFourTierQuality } from './boot.ts';
+import { attachFourTierQuality } from './boot.ts';
 
 function createMemoryStorage(initial: Record<string, string> = {}): QualityPresetStorageLike {
   const map = new Map<string, string>(Object.entries(initial));
@@ -109,7 +109,6 @@ describe('four-tier-quality (#4603, default-on)', () => {
       let now = 3800;
       const env = { dpr: () => 2, now: () => now, search: '' } as TierEnv;
       const handle = attachFourTierQuality(mock, {
-        nowMs: env.now,
         probeAdapter: async () => null,
       });
       const stop = applyLowTierDesktopGovernor(mock as unknown as App, boot, env);
@@ -148,6 +147,38 @@ describe('four-tier-quality (#4603, default-on)', () => {
     }
   });
 
+  it('walks a steady 20 ms GPU from High to Low and its smallest output on one report per preset', () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    try {
+      const mock = createMockApp('high');
+      const boot = { enableSmartQualityDefault: true } as AppOptions;
+      let now = 3800;
+      const env = { dpr: () => 2, now: () => now, search: '' } as TierEnv;
+      const handle = attachFourTierQuality(mock, { probeAdapter: async () => null });
+      const stop = applyLowTierDesktopGovernor(mock as unknown as App, boot, env);
+      // Two 30-frame decisions at 20 ms: one jump to the floor, then one report.
+      const report = (tier: string, budgetMs: number) => {
+        now += 60 * 20;
+        mock.emit([tierHeavy(tier, 20, budgetMs)]);
+      };
+      report('high', 12);
+      expect(mock.qualityPreset).toBe('medium');
+      report('medium', 10);
+      expect(mock.qualityPreset).toBe('low');
+      report('low', 8);
+      expect(boot.dpr).toBe(0.8);
+      expect(now).toBeLessThan(8000);
+      stop?.();
+      handle.stop();
+      expect(
+        resolveQualityPresetStart('', null, { storage, smartDefaultEnabled: true }),
+      ).toMatchObject({ preset: 'low', reason: 'learned', learnedDpr: 0.8 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('graduates to defaultEnabled: true, toggles enableSmartQualityDefault, and honours ?flags=no-four-tier-quality', () => {
     expect(flag.name).toBe(FOUR_TIER_QUALITY_FLAG);
     expect(flag.defaultEnabled).toBe(true);
@@ -163,12 +194,10 @@ describe('four-tier-quality (#4603, default-on)', () => {
   });
 
   it('auto-downshifts ultra -> high -> medium -> low on unpinned bare / without persisting, skips ?scale=fixed, and cleans up', () => {
-    let now = 10_000;
     const mock = createMockApp('ultra');
     const handle = attachFourTierQuality(mock as unknown as App, {
       search: '',
       storage: createMemoryStorage(),
-      nowMs: () => now,
       probeAdapter: async () => null,
     });
     expect(mock.sinkCount()).toBe(1);
@@ -177,18 +206,17 @@ describe('four-tier-quality (#4603, default-on)', () => {
     mock.emit([tierHeavy('ultra')]);
     expect(mock.qualityPreset).toBe('high');
 
-    // Within cooldown: ignored
-    now += AUTO_DOWNSHIFT_COOLDOWN_MS - 1;
-    mock.emit([tierHeavy('high')]);
+    // A late report from the previous preset is ignored.
+    mock.emit([tierHeavy('ultra')]);
     expect(mock.qualityPreset).toBe('high');
 
     // high -> medium
-    now += 2;
     mock.emit([tierHeavy('high')]);
     expect(mock.qualityPreset).toBe('medium');
 
     // medium -> low
-    now += AUTO_DOWNSHIFT_COOLDOWN_MS;
+    mock.emit([tierHeavy('high')]);
+    expect(mock.qualityPreset).toBe('medium');
     mock.emit([tierHeavy('medium')]);
     expect(mock.qualityPreset).toBe('low');
     expect(mock.setPresetCalls).toEqual([
