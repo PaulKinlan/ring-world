@@ -206,6 +206,8 @@ export interface App {
   readonly fovDeg?: number;
   /** Active offscreen WebGPU backing dimensions and quality tier (#300). */
   readonly backingSize: BackingResolution;
+  /** Send CSS dimensions and effective DPR to render and publish the resulting backing size. */
+  resizeBacking?(width: number, height: number, dpr: number): void;
   /** True when snapshots are shared memory, false when they are copied over ports. */
   readonly shared: boolean;
   readonly render: Channel<RenderToMain, MainToRender> | undefined;
@@ -562,8 +564,11 @@ export function startApp(opts: AppOptions): App {
     ) {
       return;
     }
-    backingSize = automaticQuality ? { ...next, automatic: true } : next;
+    const published = automaticQuality ? { ...next, automatic: true } : next;
+    backingSize = published;
     for (const listener of [...qualityListeners]) {
+      // A nested resize already notified the remaining listeners of the newer size.
+      if (backingSize !== published) break;
       try {
         listener(backingSize);
       } catch (e) {
@@ -592,6 +597,12 @@ export function startApp(opts: AppOptions): App {
       return learnedDpr;
     },
     fovDeg: initialFovDeg,
+    resizeBacking(width: number, height: number, dpr: number) {
+      if (stopped || !app.render) return;
+      // A listener may restore the governor's DPR and send a newer size synchronously.
+      app.render.send({ v: 1, type: 'resize', width, height, dpr });
+      updateBackingSize(backingCanvasSizeForPreset(width, height, dpr, app.qualityPreset));
+    },
     get backingSize(): BackingResolution {
       return backingSize;
     },
@@ -1146,7 +1157,6 @@ export function startApp(opts: AppOptions): App {
 
     // (6) input, resize and the address bar.
     step('input', () => {
-      const render = app.render as Channel<RenderToMain, MainToRender>;
       const sim = app.sim as Channel<SimToMain, MainToSim>;
       const activeWiring = wiring as NonNullable<typeof wiring>;
       const writer = new SnapshotWriter(activeWiring.input, {
@@ -1174,12 +1184,7 @@ export function startApp(opts: AppOptions): App {
         readDpr,
         opts.dpr === undefined,
         () => app.qualityPreset,
-        (width, height, dpr) => {
-          if (stopped) return;
-          // Before the listeners: one of them may send a newer size, which must arrive last.
-          render.send({ v: 1, type: 'resize', width, height, dpr });
-          updateBackingSize(backingCanvasSizeForPreset(width, height, dpr, app.qualityPreset));
-        },
+        app.resizeBacking,
       );
       emitSize = sizeWatcher.emit;
       stops.push(sizeWatcher.stop);
