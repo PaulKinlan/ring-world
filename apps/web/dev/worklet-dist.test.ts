@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
+import { webgpuLaunchOptions } from '@arcward/testkit';
+import { chromium, devices } from 'playwright';
 import { type Manifest, type PluginOption, type UserConfig, build as viteBuild } from 'vite';
 import { describe, expect, it } from 'vitest';
 import webViteConfig from '../vite.config.ts';
@@ -67,6 +69,43 @@ function collectRelativeFiles(rootDir: string, prefix = ''): string[] {
     }
   }
   return out;
+}
+
+// Exercise Vite's dynamic import preloads too, including post-first-frame attachments.
+async function checkPhoneBoot(outDir: string, files: string[], manifest: Manifest) {
+  const browser = await chromium.launch(webgpuLaunchOptions());
+  try {
+    const page = await browser.newPage({ ...devices['Pixel 7'], serviceWorkers: 'block' });
+    const requests = new Set<string>();
+    const origin = 'https://phone.test';
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      const file = url.pathname.slice(1) || 'index.html';
+      if (url.origin !== origin || !files.includes(file)) return route.abort();
+      if (file.endsWith('.js')) requests.add(file);
+      return route.fulfill({
+        path: join(outDir, file),
+        headers: {
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+        },
+      });
+    });
+    await Promise.all([
+      ...['src/options-drawer/life-density.ts', 'src/craft/craft-models.ts'].map((source) =>
+        page.waitForResponse(`${origin}/${manifest[source]?.file}`),
+      ),
+      page.goto(`${origin}/?flags=no-a11y-settings`),
+    ]);
+    console.log('[phone-boot]', [...requests].sort().join(' '));
+    expect(
+      [...requests].filter((file) =>
+        /^assets\/(?:world-features|world-worldgen|_virtual_arcward-world-boot-barrel)-/.test(file),
+      ),
+    ).toEqual([]);
+  } finally {
+    await browser.close();
+  }
 }
 
 describe('production dist client, worker and AudioWorklet output (#4780, #5565, #5587)', () => {
@@ -291,6 +330,7 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
         const bootFeaturesClosure = collectClosure(bootFeatures);
         const bootFeaturesClosureGz = closureGzipBytes(bootFeaturesClosure);
 
+        await checkPhoneBoot(outDir, allFiles, manifest);
         const worldFeatures = jsAssets.filter((f) => f.startsWith('world-features-'));
         expect(worldFeatures).toHaveLength(1);
         const worldFeaturesClosure = collectClosure(worldFeatures);
