@@ -22,6 +22,7 @@ const RESOLVED_WORLD_BOOT_BARREL_ID = `\0${WORLD_BOOT_BARREL_ID}`;
  * features, and all workers.
  */
 export const DEFAULT_BOOT_BARREL_MODULES: readonly string[] = [
+  'src/a11y-settings/boot.ts',
   'src/atlas-store/boot.ts',
   'src/contextual-hud/boot.ts',
   'src/controls-guide/stub.ts',
@@ -29,14 +30,13 @@ export const DEFAULT_BOOT_BARREL_MODULES: readonly string[] = [
   'src/first-light/boot.ts',
   'src/flag-hub/stub.ts',
   'src/live-presence/stub.ts',
-  'src/options-drawer/fov-options.ts',
-  'src/options-drawer/life-density.ts',
   'src/perf-offer/offer.ts',
   'src/photo-mode/stub.ts',
   'src/pressure/record.ts',
   'src/skeleton/bare-launchers.ts',
   'src/tool-dock/boot.ts',
   'src/vista-hunts/boot.ts',
+  '../../packages/ui/src/panels/a11y-settings/panel.ts',
 ];
 
 /**
@@ -45,7 +45,6 @@ export const DEFAULT_BOOT_BARREL_MODULES: readonly string[] = [
  * `world-features` or `world-worldgen`.
  */
 export const WORLD_BOOT_BARREL_MODULES: readonly string[] = [
-  'src/a11y-settings/boot.ts',
   'src/caves-lighting/boot.ts',
   'src/echo-stones/boot.ts',
   'src/echo-stones/render-relay.ts',
@@ -58,7 +57,6 @@ export const WORLD_BOOT_BARREL_MODULES: readonly string[] = [
   'src/weather/boot.ts',
   'src/weather/hud.ts',
   'src/world-screens/boot.ts',
-  '../../packages/ui/src/panels/a11y-settings/panel.ts',
   '../../packages/ui/src/panels/caves-hud/panel.ts',
   '../../packages/ui/src/panels/echo-stones/panel.ts',
   '../../packages/ui/src/panels/fauna-guide/panel.ts',

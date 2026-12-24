@@ -14,8 +14,8 @@ import {
   sectorDangerAt,
   survivalProfileOf,
 } from '@arcward/worldgen';
-import { isFinitePos, safeDeltaS, wrapAbsS } from './position.ts';
 import type { SurvivalCuesPayload } from './render-bridge.ts';
+import { isFinitePos, safeDeltaS, wrapAbsS } from './ring-pos.ts';
 import type {
   SurvivalHintId,
   SurvivalPackMarkerReadout,
@@ -23,7 +23,7 @@ import type {
   SurvivalSurveyDangerReadout,
 } from './types.ts';
 
-export { isFinitePos, safeDeltaS, wrapAbsS };
+export * from './ring-pos.ts';
 
 const RAD_TO_DEG = 180 / Math.PI;
 export const DROPPED_PACK_PICKUP_RANGE_M = 8;

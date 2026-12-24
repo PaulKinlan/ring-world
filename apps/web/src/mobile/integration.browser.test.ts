@@ -427,6 +427,19 @@ describe('mobile first slice on an emulated phone (844x390, touch, dpr 3)', () =
     expect(hintRect.left).toBeGreaterThanOrEqual(fullRect.right - 1);
     expect(hintRect.right).toBeLessThanOrEqual(menuRect.left + 1);
 
+    // Larger saved text grows the Menu button; the hint makes room and stays readable (#7566).
+    const ui = document.querySelector<HTMLElement>('#arcward-ui .aw-ui');
+    for (const scale of ['1.5', '2']) {
+      ui?.style.setProperty('--aw-scale', scale);
+      document.documentElement.style.setProperty('--aw-ui-scale', scale);
+      const grownMenu = menu.getBoundingClientRect();
+      expect(grownMenu.width).toBeGreaterThan(menuRect.width);
+      expect(hint.getBoundingClientRect().right).toBeLessThanOrEqual(grownMenu.left + 1);
+      expect(hint.scrollHeight).toBeLessThanOrEqual(hint.clientHeight + 2);
+    }
+    ui?.style.removeProperty('--aw-scale');
+    document.documentElement.style.removeProperty('--aw-ui-scale');
+
     const phoneTop = document.querySelector<HTMLElement>('.aw-phone-top');
     if (phoneTop) {
       expect(phoneTop.getBoundingClientRect().top).toBeGreaterThanOrEqual(hintRect.bottom - 1);

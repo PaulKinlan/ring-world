@@ -1,3 +1,7 @@
+// Clock text for a place on the arch. Free of `@arcward/worldgen`, so phones can load it
+// without the rest of the telescope (#7569).
+export type DayPart = 'night' | 'dawn' | 'day' | 'dusk';
+
 /** "HH:MM" on a 24 hour dial for a day fraction. */
 export function formatLocalTime(dayFraction: number): string {
   const f = Number.isFinite(dayFraction) ? dayFraction - Math.floor(dayFraction) : 0;
@@ -7,7 +11,7 @@ export function formatLocalTime(dayFraction: number): string {
   return `${hh}:${mm}`;
 }
 
-export function dayPartOf(dayFraction: number): 'night' | 'dawn' | 'day' | 'dusk' {
+export function dayPartOf(dayFraction: number): DayPart {
   const f = Number.isFinite(dayFraction) ? dayFraction - Math.floor(dayFraction) : 0;
   if (f < 0.22 || f >= 0.8) return 'night';
   if (f < 0.3) return 'dawn';

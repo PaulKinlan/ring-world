@@ -1,3 +1,5 @@
+// Position guards shared by survival and the surface sampler. Free of `@arcward/sim` and
+// `@arcward/worldgen`, so phones can load them without the rest of survival (#7569).
 import { deltaPosS, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 
 export function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {

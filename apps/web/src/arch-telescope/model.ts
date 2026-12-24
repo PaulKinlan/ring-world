@@ -20,9 +20,9 @@ import {
 } from '../quick-jump/target.ts';
 import type { WaypointRecord } from '../waypoints/model.ts';
 import { sectorOf, sectorSizeM } from '../world.ts';
-import { dayPartOf, formatLocalTime } from './local-time.ts';
+import { type DayPart, dayPartOf, formatLocalTime } from './local-time.ts';
 
-export { dayPartOf, formatLocalTime };
+export { dayPartOf, formatLocalTime } from './local-time.ts';
 
 export const ARCH_TELESCOPE_FLAG = 'arch-telescope';
 /** The flag whose rules decide travel. The telescope never unlocks travel by itself. */
@@ -183,7 +183,7 @@ export interface TelescopeReadout {
   readonly dayFraction: number;
   /** Local time there as a 24 hour clock, "HH:MM". */
   readonly localTime: string;
-  readonly dayPart: ReturnType<typeof dayPartOf>;
+  readonly dayPart: DayPart;
 }
 
 function provinceNameAt(ctx: RingContext, pos: RingPos): string {

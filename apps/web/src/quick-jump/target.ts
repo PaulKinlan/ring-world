@@ -3,7 +3,6 @@ import type { MaterialId, RingPos, RingSpec } from '@arcward/core';
 import { EYE_HEIGHT_M, resolvePlacement } from '@arcward/sim';
 import { groundFor, type RingContext, raycastGround, sampleCoarse } from '@arcward/worldgen';
 import { sectorOf } from '../world.ts';
-
 import {
   formatJumpDistance,
   intersectArchCylinder,

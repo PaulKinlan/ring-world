@@ -1,4 +1,5 @@
-// Arch flight and quick jump share ray geometry without terrain queries or simulation.
+// Arch geometry shared by quick jump and the arch flight. Free of `@arcward/sim` and
+// `@arcward/worldgen`, so phones can load it without them (#7569).
 import { floorMod, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 const TWO_PI = Math.PI * 2;

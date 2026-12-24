@@ -24,7 +24,6 @@ export const DEFAULT_MAIN_BOOT_DIRS = [
 
 /** Desktop-only `dropOnLowStart` feature directories never mounted on mobile / `?q=low` (`#6443`). */
 export const DEFAULT_WORLD_BOOT_DIRS = [
-  'a11y-settings',
   'caves-lighting',
   'echo-stones',
   'ecology',
@@ -38,11 +37,11 @@ export const DEFAULT_WORLD_BOOT_DIRS = [
 ] as const;
 
 const DEFAULT_MAIN_BOOT_RE = new RegExp(
-  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?!vista-hunts[\\\\/]stamp\\.ts$)(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/]bare-launchers\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|world-probe-math)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|ring-real-time[\\\\/]arrival\\.ts$)`,
+  `apps[\\\\/]web[\\\\/]src[\\\\/](?:(?!vista-hunts[\\\\/]stamp\\.ts$)(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$).+\\.ts$|echo-stones[\\\\/](?:ancient-seed|ring-guards)\\.ts$|skeleton[\\\\/]bare-launchers\\.ts$|(?:controls-guide|flag-hub|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|moments|world-probe-math)\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|ring-real-time[\\\\/]arrival\\.ts$|survival[\\\\/](?:ring-pos|surface-sampler)\\.ts$)`,
 );
 
 const DEFAULT_WORLD_BOOT_RE = new RegExp(
-  `(?:apps[\\\\/]web[\\\\/]src[\\\\/](?:${DEFAULT_WORLD_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$|(?:ancient-seed|ring-guards)\\.ts$|engines[\\\\/](?!loaders\\.ts$)).+\\.ts$|packages[\\\\/]ui[\\\\/]src[\\\\/]panels[\\\\/](?:a11y-settings|caves-hud|echo-stones|fauna-guide)[\\\\/]panel\\.ts$)`,
+  `(?:apps[\\\\/]web[\\\\/]src[\\\\/](?:${DEFAULT_WORLD_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$|(?:ancient-seed|ring-guards)\\.ts$|engines[\\\\/](?!loaders\\.ts$)).+\\.ts$|packages[\\\\/]ui[\\\\/]src[\\\\/]panels[\\\\/](?:caves-hud|echo-stones|fauna-guide)[\\\\/]panel\\.ts$)`,
 );
 
 /**
@@ -58,6 +57,19 @@ const MAIN_BOOT_SHELL_RE =
 const DAY_HOME_GROUP = {
   name: 'day-home',
   test: /apps[\\/]web[\\/]src[\\/]day-thread[\\/]home\.ts$/,
+  minShareCount: 1,
+  minSize: 0,
+  priority: 50,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
+ * Saved accessibility settings: applied on phones too, and `input-boot` uses `keyboard.ts`, so
+ * they stay out of the desktop-only world chunks (#7566).
+ */
+const A11Y_BOOT_GROUP = {
+  name: 'a11y-boot',
+  test: /(?:apps[\\/]web[\\/]src[\\/]a11y-settings[\\/](?:boot|keyboard)\.ts|packages[\\/]ui[\\/]src[\\/]panels[\\/]a11y-settings[\\/]panel\.ts)$/,
   minShareCount: 1,
   minSize: 0,
   priority: 50,
@@ -90,10 +102,17 @@ const EARLY_FLAG_GROUPS = [
     name: 'mobile-quality',
     test: /apps[\\/]web[\\/]src[\\/]mobile[\\/]quality[\\/](?:apply-tier|governor)\.ts$/,
   },
+  // Small helpers that default-on features load on every page, phones included. In `lazy-shared`
+  // or `world-features` they brought the simulation, world generation and flight chunks with them.
+  // None may import `@arcward/sim` or `@arcward/worldgen` (#7569).
+  {
+    name: 'default-shared',
+    test: /apps[\\/]web[\\/]src[\\/](?:arch-telescope[\\/]local-time|craft[\\/]craft-models|day-thread[\\/]marks|expedition-journal[\\/]model|immersion[\\/]preferences|models[\\/](?:chase-driver|chase-flight|chase-reticle|craft-camera-view|mounted-view|packer|render-bridge)|options-drawer[\\/](?:life-density|living-ring-guidance|packs|preferences|storage)|quick-jump[\\/]geometry|ring-of-the-day[\\/]model|seed-carrying[\\/]keys|shared-directory[\\/](?:explorers|model)|signal-fires[\\/]keys)\.ts$/,
+  },
   // Replay needs keyboard guards, not the rest of boot-shared.
   {
     name: 'keyboard-guards',
-    test: /apps[\\/]web[\\/]src[\\/](?:keyboard-guards|a11y-settings[\\/]keyboard)\.ts$/,
+    test: /apps[\\/]web[\\/]src[\\/]keyboard-guards\.ts$/,
   },
   {
     name: 'crash-replay',
@@ -110,17 +129,6 @@ const EARLY_FLAG_GROUPS = [
 const MAIN_BOOT_FEATURES_GROUP = {
   name: 'boot-features',
   test: DEFAULT_MAIN_BOOT_RE,
-  minShareCount: 1,
-  minSize: 0,
-  priority: 30,
-  includeDependenciesRecursively: false,
-} as const;
-
-// Phone startup needs these helpers independently of desktop features. Keep them
-// ahead of the world and catch-all lazy groups, without preloading them on frame 0.
-const MAIN_ATTACHMENT_GROUP = {
-  name: 'boot-attachments',
-  test: /apps[\\/]web[\\/]src[\\/](?:quick-jump[\\/]geometry|arch-telescope[\\/]local-time|shared-directory[\\/](?:model|explorers)|expedition-journal[\\/]model|models[\\/](?:chase-driver|chase-flight|chase-reticle|craft-camera-view|mounted-view|packer|render-bridge))\.ts$/,
   minShareCount: 1,
   minSize: 0,
   priority: 30,
@@ -193,7 +201,7 @@ const MAIN_WORLD_SHARED_GROUP = {
  */
 const MAIN_BOOT_UI_GROUP = {
   name: 'boot-ui',
-  test: /apps[\\/]web[\\/]src[\\/]options-drawer[\\/](?:life-density|living-ring-guidance|packs|preferences|storage)\.ts$|packages[\\/]ui[\\/]src[\\/](?:(?:dialog-motion|dom|format|key-labels|mobile-layout|radiogroup)\.ts$|i18n[\\/](?:en|index|runtime|types)\.ts$|panels[\\/](?:(?:a11y-settings|audio-captions|cairns|caves-hud|echo-stones|fauna-guide|field-journal|flag-hub|options|thermals|tool-dock|transit-ride|waypoints|weather-hud)[\\/](?!panel\.ts$)|atlas[\\/]helpers\.ts$|compass[\\/]format\.ts$|help[\\/](?:guards|trigger-style)\.ts$|mode[\\/]format\.ts$|ring-picker[\\/](?:tour|trigger-style)\.ts$|share[\\/]trigger-style\.ts$))/,
+  test: /packages[\\/]ui[\\/]src[\\/](?:(?:dialog-motion|dom|format|key-labels|mobile-layout|radiogroup)\.ts$|i18n[\\/](?:en|index|runtime|types)\.ts$|panels[\\/](?:(?:a11y-settings|audio-captions|cairns|caves-hud|echo-stones|fauna-guide|field-journal|flag-hub|options|thermals|tool-dock|transit-ride|waypoints|weather-hud)[\\/](?!panel\.ts$)|atlas[\\/]helpers\.ts$|compass[\\/]format\.ts$|help[\\/](?:guards|trigger-style)\.ts$|mode[\\/]format\.ts$|ring-picker[\\/](?:tour|trigger-style)\.ts$|share[\\/]trigger-style\.ts$))/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -207,7 +215,7 @@ const MAIN_BOOT_UI_GROUP = {
  */
 const MAIN_BOOT_AUDIO_GROUP = {
   name: 'boot-audio',
-  test: /packages[\\/]audio[\\/]src[\\/](?:(?:lifecycle|wind-params)\.ts$|worklet[\\/]protocol\.ts$|(?:ambience|bus|echo-stones|fauna|habitat-acoustics|music|stings|weather)[\\/](?!.*(?:worklet|panel|start)\.ts$)|soundscape[\\/](?:cues|dsp|params|protocol|shared)\.ts$|[^\\/]+[\\/]types\.ts$)/,
+  test: /(?:apps[\\/]web[\\/]src[\\/]audio[\\/]stings-audio-shim\.ts$|packages[\\/]audio[\\/]src[\\/](?:(?:lifecycle|wind-params)\.ts$|worklet[\\/]protocol\.ts$|(?:ambience|bus|echo-stones|fauna|habitat-acoustics|music|stings|weather)[\\/](?!.*(?:worklet|panel|start)\.ts$)|soundscape[\\/](?:cues|dsp|params|protocol|shared)\.ts$|[^\\/]+[\\/]types\.ts$))/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -255,7 +263,7 @@ const MAIN_WORLD_BOOT_WORLDGEN_GROUP = {
  */
 const MAIN_BOOT_WORLDGEN_GROUP = {
   name: 'boot-worldgen',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?:(?:survival[\\/](?:position|surface-sampler)|day-thread[\\/]marks|(?:seed-carrying|signal-fires)[\\/]keys)\.ts$|shared-ring-context\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|worldgen-notable-features[\\/]layout\.ts$)|packages[\\/]noise[\\/]src[\\/]|packages[\\/]worldgen[\\/]src[\\/](?:(?:context|features|landmarks|models|terrain|transit|vista-hunts)[\\/]|volume[\\/](?:(?:foundation|profiles|types)\.ts$|wasm[\\/])|generators[\\/](?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|generators[\\/](?:overview-wasm|wasm)[\\/]|overview[\\/](?:overview\.ts$|wasm[\\/])|water[\\/]water-at\.ts$))/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:shared-ring-context\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|worldgen-notable-features[\\/]layout\.ts$)|packages[\\/]noise[\\/]src[\\/]|packages[\\/]worldgen[\\/]src[\\/](?:(?:context|features|landmarks|models|terrain|transit|vista-hunts)[\\/]|volume[\\/](?:(?:foundation|profiles|types)\.ts$|wasm[\\/])|generators[\\/](?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|generators[\\/](?:overview-wasm|wasm)[\\/]|overview[\\/](?:overview\.ts$|wasm[\\/])|water[\\/]water-at\.ts$))/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -295,7 +303,7 @@ const MAIN_LIGHT_LAZY_SHARED_GROUP = {
 
 const MAIN_LAZY_SHARED_GROUP = {
   name: 'lazy-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?!(?:onboarding|workers|bench|benchmarks|flags|skeleton)[\\/]|audio[\\/]stings-audio-shim\.ts$|audio-director[\\/]engines[\\/](?!loaders\.ts$)|four-tier-quality[\\/]boot\.ts$|integration[\\/](?:start-view|start-view-client|detmath-seed)\.ts$|mobile[\\/]shell\.ts$|world-lab[\\/]boot\.ts$|ring-minimap[\\/]boot\.ts$|.*\.worker\.ts$)|packages[\\/](?:detmath|rng|noise|ringspec|address|input|transport)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?!(?:onboarding|workers|bench|benchmarks|flags|skeleton)[\\/]|audio-director[\\/]engines[\\/](?!loaders\.ts$)|four-tier-quality[\\/]boot\.ts$|integration[\\/](?:start-view|start-view-client|detmath-seed)\.ts$|mobile[\\/]shell\.ts$|world-lab[\\/]boot\.ts$|ring-minimap[\\/]boot\.ts$|.*\.worker\.ts$)|packages[\\/](?:detmath|rng|noise|ringspec|address|input|transport)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -385,7 +393,8 @@ const SIM_OPTIN_SHARED_GROUP = {
  */
 const WORKER_WORLDGEN_CORE_SHARED_GROUP = {
   name: 'worldgen-core-shared',
-  test: /packages[\\/]worldgen[\\/]src[\\/](?:(?:climate|context|terrain)[\\/]|water[\\/]water-at\.ts$|overview[\\/](?:overview\.ts$|wasm[\\/])|generators[\\/](?:(?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|(?:overview-wasm|wasm)[\\/]))/,
+  // The arch flight's landing search runs in this worker and uses these page helpers.
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:quick-jump[\\/]geometry|world)\.ts$|packages[\\/]worldgen[\\/]src[\\/](?:(?:climate|context|terrain)[\\/]|water[\\/]water-at\.ts$|overview[\\/](?:overview\.ts$|wasm[\\/])|generators[\\/](?:(?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|(?:overview-wasm|wasm)[\\/])))/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
@@ -458,10 +467,10 @@ export function createRolldownChunkConfig(
         ]
       : [
           DAY_HOME_GROUP,
+          A11Y_BOOT_GROUP,
           MAIN_BOOT_SHELL_GROUP,
           ...EARLY_FLAG_GROUPS,
           MAIN_BOOT_FEATURES_GROUP,
-          MAIN_ATTACHMENT_GROUP,
           MAIN_WORLD_BOOT_FEATURES_GROUP,
           MAIN_DETMATH_SEED_GROUP,
           MAIN_BOOT_SHARED_GROUP,

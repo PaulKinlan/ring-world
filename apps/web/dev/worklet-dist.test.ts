@@ -95,13 +95,16 @@ async function checkPhoneBoot(outDir: string, files: string[], manifest: Manifes
       });
     });
     await Promise.all([
-      ...['src/craft/craft-models.ts', 'src/arch-flight/boot.ts', 'src/day-thread/mount.ts'].map(
-        (source) => {
-          const entry = manifest[source];
-          expect.assert(entry, `missing phone boot entry for ${source}`);
-          return page.waitForResponse(`${origin}/${entry.file}`);
-        },
-      ),
+      ...[
+        'src/options-drawer/life-density.ts',
+        'src/craft/craft-models.ts',
+        'src/arch-flight/boot.ts',
+        'src/day-thread/mount.ts',
+      ].map((source) => {
+        const entry = manifest[source];
+        expect.assert(entry, `missing phone boot entry for ${source}`);
+        return page.waitForResponse(`${origin}/${entry.file}`);
+      }),
       page.goto(origin),
     ]);
     console.log('[phone-boot]', [...requests].sort().join(' '));

@@ -161,12 +161,16 @@ export const TRIAL_WINDOWS = 5;
 /** Windows with fewer frames are a pause (hidden tab, stalled loop), not a measure. */
 const TRIAL_MIN_FRAMES = 10;
 
-/** Output DPR the desktop Low governor last chose, per app. */
-const governedDpr = new WeakMap<object, number>();
+/** A Low output snapshot survives the governor being disarmed during a Medium try. */
+interface GovernedOutput {
+  readonly dpr: number;
+  restore(dpr: number): void;
+}
+const governedOutput = new WeakMap<object, GovernedOutput>();
 
-export function setGovernedDpr(app: object, dpr: number | undefined): void {
-  if (dpr === undefined) governedDpr.delete(app);
-  else governedDpr.set(app, dpr);
+export function setGovernedOutput(app: object, output: GovernedOutput | undefined): void {
+  if (output === undefined) governedOutput.delete(app);
+  else governedOutput.set(app, output);
 }
 
 function writeLearned(
@@ -198,7 +202,9 @@ export function updateLearnedDpr(dpr: number, storage?: QualityPresetStorageLike
  */
 export function createQualityTrial(app: object, storage?: QualityPresetStorageLike | null) {
   let start: QualityPreset | undefined;
-  let trying: { readonly from: QualityPreset; readonly dpr: number | undefined } | undefined;
+  let trying:
+    | { readonly from: QualityPreset; readonly output: GovernedOutput | undefined }
+    | undefined;
   let held = 0;
   let done = false;
   return {
@@ -207,10 +213,12 @@ export function createQualityTrial(app: object, storage?: QualityPresetStorageLi
       held = 0;
       if (done) return next;
       if (trying) {
-        const { from, dpr } = trying;
+        const { from, output } = trying;
         trying = undefined;
         done = true;
-        writeLearned(from, from === 'low' ? dpr : undefined, Date.now(), storage);
+        // setQualityPreset sends the new size before notifying quality listeners.
+        output?.restore(output.dpr);
+        writeLearned(from, output?.dpr, Date.now(), storage);
         return from;
       }
       start ??= current;
@@ -229,7 +237,7 @@ export function createQualityTrial(app: object, storage?: QualityPresetStorageLi
         done = true;
         return undefined;
       }
-      trying = { from: current, dpr: governedDpr.get(app) };
+      trying = { from: current, output: current === 'low' ? governedOutput.get(app) : undefined };
       return up;
     },
   };
