@@ -93,7 +93,7 @@ const EARLY_FLAG_GROUPS = [
   // Replay needs keyboard guards, not the rest of boot-shared.
   {
     name: 'keyboard-guards',
-    test: /apps[\\/]web[\\/]src[\\/]keyboard-guards\.ts$/,
+    test: /apps[\\/]web[\\/]src[\\/](?:keyboard-guards|a11y-settings[\\/]keyboard)\.ts$/,
   },
   {
     name: 'crash-replay',
@@ -109,7 +109,20 @@ const EARLY_FLAG_GROUPS = [
 
 const MAIN_BOOT_FEATURES_GROUP = {
   name: 'boot-features',
-  test: DEFAULT_MAIN_BOOT_RE,
+  test: new RegExp(
+    `${DEFAULT_MAIN_BOOT_RE.source}|${/apps[\\/]web[\\/]src[\\/]options-drawer[\\/](?:life-density|living-ring-guidance|packs|preferences|storage)\.ts$/.source}`,
+  ),
+  minShareCount: 1,
+  minSize: 0,
+  priority: 30,
+  includeDependenciesRecursively: false,
+} as const;
+
+// Phone startup needs these helpers independently of desktop features. Keep them
+// ahead of the world and catch-all lazy groups, without preloading them on frame 0.
+const MAIN_ATTACHMENT_GROUP = {
+  name: 'boot-attachments',
+  test: /apps[\\/]web[\\/]src[\\/](?:quick-jump[\\/]geometry|arch-telescope[\\/]local-time|shared-directory[\\/](?:model|explorers)|expedition-journal[\\/]model|models[\\/](?:chase-driver|chase-flight|chase-reticle|craft-camera-view|mounted-view|packer|render-bridge))\.ts$/,
   minShareCount: 1,
   minSize: 0,
   priority: 30,
@@ -244,7 +257,7 @@ const MAIN_WORLD_BOOT_WORLDGEN_GROUP = {
  */
 const MAIN_BOOT_WORLDGEN_GROUP = {
   name: 'boot-worldgen',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?:shared-ring-context\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|worldgen-notable-features[\\/]layout\.ts$)|packages[\\/]noise[\\/]src[\\/]|packages[\\/]worldgen[\\/]src[\\/](?:(?:context|features|landmarks|models|terrain|transit|vista-hunts)[\\/]|volume[\\/](?:(?:foundation|profiles|types)\.ts$|wasm[\\/])|generators[\\/](?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|generators[\\/](?:overview-wasm|wasm)[\\/]|overview[\\/](?:overview\.ts$|wasm[\\/])|water[\\/]water-at\.ts$))/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:(?:survival[\\/](?:position|surface-sampler)|day-thread[\\/]marks|(?:seed-carrying|signal-fires)[\\/]keys)\.ts$|shared-ring-context\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|worldgen-notable-features[\\/]layout\.ts$)|packages[\\/]noise[\\/]src[\\/]|packages[\\/]worldgen[\\/]src[\\/](?:(?:context|features|landmarks|models|terrain|transit|vista-hunts)[\\/]|volume[\\/](?:(?:foundation|profiles|types)\.ts$|wasm[\\/])|generators[\\/](?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|generators[\\/](?:overview-wasm|wasm)[\\/]|overview[\\/](?:overview\.ts$|wasm[\\/])|water[\\/]water-at\.ts$))/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -284,7 +297,7 @@ const MAIN_LIGHT_LAZY_SHARED_GROUP = {
 
 const MAIN_LAZY_SHARED_GROUP = {
   name: 'lazy-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?!(?:onboarding|workers|bench|benchmarks|flags|skeleton)[\\/]|audio-director[\\/]engines[\\/](?!loaders\.ts$)|four-tier-quality[\\/]boot\.ts$|integration[\\/](?:start-view|start-view-client|detmath-seed)\.ts$|mobile[\\/]shell\.ts$|world-lab[\\/]boot\.ts$|ring-minimap[\\/]boot\.ts$|.*\.worker\.ts$)|packages[\\/](?:detmath|rng|noise|ringspec|address|input|transport)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?!(?:onboarding|workers|bench|benchmarks|flags|skeleton)[\\/]|audio[\\/]stings-audio-shim\.ts$|audio-director[\\/]engines[\\/](?!loaders\.ts$)|four-tier-quality[\\/]boot\.ts$|integration[\\/](?:start-view|start-view-client|detmath-seed)\.ts$|mobile[\\/]shell\.ts$|world-lab[\\/]boot\.ts$|ring-minimap[\\/]boot\.ts$|.*\.worker\.ts$)|packages[\\/](?:detmath|rng|noise|ringspec|address|input|transport)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -450,6 +463,7 @@ export function createRolldownChunkConfig(
           MAIN_BOOT_SHELL_GROUP,
           ...EARLY_FLAG_GROUPS,
           MAIN_BOOT_FEATURES_GROUP,
+          MAIN_ATTACHMENT_GROUP,
           MAIN_WORLD_BOOT_FEATURES_GROUP,
           MAIN_DETMATH_SEED_GROUP,
           MAIN_BOOT_SHARED_GROUP,

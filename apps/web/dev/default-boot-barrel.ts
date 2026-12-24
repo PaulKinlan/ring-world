@@ -29,6 +29,8 @@ export const DEFAULT_BOOT_BARREL_MODULES: readonly string[] = [
   'src/first-light/boot.ts',
   'src/flag-hub/stub.ts',
   'src/live-presence/stub.ts',
+  'src/options-drawer/fov-options.ts',
+  'src/options-drawer/life-density.ts',
   'src/perf-offer/offer.ts',
   'src/photo-mode/stub.ts',
   'src/pressure/record.ts',
