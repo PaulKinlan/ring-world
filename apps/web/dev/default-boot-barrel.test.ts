@@ -52,6 +52,17 @@ describe('apps/web/dev/default-boot-barrel (#5607, #6443)', () => {
     expect(unique.has('src/flag-hub/stub.ts')).toBe(true);
   });
 
+  it('keeps the accessibility settings out of the world barrel, since phones apply them too (#7566)', () => {
+    // The boot module wakes the panel, which applies the text size, so both must stay out.
+    for (const rel of [
+      'src/a11y-settings/boot.ts',
+      '../../packages/ui/src/panels/a11y-settings/panel.ts',
+    ]) {
+      expect(WORLD_BOOT_BARREL_MODULES).not.toContain(rel);
+      expect(DEFAULT_BOOT_BARREL_MODULES).toContain(rel);
+    }
+  });
+
   it('generates a static namespace map and rewrites core vs world dynamic imports to separate barrels', () => {
     const src = buildDefaultBootBarrelSource(WEB_ROOT, ['src/tool-dock/boot.ts']);
     expect(src).toContain('import * as m0 from');

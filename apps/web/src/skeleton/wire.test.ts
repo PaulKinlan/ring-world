@@ -326,7 +326,8 @@ describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () 
     for (const flag of DOCKED_TOOLS_DEFAULT_FLAGS) {
       expect(SKELETON_DEFAULT_FLAGS).toContain(flag);
       expect(bare).toContain(flag);
-      expect(low).not.toContain(flag);
+      // The saved accessibility settings apply on phones and lighter graphics too (#7566).
+      expect(low).toContain(flag);
       expect(resolveSkeletonDefaultFlags(new Set([`no-${flag}`]))).not.toContain(flag);
       expect(resolveSkeletonDefaultFlags(new Set([`-${flag}`]))).not.toContain(flag);
     }
