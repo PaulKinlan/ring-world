@@ -36,8 +36,11 @@ export const isMetaEvent = (e: KeyboardEvent): boolean =>
  * Shift makes a page shortcut of the survey and fly keys, unless a one-handed layout has claimed the
  * key and its run key is held: then the player is running and surveying (#7565).
  */
-export const isShiftChord = (e: KeyboardEvent, claimed: boolean, running: boolean): boolean =>
-  e.shiftKey && !(claimed && running);
+export const isShiftChord = (
+  e: KeyboardEvent,
+  claimed: boolean | undefined,
+  running: boolean,
+): boolean => e.shiftKey && !(claimed && running);
 
 /** Native chords bypass bindings, including repeats. Observe a bare modifier's
  * binding (temporary unlock or crouch) without cancelling browser defaults. */

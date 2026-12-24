@@ -870,8 +870,7 @@ export function startInput(
     if (typeof e.code !== 'string' || e.code.length === 0) return;
     const policy = keyPolicy(e);
     if (policy === 'native') return;
-    const claimed = priorityKeys?.has(e.code) === true;
-    const chord = isShiftChord(e, claimed, (counts[IDX.run] ?? 0) > 0);
+    const chord = isShiftChord(e, priorityKeys?.has(e.code), (counts[IDX.run] ?? 0) > 0);
     if (e.repeat) {
       const actions = map.get(e.code);
       if (!actions) return;
@@ -904,7 +903,7 @@ export function startInput(
       return;
     }
     e.preventDefault();
-    if (claimed) e.stopImmediatePropagation();
+    if (priorityKeys?.has(e.code)) e.stopImmediatePropagation();
   };
   // Run only reserved gameplay keys early. The normal guards above must still let
   // typing, dialogs, composition and native chords reach their original targets.
