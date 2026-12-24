@@ -105,12 +105,12 @@ function makeStubApp(initialRing = 'amber-reach') {
 }
 
 describe('a11y-settings/boot (#1364, #1890)', () => {
-  it('defaults on at High quality via Tool Dock, stays off on low-quality starts, and honors opt-outs (#5006)', () => {
+  it('is on by default at every starting quality, so saved settings always apply, and honors opt-outs (#5006, #7566)', () => {
     expect(SKELETON_DEFAULT_FLAGS).toContain(A11Y_SETTINGS_FLAG);
     const bare = resolveSkeletonDefaultFlags(parseFlags(''));
     expect(bare).toContain(A11Y_SETTINGS_FLAG);
     expect(flagsOn(bare, allFlags()).some((f) => f.name === A11Y_SETTINGS_FLAG)).toBe(true);
-    expect(resolveSkeletonDefaultFlags(parseFlags(''), { lowStart: true })).not.toContain(
+    expect(resolveSkeletonDefaultFlags(parseFlags(''), { lowStart: true })).toContain(
       A11Y_SETTINGS_FLAG,
     );
     expect(resolveSkeletonDefaultFlags(parseFlags('?flags=no-a11y-settings'))).not.toContain(
@@ -326,6 +326,7 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
     expect(env.attrs.get('data-aw-survey-assist')).toBe('wide');
     expect(env.attrs.get('data-aw-one-handed')).toBe('left-hand');
     expect(env.props.get('--aw-caption-scale')).toBe('1.6');
+    expect(env.props.get('--aw-ui-scale')).toBe('1.75');
     expect(env.dispatched.filter((d) => d.type === A11Y_SETTINGS_EVENT)).toHaveLength(3);
 
     // Clearing key in another tab falls back cleanly to defaults + OS reducedMotion.
@@ -358,6 +359,7 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
     expect(env.attrs.has('data-aw-survey-assist')).toBe(false);
     expect(env.attrs.has('data-aw-one-handed')).toBe(false);
     expect(env.props.has('--aw-caption-scale')).toBe(false);
+    expect(env.props.has('--aw-ui-scale')).toBe(false);
 
     stub.emitRing('verdant-halo');
     env.doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_READY_EVENT));

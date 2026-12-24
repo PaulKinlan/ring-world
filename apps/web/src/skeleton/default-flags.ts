@@ -46,7 +46,8 @@ export const DEFAULT_GROUP_POLICY: Readonly<Record<DefaultGroup, DefaultGroupPol
     inSkeletonDefaults: true,
   },
   'world-objects': { dropOnLowStart: true, dropWhenHifiDisabled: false, inSkeletonDefaults: true },
-  'docked-tools': { dropOnLowStart: true, dropWhenHifiDisabled: false, inSkeletonDefaults: true },
+  // Holds `a11y-settings`, which applies the saved accessibility settings: never drop it (#7566).
+  'docked-tools': { dropOnLowStart: false, dropWhenHifiDisabled: false, inSkeletonDefaults: true },
   scenery: {
     umbrella: SCENERY_UMBRELLA,
     dropOnLowStart: true,
