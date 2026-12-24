@@ -72,9 +72,8 @@ function makeFakeApp(flags?: readonly string[]): {
         if (idx >= 0) sinks.splice(idx, 1);
       },
     },
-    render: {
-      send: (m: MainToRender) => sent.push(m),
-    },
+    resizeBacking: (width: number, height: number, dpr: number) =>
+      sent.push({ v: 1, type: 'resize', width, height, dpr }),
   } as unknown as App;
   return { app, sinks, sent };
 }
