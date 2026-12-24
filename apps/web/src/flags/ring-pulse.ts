@@ -11,7 +11,8 @@ const PORT = '__arcwardRingPulsePort';
 const flag: FeatureFlag = {
   name: RING_PULSE_PAGE_FLAG,
   stage: 'core',
-  defaultEnabled: true,
+  // The render worker needs the name too: it builds the pass that draws the light.
+  defaults: { group: 'core', order: 7 },
   task: 'ring-pulse',
   bootPorts: [{ worker: 'render', token: PORT }],
   hub: {

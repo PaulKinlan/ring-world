@@ -124,6 +124,7 @@ export function attachRingPulse(
   };
   // The button waits until the player looks up at the arch, and goes when they look away.
   const offerWhenLookingUp = (): void => {
+    if (view.offerFocused) return;
     const pitch = app.readLiveView()?.look[1] ?? 0;
     view.offer(
       pitch > OFFER_PITCH_RAD &&

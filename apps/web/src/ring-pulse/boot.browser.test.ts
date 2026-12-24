@@ -96,6 +96,16 @@ describe('ring pulse on the page', () => {
     expect(offer()?.hidden).toBe(false);
   });
 
+  it('keeps the button while it has the keyboard focus', () => {
+    live.look(0.8);
+    offer()?.focus();
+    live.look(0);
+    expect(offer()?.hidden).toBe(false);
+    offer()?.blur();
+    live.look(0);
+    expect(offer()?.hidden).toBe(true);
+  });
+
   it('never offers again once the light has been sent, also on the next visit', () => {
     live.look(0.8);
     offer()?.click();

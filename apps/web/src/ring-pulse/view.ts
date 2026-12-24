@@ -40,6 +40,8 @@ interface RingPulseView {
   /** Shows a line, or fades the current one out. */
   say(text: string | null): void;
   offer(shown: boolean): void;
+  /** The button has the keyboard focus, so hiding it would lose the player's place. */
+  readonly offerFocused: boolean;
   remove(): void;
 }
 
@@ -72,8 +74,11 @@ export function mountRingPulseView(doc: Document, onSend: () => void): RingPulse
       line.textContent = text;
       line.setAttribute('data-on', '');
     },
+    get offerFocused() {
+      return !button.hidden && doc.activeElement === button;
+    },
     offer(shown) {
-      button.hidden = !shown;
+      if (button.hidden === shown) button.hidden = !shown;
     },
     remove() {
       host.remove();
