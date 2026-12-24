@@ -66,7 +66,9 @@ const DAY_HOME_GROUP = {
 
 const MAIN_BOOT_SHELL_GROUP = {
   name: 'boot-shell',
-  test: MAIN_BOOT_SHELL_RE,
+  test: new RegExp(
+    `${MAIN_BOOT_SHELL_RE.source}|${/apps[\\/]web[\\/]src[\\/]four-tier-quality[\\/](?:storage|watch-size)\.ts$/.source}`,
+  ),
   minShareCount: 1,
   minSize: 0,
   priority: 40,
@@ -79,6 +81,10 @@ const EARLY_FLAG_GROUPS = [
   {
     name: 'compat-request',
     test: /apps[\\/]web[\\/]src[\\/]compat-request[\\/](?:level|probe|watch)\.ts$/,
+  },
+  {
+    name: 'quality-runtime',
+    test: /apps[\\/]web[\\/]src[\\/]four-tier-quality[\\/]runtime\.ts$/,
   },
   {
     name: 'mobile-quality',
