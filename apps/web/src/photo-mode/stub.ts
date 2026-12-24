@@ -15,7 +15,7 @@ export function attachPhotoModeStub(app: App): () => void {
 
   const detachKeyListener = () => {
     if (typeof window !== 'undefined') {
-      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keydown', onKeyDown);
     }
   };
 
@@ -33,7 +33,7 @@ export function attachPhotoModeStub(app: App): () => void {
       .catch((err: unknown) => {
         upgrading = false;
         if (typeof window !== 'undefined' && !stopped) {
-          window.addEventListener('keydown', onKeyDown, true);
+          window.addEventListener('keydown', onKeyDown);
         }
         if (!stopped) {
           reportLazyImportError(err, 'photo-mode-flag');
@@ -65,8 +65,9 @@ export function attachPhotoModeStub(app: App): () => void {
     upgrade();
   }
 
+  // Not in the capture phase: the player's own controls get the key first (`input-boot.ts`).
   if (typeof window !== 'undefined') {
-    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onKeyDown);
   }
 
   return () => {

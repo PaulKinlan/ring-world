@@ -851,6 +851,13 @@ export function startInput(
     else pollGamepads(); // the last pad went away: release what it held
   };
 
+  /**
+   * Shift makes a page shortcut of the survey and fly keys, unless a one-handed layout has claimed
+   * the key and the Shift held is its run key: then the player is running and surveying (#7565).
+   */
+  const isShiftChord = (e: KeyboardEvent): boolean =>
+    e.shiftKey && !(priorityKeys?.has(e.code) && (counts[IDX.run] ?? 0) > 0);
+
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
     // Let OS/browser Meta (Cmd) shortcuts pass through, and clear held keyboard keys on Meta
@@ -888,7 +895,7 @@ export function startInput(
         } else if (a === IDX.holdRelease) {
           if (locked || releasedByAlt) shouldPrevent = true;
         } else if (a === IDX.flyToggle || a === IDX.survey) {
-          if (!e.shiftKey) shouldPrevent = true;
+          if (!isShiftChord(e)) shouldPrevent = true;
         } else {
           shouldPrevent = true;
         }
@@ -898,7 +905,7 @@ export function startInput(
         publish(e.timeStamp);
       }
       if (!shouldPrevent) return;
-    } else if (!press(e.code, e.timeStamp, true, e.shiftKey) || policy !== 'bind') {
+    } else if (!press(e.code, e.timeStamp, true, isShiftChord(e)) || policy !== 'bind') {
       return;
     }
     e.preventDefault();
