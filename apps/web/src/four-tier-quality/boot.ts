@@ -47,7 +47,13 @@ function isFixedOrBenchSearch(search: string): boolean {
 export function attachFourTierQuality(
   app: Pick<
     App,
-    'hub' | 'quality' | 'qualityPreset' | 'setQualityPreset' | 'onQualityChange' | 'learnedQuality'
+    | 'hub'
+    | 'quality'
+    | 'qualityPreset'
+    | 'setQualityPreset'
+    | 'onQualityChange'
+    | 'learnedQuality'
+    | 'playerPickedQuality'
   >,
   opts: AttachFourTierQualityOptions = {},
 ): FourTierQualityHandle {
@@ -101,9 +107,10 @@ export function attachFourTierQuality(
       downshifting = false;
     }
   };
-  // Choosing the level already showing changes nothing to listen for, only the saved choice.
+  // Picking the current level emits no change, and storage may reject the write.
   const playerChose = (): boolean => {
-    userChanged ||= loadSavedQualityPreset(safeOpts.storage) !== undefined;
+    userChanged ||=
+      app.playerPickedQuality === true || loadSavedQualityPreset(safeOpts.storage) !== undefined;
     return userChanged;
   };
   const sink: Sink = {
