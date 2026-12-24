@@ -20,7 +20,7 @@ import {
   type VirtualAction,
 } from './bindings.ts';
 import { type GamepadOptions, PAD, PAD_CODES, shapeStick } from './gamepad.ts';
-import { isEditable, isMetaEvent, keyPolicy } from './keyboard.ts';
+import { isEditable, isMetaEvent, isShiftChord, keyPolicy } from './keyboard.ts';
 import { createWheelLimiter } from './wheel.ts';
 
 export interface DragLookOptions {
@@ -851,13 +851,6 @@ export function startInput(
     else pollGamepads(); // the last pad went away: release what it held
   };
 
-  /**
-   * Shift makes a page shortcut of the survey and fly keys, unless a one-handed layout has claimed
-   * the key and the Shift held is its run key: then the player is running and surveying (#7565).
-   */
-  const isShiftChord = (e: KeyboardEvent): boolean =>
-    e.shiftKey && !(priorityKeys?.has(e.code) && (counts[IDX.run] ?? 0) > 0);
-
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
     // Let OS/browser Meta (Cmd) shortcuts pass through, and clear held keyboard keys on Meta
@@ -877,6 +870,8 @@ export function startInput(
     if (typeof e.code !== 'string' || e.code.length === 0) return;
     const policy = keyPolicy(e);
     if (policy === 'native') return;
+    const claimed = priorityKeys?.has(e.code) === true;
+    const chord = isShiftChord(e, claimed, (counts[IDX.run] ?? 0) > 0);
     if (e.repeat) {
       const actions = map.get(e.code);
       if (!actions) return;
@@ -895,7 +890,7 @@ export function startInput(
         } else if (a === IDX.holdRelease) {
           if (locked || releasedByAlt) shouldPrevent = true;
         } else if (a === IDX.flyToggle || a === IDX.survey) {
-          if (!isShiftChord(e)) shouldPrevent = true;
+          if (!chord) shouldPrevent = true;
         } else {
           shouldPrevent = true;
         }
@@ -905,11 +900,11 @@ export function startInput(
         publish(e.timeStamp);
       }
       if (!shouldPrevent) return;
-    } else if (!press(e.code, e.timeStamp, true, isShiftChord(e)) || policy !== 'bind') {
+    } else if (!press(e.code, e.timeStamp, true, chord) || policy !== 'bind') {
       return;
     }
     e.preventDefault();
-    if (priorityKeys?.has(e.code)) e.stopImmediatePropagation();
+    if (claimed) e.stopImmediatePropagation();
   };
   // Run only reserved gameplay keys early. The normal guards above must still let
   // typing, dialogs, composition and native chords reach their original targets.
