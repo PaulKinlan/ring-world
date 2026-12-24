@@ -2,7 +2,7 @@
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
-import { attachRingPulse, RING_PULSE_OPEN_EVENT } from './boot.ts';
+import { attachRingPulse, RING_PULSE_OPEN_EVENT, RING_PULSE_SENT_KEY } from './boot.ts';
 
 const press = (target: EventTarget = document.body): void => {
   target.dispatchEvent(
@@ -11,11 +11,12 @@ const press = (target: EventTarget = document.body): void => {
 };
 
 function setup() {
+  let pitch = 0;
   const spec = ringSpecFromName('amber-reach').spec;
   let ringChanged: ((next: { spec: typeof spec }) => void) | undefined;
   const app = {
     spec,
-    readLiveView: () => ({ pos: { ts0: 0, s: 120, u: 0, h: 2 } }),
+    readLiveView: () => ({ pos: { ts0: 0, s: 120, u: 0, h: 2 }, look: [0, pitch] }),
     readCurrentView: () => null,
     onRingChange: (fn: (next: { spec: typeof spec }) => void) => {
       ringChanged = fn;
@@ -26,7 +27,11 @@ function setup() {
   const stopSound = vi.fn();
   const playSound = vi.fn(() => stopSound);
   const pulse = attachRingPulse(app, { port: port as unknown as MessagePort, playSound });
-  return { pulse, port, playSound, stopSound, changeRing: () => ringChanged?.({ spec }) };
+  const look = (up: number): void => {
+    pitch = up;
+    vi.advanceTimersByTime(500);
+  };
+  return { pulse, port, playSound, stopSound, look, changeRing: () => ringChanged?.({ spec }) };
 }
 
 const caption = () => document.querySelector<HTMLElement>('.aw-ring-pulse p');
@@ -37,11 +42,13 @@ describe('ring pulse on the page', () => {
   let live: ReturnType<typeof setup>;
   beforeEach(() => {
     vi.useFakeTimers();
+    localStorage.removeItem(RING_PULSE_SENT_KEY);
     live = setup();
   });
   afterEach(() => {
     live.pulse.stop();
     vi.useRealTimers();
+    localStorage.removeItem(RING_PULSE_SENT_KEY);
   });
 
   it('sends one pulse on Shift+O and none while it is out', () => {
@@ -68,11 +75,39 @@ describe('ring pulse on the page', () => {
     expect(shown()).toBeNull();
   });
 
-  it('offers a button until the first pulse', () => {
+  it('offers a button only while the player looks up at the arch', () => {
+    expect(offer()?.hidden).toBe(true);
+    live.look(0);
+    expect(offer()?.hidden).toBe(true);
+    live.look(0.8);
     expect(offer()?.hidden).toBe(false);
+    live.look(0);
+    expect(offer()?.hidden).toBe(true);
+  });
+
+  it('holds the button back while the ring says its name and in clean view', () => {
+    for (const held of ['aw-arriving', 'aw-clean']) {
+      document.documentElement.classList.add(held);
+      live.look(0.8);
+      expect(offer()?.hidden, held).toBe(true);
+      document.documentElement.classList.remove(held);
+    }
+    live.look(0.8);
+    expect(offer()?.hidden).toBe(false);
+  });
+
+  it('never offers again once the light has been sent, also on the next visit', () => {
+    live.look(0.8);
     offer()?.click();
     expect(live.port.postMessage).toHaveBeenCalledTimes(1);
+    live.look(0.8);
     expect(offer()?.hidden).toBe(true);
+    live.pulse.stop();
+    live = setup();
+    live.look(0.8);
+    expect(offer()?.hidden).toBe(true);
+    press();
+    expect(live.port.postMessage).toHaveBeenCalledTimes(1);
   });
 
   it('answers the Tools dock', () => {

@@ -334,6 +334,13 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'ring-pulse',
+    `${WEB}/ring-pulse`,
+    'That this browser has sent the ring of light (the button is offered until then)',
+    [local('arcward.ring-pulse.v1')],
+  ),
+  entry(
+    'progress',
     'arrived',
     `${WEB}/ring-real-time`,
     'That this browser has opened a ring before (only the first arrival opens on first light)',

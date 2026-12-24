@@ -1,5 +1,5 @@
-// ?flags=ring-pulse (design 82): press Shift+O to send light both ways round the ring and watch it
-// climb the arch and come home. The same flag name switches on the `ring-pulse` render pass; this
+// The ring of light (design 82), on by default; `?flags=no-ring-pulse` switches it off. Press Shift+O
+// to send light both ways round the ring and watch it climb the arch and come home. The same flag name switches on the `ring-pulse` render pass; this
 // file hands the render worker a private MessagePort for it. The page code loads on demand.
 import type { RingPulseController } from '../ring-pulse/boot.ts';
 import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
@@ -10,7 +10,8 @@ const PORT = '__arcwardRingPulsePort';
 
 const flag: FeatureFlag = {
   name: RING_PULSE_PAGE_FLAG,
-  stage: 'opt-in',
+  stage: 'core',
+  defaultEnabled: true,
   task: 'ring-pulse',
   bootPorts: [{ worker: 'render', token: PORT }],
   hub: {
