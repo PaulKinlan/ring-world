@@ -77,7 +77,7 @@ export const LIVING_RING_DEFAULT_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GRO
 export const WORLD_OBJECTS_DEFAULT_FLAGS: readonly string[] =
   DEFAULT_FLAGS_BY_GROUP['world-objects'];
 
-/** Default-on docked tool flags kept off low-quality starts (#5006, #5374). */
+/** Default-on docked tool flags, also on low-quality starts (#5006, #5374, #7566). */
 export const DOCKED_TOOLS_DEFAULT_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GROUP['docked-tools'];
 
 /**

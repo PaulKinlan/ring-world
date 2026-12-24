@@ -20,7 +20,7 @@ import {
   type VirtualAction,
 } from './bindings.ts';
 import { type GamepadOptions, PAD, PAD_CODES, shapeStick } from './gamepad.ts';
-import { isEditable, isMetaEvent, keyPolicy } from './keyboard.ts';
+import { isEditable, isMetaEvent, isShiftChord, keyPolicy } from './keyboard.ts';
 import { createWheelLimiter } from './wheel.ts';
 
 export interface DragLookOptions {
@@ -870,6 +870,7 @@ export function startInput(
     if (typeof e.code !== 'string' || e.code.length === 0) return;
     const policy = keyPolicy(e);
     if (policy === 'native') return;
+    const chord = isShiftChord(e, priorityKeys?.has(e.code), (counts[IDX.run] ?? 0) > 0);
     if (e.repeat) {
       const actions = map.get(e.code);
       if (!actions) return;
@@ -888,7 +889,7 @@ export function startInput(
         } else if (a === IDX.holdRelease) {
           if (locked || releasedByAlt) shouldPrevent = true;
         } else if (a === IDX.flyToggle || a === IDX.survey) {
-          if (!e.shiftKey) shouldPrevent = true;
+          if (!chord) shouldPrevent = true;
         } else {
           shouldPrevent = true;
         }
@@ -898,7 +899,7 @@ export function startInput(
         publish(e.timeStamp);
       }
       if (!shouldPrevent) return;
-    } else if (!press(e.code, e.timeStamp, true, e.shiftKey) || policy !== 'bind') {
+    } else if (!press(e.code, e.timeStamp, true, chord) || policy !== 'bind') {
       return;
     }
     e.preventDefault();

@@ -191,7 +191,7 @@ export interface App {
   setServerOffsetMs?(offsetMs: number): void;
   /** The address the page was opened at, corrected; then the latest written one. */
   readonly address: WorldAddress;
-  /** The address the page was opened at, corrected, and never rewritten. */
+  /** The address that opened this ring, corrected: the link, or the latest travel in the page. */
   readonly openedAddress?: WorldAddress | undefined;
   readonly spec: RingSpec | undefined;
   readonly flags: readonly string[];

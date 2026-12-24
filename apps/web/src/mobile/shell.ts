@@ -160,10 +160,11 @@ body:has(.aw-ui.aw-phone) .aw-mobile-full {
   right: auto; transform: none;
 }
 /* In portrait phone mode, keep the rotate hint strictly between the top-left fullscreen
-   button (.aw-mobile-full) and top-right Menu button (.aw-menu-btn) above .aw-phone-top (#1154). */
+   button (.aw-mobile-full) and top-right Menu button (.aw-menu-btn) above .aw-phone-top (#1154).
+   The Menu button grows with the saved text size, which reaches this overlay as --aw-ui-scale. */
 body:has(.aw-ui.aw-phone) .aw-mobile-hint {
   left: calc(max(0.6rem, env(safe-area-inset-left, 0px)) + 50px);
-  right: calc(max(8px, env(safe-area-inset-right, 0px)) + 98px);
+  right: calc(max(8px, env(safe-area-inset-right, 0px)) + 27px + 71px * clamp(1, var(--aw-ui-scale, 1), 2));
   top: max(8px, env(safe-area-inset-top, 0px));
   transform: none; white-space: normal; text-align: center; gap: 2px;
   font-size: 11px; line-height: 1.2; padding: 2px 2px 2px 8px;
