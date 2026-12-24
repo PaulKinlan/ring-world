@@ -266,6 +266,16 @@ describe('four-tier-quality (#4603, default-on)', () => {
       expect(mock.qualityPreset).toBe('low');
     });
 
+    it('keeps an explicit Low through recovery windows without storage', () => {
+      const mock = Object.assign(createMockApp('medium'), { playerPickedQuality: false });
+      attachFourTierQuality(mock, { storage: null, probeAdapter: async () => null });
+      mock.emit([tierHeavy('medium', 22, 10)]);
+      expect(mock.qualityPreset).toBe('low');
+      mock.playerPickedQuality = true;
+      mock.emit(heldWindows());
+      expect(mock.qualityPreset).toBe('low');
+    });
+
     it('never raises a level nothing lowered', () => {
       const { mock } = session('medium');
       for (let i = 0; i < 5; i++) mock.emit(heldWindows());
