@@ -13,6 +13,9 @@ import {
   type WorkerFactory,
 } from './app.ts';
 
+import { applyLowTierDesktopGovernor } from './mobile/quality/apply-tier.ts';
+import { browserTierEnv } from './mobile/quality/configure.ts';
+
 interface Env {
   canvas: HTMLCanvasElement;
   message: HTMLElement;
@@ -389,6 +392,72 @@ describe('startApp', () => {
         if (previous == null) localStorage.removeItem(k);
         else localStorage.setItem(k, previous);
       });
+    }
+  });
+
+  it('reports the governor resize and the restored backing size on a Medium retry', async () => {
+    const e = env(makeProtocolWorkers());
+    const opts = {
+      canvas: e.canvas,
+      message: e.message,
+      workers: e.workers,
+      history: e.history,
+      location: { pathname: '/r/amber-hollow', search: '?q=low', hash: '' },
+      hasWebGPU: true,
+      telemetry: false,
+      dpr: 2,
+    };
+    const a = startApp(opts);
+    app = a;
+    expect(await a.started).toBe(true);
+    const lastResize = () =>
+      e.sent.findLast((s) => s.kind === 'render' && s.msg.type === 'resize')?.msg;
+    await until(lastResize);
+    // Feed only the floor report; no unrelated telemetry during the retry.
+    const add = vi.spyOn(a.hub, 'addSink').mockImplementation(() => {});
+    const stop = applyLowTierDesktopGovernor(a, opts, {
+      ...browserTierEnv('?q=low', new Set(), opts),
+      dpr: () => 2,
+    });
+    const reports: number[] = [];
+    a.onQualityChange((size) => reports.push(size.dpr));
+    try {
+      add.mock.calls[0]?.[0].write(
+        [
+          {
+            k: 'event',
+            n: 'render.tier-heavy',
+            th: 'render',
+            t: 1000,
+            d: {
+              tier: 'low',
+              scale: 0.6,
+              gpuMs: 21.9,
+              statMs: 21.9,
+              budgetMs: 8,
+              usesGpuTime: true,
+              streak: 2,
+            },
+          },
+        ],
+        {} as never,
+      );
+      expect(lastResize()).toMatchObject({ width: 320, height: 200, dpr: 0.8 });
+      const low = a.backingSize;
+      a.setQualityPreset?.('medium', { persist: false });
+      expect(lastResize()).toMatchObject({ width: 320, height: 200, dpr: 1.5 });
+      expect(a.backingSize).toMatchObject({
+        preset: 'medium',
+        width: 480,
+        height: 300,
+        dpr: 1.5,
+        automatic: true,
+      });
+      expect(low).toMatchObject({ preset: 'low', width: 256, height: 160, dpr: 0.8 });
+      expect(reports).toEqual([0.8, 1.5]);
+    } finally {
+      stop?.();
+      add.mockRestore();
     }
   });
 

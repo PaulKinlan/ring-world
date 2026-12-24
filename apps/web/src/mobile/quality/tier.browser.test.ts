@@ -262,7 +262,8 @@ describe('applyTier', () => {
         addSink: (s: Sink) => sinks.push(s),
         removeSink: (s: Sink) => sinks.splice(sinks.indexOf(s), 1),
       },
-      render: { send: (m: MainToRender) => sent.push(m) },
+      resizeBacking: (width: number, height: number, dpr: number) =>
+        sent.push({ v: 1, type: 'resize', width, height, dpr }),
       onQualityChange: (fn: (info: { quality: 'low' | 'high' }) => void) => {
         qualityListeners.add(fn);
         return () => qualityListeners.delete(fn);

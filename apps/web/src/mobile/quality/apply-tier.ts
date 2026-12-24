@@ -4,7 +4,6 @@ import {
   FRAME_BUDGET_MS,
   FRAME_INTERVAL_METRIC,
   GPU_FRAME_METRIC,
-  type MainToRender,
   type ObsRecord,
 } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
@@ -149,14 +148,7 @@ function runResolutionGovernor(
         rect.width > 0 &&
         rect.height > 0
       ) {
-        const msg: MainToRender = {
-          v: 1,
-          type: 'resize',
-          width: rect.width,
-          height: rect.height,
-          dpr,
-        };
-        app.render?.send(msg);
+        app.resizeBacking?.(rect.width, rect.height, dpr);
       }
     } catch {
       // Isolate transient canvas/render-worker send errors during scale updates.
