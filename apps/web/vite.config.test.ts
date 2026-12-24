@@ -434,6 +434,14 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     expect(
       mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/echo-stones/ring-guards.ts'),
     ).toBe(true);
+    for (const file of [
+      '/repo/apps/web/src/a11y-settings/boot.ts',
+      '/repo/apps/web/src/a11y-settings/keyboard.ts',
+      '/repo/packages/ui/src/panels/a11y-settings/panel.ts',
+    ]) {
+      expect(mainOnly.matchesGroup('a11y-boot', file), file).toBe(true);
+      expect(mainOnly.matchesGroup('world-features', file), file).toBe(false);
+    }
     expect(
       mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/four-tier-quality/boot.ts'),
     ).toBe(false);
@@ -471,6 +479,7 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       'boot-features-',
       'boot-worldgen-',
       'boot-sim-',
+      'input-boot-',
       '_virtual_arcward-default-boot-barrel-',
     ].map((prefix) => {
       const match = files.find((f) => f.startsWith(prefix));

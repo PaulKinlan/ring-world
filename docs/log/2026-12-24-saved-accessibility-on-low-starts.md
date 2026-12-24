@@ -13,4 +13,9 @@ Issue #7566. Signed `[claude]`.
 - Larger text now reaches phones, where it grew the Menu button under the "Turn your phone
   sideways" hint. The hint now leaves room for the button. Measured clear, with no clipped words,
   at text sizes 1, 1.5 and 2 on a 412 px screen and 2 on a 360 px screen.
+- Review found that the settings code was bundled with the desktop-only world code. It and its panel
+  now have their own small chunk, `a11y-boot`. That also frees `input-boot`, which every page loads and which
+  pulled in `world-features` through `a11y-settings/keyboard.ts`.
+- Phones still download the world code by two other routes that predate this change: the
+  `life-density` option and `craft-models` from `boot-deferred`. Filed separately.
 - Emulated phone and software GPU only; not tried on a real phone.

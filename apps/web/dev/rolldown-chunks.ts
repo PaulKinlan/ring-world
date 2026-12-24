@@ -24,7 +24,6 @@ export const DEFAULT_MAIN_BOOT_DIRS = [
 
 /** Desktop-only `dropOnLowStart` feature directories never mounted on mobile / `?q=low` (`#6443`). */
 export const DEFAULT_WORLD_BOOT_DIRS = [
-  'a11y-settings',
   'caves-lighting',
   'echo-stones',
   'ecology',
@@ -42,7 +41,7 @@ const DEFAULT_MAIN_BOOT_RE = new RegExp(
 );
 
 const DEFAULT_WORLD_BOOT_RE = new RegExp(
-  `(?:apps[\\\\/]web[\\\\/]src[\\\\/](?:${DEFAULT_WORLD_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$|(?:ancient-seed|ring-guards)\\.ts$|engines[\\\\/](?!loaders\\.ts$)).+\\.ts$|packages[\\\\/]ui[\\\\/]src[\\\\/]panels[\\\\/](?:a11y-settings|caves-hud|echo-stones|fauna-guide)[\\\\/]panel\\.ts$)`,
+  `(?:apps[\\\\/]web[\\\\/]src[\\\\/](?:${DEFAULT_WORLD_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$|(?:ancient-seed|ring-guards)\\.ts$|engines[\\\\/](?!loaders\\.ts$)).+\\.ts$|packages[\\\\/]ui[\\\\/]src[\\\\/]panels[\\\\/](?:caves-hud|echo-stones|fauna-guide)[\\\\/]panel\\.ts$)`,
 );
 
 /**
@@ -58,6 +57,19 @@ const MAIN_BOOT_SHELL_RE =
 const DAY_HOME_GROUP = {
   name: 'day-home',
   test: /apps[\\/]web[\\/]src[\\/]day-thread[\\/]home\.ts$/,
+  minShareCount: 1,
+  minSize: 0,
+  priority: 50,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
+ * Saved accessibility settings: applied on phones too, and `input-boot` uses `keyboard.ts`, so
+ * they stay out of the desktop-only world chunks (#7566).
+ */
+const A11Y_BOOT_GROUP = {
+  name: 'a11y-boot',
+  test: /(?:apps[\\/]web[\\/]src[\\/]a11y-settings[\\/](?:boot|keyboard)\.ts|packages[\\/]ui[\\/]src[\\/]panels[\\/]a11y-settings[\\/]panel\.ts)$/,
   minShareCount: 1,
   minSize: 0,
   priority: 50,
@@ -447,6 +459,7 @@ export function createRolldownChunkConfig(
         ]
       : [
           DAY_HOME_GROUP,
+          A11Y_BOOT_GROUP,
           MAIN_BOOT_SHELL_GROUP,
           ...EARLY_FLAG_GROUPS,
           MAIN_BOOT_FEATURES_GROUP,
