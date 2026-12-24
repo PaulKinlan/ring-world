@@ -92,16 +92,48 @@ describe('DynamicResolution', () => {
     expect(d.scale).toBe(0.6);
   });
 
-  it('uses the steps of the tier exactly', () => {
+  it('reports fixed GPU cost on the first settled window after a severe cut', () => {
+    const reports: DynResFloorInfo[] = [];
+    const d = new DynamicResolution({ ...HERO, onFloorOverBudget: (info) => reports.push(info) });
+    run(d, 30, load(45, 1, 0, 1));
+    expect(d.scale).toBe(HERO.min);
+    expect(reports).toHaveLength(0);
+    run(d, 30, load(45, 1, 0, 1));
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ scale: HERO.min, streak: 1 });
+    run(d, 90, load(45, 1, 0, 1));
+    expect(reports).toHaveLength(1);
+  });
+
+  it('confirms both audit floors before 8 seconds at one timestamp per four frames', () => {
+    let now = 3800 - 30 * 35.7;
+    const decisions: number[] = [];
+    for (const [opts, first, settled] of [
+      [HERO, 35.7, 46.1],
+      [LAPTOP, 20.8, 21.9],
+    ] as const) {
+      const d = new DynamicResolution({ ...opts, onFloorOverBudget: () => decisions.push(now) });
+      for (let frame = 0; frame < 120 && !d.floorOverBudgetStreak; frame++) {
+        const ms = d.atFloor ? settled : first;
+        now += ms;
+        if (frame % 4 === 3) d.addGpuSample(ms);
+        d.frame();
+      }
+    }
+    expect(decisions).toHaveLength(2);
+    expect(now).toBeLessThan(8000);
+  });
+
+  it('uses the steps of the tier exactly near budget', () => {
     const seen = new Set<number>();
     const d = new DynamicResolution(HERO);
-    for (const s of run(d, 2000, load(0, 30, 0, 1)).scales) seen.add(s);
+    for (const s of run(d, 2000, load(15, 0, 0, 1)).scales) seen.add(s);
     expect([...seen].sort()).toEqual(
       [0.75, 0.8, 0.85, 0.9, 0.95, 1].map((v) => expect.closeTo(v, 12)),
     );
     const l = new DynamicResolution(LAPTOP);
     const seenL = new Set<number>();
-    for (const s of run(l, 2000, load(0, 30, 0, 1)).scales) seenL.add(s);
+    for (const s of run(l, 2000, load(10, 0, 0, 1)).scales) seenL.add(s);
     expect([...seenL].sort()).toEqual([0.6, 0.65, 0.7, 0.75].map((v) => expect.closeTo(v, 12)));
   });
 
@@ -112,7 +144,7 @@ describe('DynamicResolution', () => {
       const r = rng(seed);
       const t = run(d, 6000, (f, s) => {
         const heavy = Math.floor(f / 400) % 2 === 0;
-        return (heavy ? 22 : 6) * s * s * (0.9 + 0.2 * r());
+        return (heavy ? 16 : 6) * s * s * (0.9 + 0.2 * r());
       });
       expect(t.changes.length).toBeGreaterThan(10);
       expect((t.changes[0] as { frame: number }).frame).toBeGreaterThanOrEqual(29);
@@ -228,7 +260,7 @@ describe('DynamicResolution', () => {
     const d = new DynamicResolution({ ...HERO, minSamples: 1, settleFrames: 6 });
     // Over budget: steps down at frame 30.
     for (let f = 0; f < 30; f++) {
-      d.addGpuSample(20);
+      d.addGpuSample(17);
       d.frame();
     }
     expect(d.scale).toBeCloseTo(0.95, 12);

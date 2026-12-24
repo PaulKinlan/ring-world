@@ -30,6 +30,7 @@ import type { InputHandle, InputOptions } from '@arcward/input';
 import { applyTelemetryQuery, gpuClass, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
+import { watchSize } from './four-tier-quality/watch-size.ts';
 import {
   gpuHelpNote,
   gpuHelpPlatform,
@@ -198,6 +199,9 @@ export interface App {
   readonly quality: Quality;
   /** Active 4-tier quality preset (`'low' | 'medium' | 'high' | 'ultra'`, #4603). */
   readonly qualityPreset?: QualityPreset;
+  /** Device hint used at startup, distinct from an explicit quality pin. */
+  readonly learnedQuality?: boolean;
+  readonly learnedDpr?: number;
   /** Active resting horizontal camera field of view in degrees (`50..110`, default `80`, #4857). */
   readonly fovDeg?: number;
   /** Active offscreen WebGPU backing dimensions and quality tier (#300). */
@@ -454,7 +458,9 @@ export function startApp(opts: AppOptions): App {
     smartDefaultEnabled: opts.enableSmartQualityDefault === true,
   });
   let keptQuality: QualityPreset | undefined = initialQuality.urlParam;
-  const readDpr = (): number => opts.dpr ?? globalThis.devicePixelRatio;
+  let learnedDpr = opts.dpr === undefined ? initialQuality.learnedDpr : undefined;
+  const readDpr = (): number =>
+    opts.dpr ?? Math.min(learnedDpr ?? Infinity, globalThis.devicePixelRatio);
   const link = (a: WorldAddress): string => {
     const base = appendKeptQueryExtras(addressPath(a), {
       cylinder: keptCylinder,
@@ -545,6 +551,7 @@ export function startApp(opts: AppOptions): App {
     initialScaled.dpr,
     initialQuality.preset,
   );
+  let automaticQuality = false;
   const updateBackingSize = (next: BackingResolution): void => {
     if (
       backingSize.quality === next.quality &&
@@ -555,10 +562,10 @@ export function startApp(opts: AppOptions): App {
     ) {
       return;
     }
-    backingSize = next;
+    backingSize = automaticQuality ? { ...next, automatic: true } : next;
     for (const listener of [...qualityListeners]) {
       try {
-        listener(next);
+        listener(backingSize);
       } catch (e) {
         obs.error(e, { kind: 'app.quality-listener' });
       }
@@ -580,6 +587,10 @@ export function startApp(opts: AppOptions): App {
     flags: [] as string[],
     quality: initialQuality.quality as Quality,
     qualityPreset: initialQuality.preset as QualityPreset,
+    learnedQuality: initialQuality.reason === 'learned',
+    get learnedDpr() {
+      return learnedDpr;
+    },
     fovDeg: initialFovDeg,
     get backingSize(): BackingResolution {
       return backingSize;
@@ -599,20 +610,23 @@ export function startApp(opts: AppOptions): App {
       app.setQualityPreset(nextPreset);
     },
     setQualityPreset(preset: QualityPreset, setOpts?: { readonly persist?: boolean }) {
-      if (stopped || !isQualityPreset(preset) || preset === app.qualityPreset) return;
+      if (stopped || !isQualityPreset(preset)) return;
+      if (setOpts?.persist ?? opts.enableSmartQualityDefault === true) {
+        saveQualityPreset(preset);
+      }
+      if (preset === app.qualityPreset) return;
       const quality = QUALITY_PRESET_BASE[preset];
       app.qualityPreset = preset;
       app.quality = quality;
-      keptQuality = nextQualityPresetUrlParam(
-        preset,
-        initialQuality.urlParam,
-        initialQuality.preset,
-      );
-      if (
-        setOpts?.persist === true ||
-        (opts.enableSmartQualityDefault === true && setOpts?.persist !== false)
-      ) {
-        saveQualityPreset(preset);
+      learnedDpr = undefined;
+      automaticQuality = setOpts?.persist === false;
+      // An automatic change must not turn a reload into an explicit URL pin.
+      if (setOpts?.persist !== false) {
+        keptQuality = nextQualityPresetUrlParam(
+          preset,
+          initialQuality.urlParam,
+          initialQuality.preset,
+        );
       }
       hub.setContext({ quality });
       const msg: MainToRender = { v: 1, type: 'setQuality', quality, preset };
@@ -1162,8 +1176,9 @@ export function startApp(opts: AppOptions): App {
         () => app.qualityPreset,
         (width, height, dpr) => {
           if (stopped) return;
-          updateBackingSize(backingCanvasSizeForPreset(width, height, dpr, app.qualityPreset));
+          // Before the listeners: one of them may send a newer size, which must arrive last.
           render.send({ v: 1, type: 'resize', width, height, dpr });
+          updateBackingSize(backingCanvasSizeForPreset(width, height, dpr, app.qualityPreset));
         },
       );
       emitSize = sizeWatcher.emit;
@@ -1304,66 +1319,4 @@ function deferred<T>(): { promise: Promise<T>; resolve(v: T): void } {
 function withoutPlace(a: WorldAddress): WorldAddress {
   const { sector: _s, x: _x, y: _y, ...rest } = a;
   return rest;
-}
-
-/** Calls `fn` with the capped offscreen canvas size and DPR now and on every resize. */
-function watchSize(
-  canvas: HTMLCanvasElement,
-  readDpr: () => number,
-  useDeviceBox: boolean,
-  getPreset: () => QualityPreset,
-  fn: (width: number, height: number, dpr: number) => void,
-): { stop(): void; emit(): void } {
-  let lastCssWidth = 0;
-  let lastCssHeight = 0;
-  let lastBox: { readonly inlineSize: number; readonly blockSize: number } | undefined;
-  let observed = false;
-
-  const emit = (): void => {
-    const css = observed
-      ? { width: lastCssWidth, height: lastCssHeight }
-      : canvas.getBoundingClientRect();
-    if (css.width <= 0 || css.height <= 0) return;
-    const { width, height, dpr } = scaledCanvasSizeForPreset(
-      css.width,
-      css.height,
-      readDpr(),
-      getPreset(),
-      observed && useDeviceBox ? lastBox : undefined,
-    );
-    fn(width, height, dpr);
-  };
-
-  if (typeof ResizeObserver !== 'function') {
-    return { stop: () => {}, emit };
-  }
-  const ro = new ResizeObserver((entries) => {
-    const e = entries[entries.length - 1];
-    if (!e) return;
-    observed = true;
-    lastCssWidth = e.contentRect.width;
-    lastCssHeight = e.contentRect.height;
-    const box = e.devicePixelContentBoxSize?.[0];
-    lastBox = box ? { inlineSize: box.inlineSize, blockSize: box.blockSize } : undefined;
-    emit();
-  });
-  try {
-    ro.observe(canvas, { box: 'device-pixel-content-box' });
-  } catch {
-    try {
-      ro.observe(canvas);
-    } catch {
-      // Ignore observe errors on synthetic canvas stubs.
-    }
-  }
-  return {
-    stop: () => {
-      try {
-        ro.disconnect();
-      } catch {
-        // Ignore disconnect errors on torn-down observers.
-      }
-    },
-    emit,
-  };
 }
