@@ -316,10 +316,16 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
           }
           return closure;
         };
+        const compressedSizes = new Map<string, number>();
         const closureGzipBytes = (closure: ReadonlySet<string>): number => {
           let total = 0;
           for (const chunk of closure) {
-            total += gzipSync(readFileSync(join(assetsDir, chunk))).length;
+            let size = compressedSizes.get(chunk);
+            if (size === undefined) {
+              size = gzipSync(readFileSync(join(assetsDir, chunk))).length;
+              compressedSizes.set(chunk, size);
+            }
+            total += size;
           }
           return total;
         };

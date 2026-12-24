@@ -4,7 +4,7 @@ import { floorMod, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@a
 const TWO_PI = Math.PI * 2;
 
 /** Conservative seam margin (fraction of one Option B pair) around recessed glass bays. */
-export const QUICK_JUMP_OPTION_B_SEAM_MARGIN = 0.04;
+const QUICK_JUMP_OPTION_B_SEAM_MARGIN = 0.04;
 
 /**
  * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or

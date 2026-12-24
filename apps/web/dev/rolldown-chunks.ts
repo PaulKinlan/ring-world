@@ -109,9 +109,7 @@ const EARLY_FLAG_GROUPS = [
 
 const MAIN_BOOT_FEATURES_GROUP = {
   name: 'boot-features',
-  test: new RegExp(
-    `${DEFAULT_MAIN_BOOT_RE.source}|${/apps[\\/]web[\\/]src[\\/]options-drawer[\\/](?:life-density|living-ring-guidance|packs|preferences|storage)\.ts$/.source}`,
-  ),
+  test: DEFAULT_MAIN_BOOT_RE,
   minShareCount: 1,
   minSize: 0,
   priority: 30,
@@ -195,7 +193,7 @@ const MAIN_WORLD_SHARED_GROUP = {
  */
 const MAIN_BOOT_UI_GROUP = {
   name: 'boot-ui',
-  test: /packages[\\/]ui[\\/]src[\\/](?:(?:dialog-motion|dom|format|key-labels|mobile-layout|radiogroup)\.ts$|i18n[\\/](?:en|index|runtime|types)\.ts$|panels[\\/](?:(?:a11y-settings|audio-captions|cairns|caves-hud|echo-stones|fauna-guide|field-journal|flag-hub|options|thermals|tool-dock|transit-ride|waypoints|weather-hud)[\\/](?!panel\.ts$)|atlas[\\/]helpers\.ts$|compass[\\/]format\.ts$|help[\\/](?:guards|trigger-style)\.ts$|mode[\\/]format\.ts$|ring-picker[\\/](?:tour|trigger-style)\.ts$|share[\\/]trigger-style\.ts$))/,
+  test: /apps[\\/]web[\\/]src[\\/]options-drawer[\\/](?:life-density|living-ring-guidance|packs|preferences|storage)\.ts$|packages[\\/]ui[\\/]src[\\/](?:(?:dialog-motion|dom|format|key-labels|mobile-layout|radiogroup)\.ts$|i18n[\\/](?:en|index|runtime|types)\.ts$|panels[\\/](?:(?:a11y-settings|audio-captions|cairns|caves-hud|echo-stones|fauna-guide|field-journal|flag-hub|options|thermals|tool-dock|transit-ride|waypoints|weather-hud)[\\/](?!panel\.ts$)|atlas[\\/]helpers\.ts$|compass[\\/]format\.ts$|help[\\/](?:guards|trigger-style)\.ts$|mode[\\/]format\.ts$|ring-picker[\\/](?:tour|trigger-style)\.ts$|share[\\/]trigger-style\.ts$))/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
