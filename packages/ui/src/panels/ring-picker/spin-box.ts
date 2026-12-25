@@ -1,8 +1,7 @@
 // The place in `panels/ring-picker` for the spin controls (`?flags=spin-gravity`): empty and hidden
-// until the host reports a live spin with `arcward:spin-state`. The report brings the function that
-// builds the controls, so their code loads with the host's flag and not with the picker.
+// until the host reports a live spin with `arcward:spin-state`, which loads the controls.
 import { h } from '../../dom.ts';
-import type { HydratedSpinUi, SpinReport } from './spin-ui.ts';
+import type { HydratedSpinUi, SpinState } from './spin-ui.ts';
 
 interface SpinBox {
   readonly el: HTMLElement;
@@ -17,19 +16,36 @@ export function createSpinBox(doc: Document, ensureStyle: () => void): SpinBox {
     'data-role': 'spin-box',
   });
   el.hidden = true;
+  let destroyed = false;
+  let loading = false;
   let ui: HydratedSpinUi | null = null;
-  
+  let state: SpinState | null = null;
+
   const onSpinState = (ev: Event) => {
-    const state = (ev as CustomEvent<SpinReport | null>).detail;
+    state = (ev as CustomEvent<SpinState | null>).detail;
     el.hidden = !state;
     if (!state) return;
-    if (!ui) {
-      ensureStyle();
-      ui = state.hydrate(el, (spinMps) => {
-        doc.dispatchEvent(new CustomEvent('arcward:set-spin', { detail: { spinMps } }));
-      });
+    if (ui) {
+      ui.sync(state);
+      return;
     }
-    ui.sync(state);
+    if (loading) return;
+    loading = true;
+    // From the orrery's module, so both ship in one file.
+    void import('./orrery-ui.ts').then(
+      ({ hydrateSpinUi }) => {
+        if (destroyed) return;
+        ensureStyle();
+        ui = hydrateSpinUi(el, (spinMps) => {
+          doc.dispatchEvent(new CustomEvent('arcward:set-spin', { detail: { spinMps } }));
+        });
+        if (state) ui.sync(state);
+      },
+      () => {
+        // The next report tries the load again.
+        loading = false;
+      },
+    );
   };
   if (typeof doc.addEventListener === 'function') {
     doc.addEventListener('arcward:spin-state', onSpinState);
@@ -38,6 +54,7 @@ export function createSpinBox(doc: Document, ensureStyle: () => void): SpinBox {
   return {
     el,
     destroy() {
+      destroyed = true;
       if (typeof doc.removeEventListener === 'function') {
         doc.removeEventListener('arcward:spin-state', onSpinState);
       }

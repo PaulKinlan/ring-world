@@ -12,6 +12,9 @@ import {
 } from './orrery.ts';
 import { upgradeRingPickerStyle } from './trigger-style.ts';
 
+// Exported here so the spin controls load as part of this module: the build caps its file count.
+export { hydrateSpinUi } from './spin-ui.ts';
+
 export interface HydratedOrrery {
   sync(state: UiState): void;
 }

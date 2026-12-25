@@ -2,7 +2,6 @@ import { spinSpeedForGravity } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountFake, slide } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
-import { hydrateSpinUi } from './spin-ui.ts';
 import { TOUR_STORAGE_KEY } from './tour.ts';
 
 afterEach(() => {
@@ -75,7 +74,6 @@ describe('ring-picker', () => {
             nominalSpinMps: oneG,
             spinMps,
             effectiveG,
-            hydrate: hydrateSpinUi,
           },
         }),
       );
