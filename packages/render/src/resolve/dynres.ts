@@ -137,7 +137,7 @@ export class DynamicResolution {
   #floorOverStreak = 0;
   #beforeJumpMs = 0;
   #pixels = 0;
-  #pinned = false;
+  #pinnedFloor = 0;
   #beforePixels = 0;
   #beforeMs = 0;
   #runStart = -1;
@@ -234,7 +234,7 @@ export class DynamicResolution {
 
   /** True at the tier minimum or when mobile sizing prevents further cuts. */
   get atFloor(): boolean {
-    return this.#index === 0 || this.#pinned;
+    return this.#index === 0 || this.#pinnedFloor > 0;
   }
 
   /** Number of consecutive over-budget decisions while sitting at the floor. */
@@ -260,10 +260,10 @@ export class DynamicResolution {
   }
 
   /** Feedback after budget caps, mobile floor and target rounding. */
-  recordSize(pixels: number, pinned: boolean): void {
+  recordSize(pixels: number, pinnedFloor = 0): void {
     if (this.#pixels !== pixels && this.#sinceStep > 0) this.#resetProbe();
     this.#pixels = pixels;
-    this.#pinned = pinned;
+    this.#pinnedFloor = pinnedFloor;
   }
 
   /** Call once per drawn frame with the elapsed time and pacing target. */
@@ -283,6 +283,7 @@ export class DynamicResolution {
       this.#sinceStep > this.#settle
     ) {
       if (!this.#gpuSeen) this.#push(intervalMs);
+      this.#intervalP95Ms = 0;
       this.#intervals[this.#intervalNext] = intervalMs;
       this.#intervalNext = (this.#intervalNext + 1) % WINDOW;
       if (this.#intervalCount < WINDOW) this.#intervalCount++;
@@ -294,11 +295,6 @@ export class DynamicResolution {
     const typical = this.#percentile(DOWN_PERCENTILE);
     const high = this.#percentile(UP_PERCENTILE);
     this.#lastStat = high;
-    // At steady resolution the GPU window slides every frame. Only sort the
-    // second window for probes, pacing checks and step telemetry.
-    if (!this.#gpuSeen || this.#beforePixels || this.#holdFrames || this.#pinned) {
-      this.#measurePace();
-    }
     if (this.#gpuSeen) {
       if (!Number.isFinite(this.budgetMs) || !(this.budgetMs > 0)) return this.scale;
       const response = this.#checkResponse(typical);
@@ -306,7 +302,7 @@ export class DynamicResolution {
       if (typical > this.budgetMs * this.#downAt) {
         if (
           this.#holdFrames ||
-          (this.#pinned && this.#onPace() && typical <= 1.5 * this.budgetMs)
+          (this.#pinnedFloor > 0 && this.#onPace() && typical <= 1.5 * this.budgetMs)
         ) {
           this.#floorOverStreak = 0;
           this.#floorNotified = false;
@@ -320,10 +316,11 @@ export class DynamicResolution {
         this.#floorOverStreak = 0;
         this.#floorNotified = false;
         if (this.#index < this.#top) {
-          const s = this.#scaleAt(this.#index);
-          const up = this.#scaleAt(this.#index + 1);
+          const s = Math.max(this.scale, this.#pinnedFloor);
+          const next = this.#nextUp();
+          const up = this.#scaleAt(next);
           const predicted = high * ((up * up) / (s * s));
-          if (predicted < this.budgetMs * this.#upAt) this.#stepTo(this.#index + 1, typical);
+          if (predicted < this.budgetMs * this.#upAt) this.#stepTo(next, typical);
         }
       }
     } else if (typical > this.#missedMs) {
@@ -341,17 +338,17 @@ export class DynamicResolution {
       this.#floorNotified = false;
       this.#fallbackProbing = false;
       this.#sinceStep = 0;
-      this.#clear();
-      if (this.#index < this.#top && high <= this.#missedMs * FALLBACK_UP_HEADROOM) {
+      if (this.#nextUp() <= this.#top && high <= this.#missedMs * FALLBACK_UP_HEADROOM) {
         this.#fallbackCleanIntervals++;
         if (this.#fallbackCleanIntervals >= this.#fallbackHoldIntervals) {
           this.#fallbackCleanIntervals = 0;
           this.#fallbackProbing = true;
-          this.#stepTo(this.#index + 1, typical);
+          this.#stepTo(this.#nextUp(), typical);
         }
       } else {
         this.#fallbackCleanIntervals = 0;
       }
+      this.#clear();
     }
     return this.scale;
   }
@@ -360,7 +357,7 @@ export class DynamicResolution {
   reset(scale: number = this.max): void {
     this.#index = this.#indexOf(scale);
     this.#resetProbe();
-    this.#pinned = false;
+    this.#pinnedFloor = 0;
     this.#pixels = 0;
     this.#beforeJumpMs = 0;
     this.#sinceStep = 0;
@@ -385,6 +382,13 @@ export class DynamicResolution {
     this.#floorNotified = false;
   }
 
+  /** A severe jump or resize can put multiple scale steps below the same floor. */
+  #nextUp(): number {
+    if (this.#pinnedFloor >= this.max) return this.#top + 1;
+    const pinned = Math.floor((this.#pinnedFloor - this.min) / this.step + 1e-9);
+    return Math.max(this.#index, pinned) + 1;
+  }
+
   #scaleAt(index: number): number {
     return Math.min(this.max, this.min + index * this.step);
   }
@@ -402,13 +406,17 @@ export class DynamicResolution {
     this.#retryIntervals = 6;
   }
 
-  #measurePace(): void {
-    this.#sort(this.#intervals, this.#intervalCount);
-    this.#intervalP95Ms = this.#intervalCount ? this.#percentile(0.95, this.#intervalCount) : 0;
+  /** Sort the second window only for probes, pacing checks and step telemetry. */
+  #measurePace(): number {
+    if (!this.#intervalP95Ms && this.#intervalCount) {
+      this.#sort(this.#intervals, this.#intervalCount);
+      this.#intervalP95Ms = this.#percentile(0.95, this.#intervalCount);
+    }
+    return this.#intervalP95Ms;
   }
 
   #onPace(): boolean {
-    return this.#intervalCount >= this.#minSamples && this.#intervalP95Ms <= 1.1 * this.#targetMs;
+    return this.#intervalCount >= this.#minSamples && this.#measurePace() <= 1.1 * this.#targetMs;
   }
 
   #checkResponse(ms: number): 'continue' | 'late' | 'restored' {
@@ -416,7 +424,7 @@ export class DynamicResolution {
       this.#resetProbe();
       return 'continue';
     }
-    if (!this.#onPace()) this.#holdFrames = 0;
+    if (this.#holdFrames && !this.#onPace()) this.#holdFrames = 0;
     const flat =
       this.#beforePixels > 0 &&
       this.#pixels <= this.#beforePixels * 0.9 &&
@@ -429,7 +437,7 @@ export class DynamicResolution {
       this.#runStart = -1;
       return 'restored';
     }
-    return flat && this.#intervalP95Ms > 1.1 * this.#targetMs ? 'late' : 'continue';
+    return flat && this.#intervalCount >= this.#minSamples ? 'late' : 'continue';
   }
 
   #handleOverBudget(statMs: number, lateCut = false): void {
@@ -489,7 +497,7 @@ export class DynamicResolution {
     const nextScale = this.#scaleAt(index);
     this.steps[index < this.#index ? 0 : 1]++;
     this.#index = index;
-    if (this.#gpuSeen && this.#onStep) this.#measurePace();
+    const intervalP95Ms = this.#onStep ? this.#measurePace() : 0;
     this.#sinceStep = 0;
     this.#clear();
     const cb = this.#onStep;
@@ -499,7 +507,7 @@ export class DynamicResolution {
           tier: this.tier,
           from: prevScale,
           to: nextScale,
-          intervalP95Ms: this.#intervalP95Ms,
+          intervalP95Ms,
           gpuMs: this.#gpuSeen ? statMs : 0,
           statMs,
           budgetMs: this.budgetMs,
@@ -516,6 +524,7 @@ export class DynamicResolution {
     this.#next = 0;
     this.#intervalCount = 0;
     this.#intervalNext = 0;
+    this.#intervalP95Ms = 0;
   }
 
   #push(v: number): void {

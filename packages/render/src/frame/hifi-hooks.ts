@@ -43,7 +43,7 @@ export interface FrameHooks {
   ): void;
   /** Returns desired internal resolution fraction of the output per axis (clamped to tier bounds). */
   internalScale?(quality: QualityLevel, rafDeltaMs: number): number;
-  recordSize?(pixels: number, mobilePinned: boolean): void;
+  recordSize?(pixels: number, pinnedFloor: number): void;
   /** Called with the summed GPU pass duration (ms) when a timed frame readback lands. */
   gpuSample?(ms: number): void;
   /** Optional 4-tier quality preset synchronization for dynamic resolution (#4603). */
@@ -460,17 +460,14 @@ export function resolveInternalSize(
     return;
   }
   let scale = clampInternalScale(quality, hooks.internalScale(quality, rafDeltaMs), tierSettings);
-  let mobilePinned = false;
+  const floor = capPixels ? applyMobileInternalScaleFloor(quality, ow, oh, 0) : 0;
   if (capPixels) {
     const budgeted = scale * pixelBudgetFactor(quality, ow, oh, tierSettings);
-    scale = Math.min(scale, Math.max(INTERNAL_SCALE_FLOOR, budgeted));
-    const floor = applyMobileInternalScaleFloor(quality, ow, oh, 0);
-    mobilePinned = scale <= floor;
-    scale = Math.max(scale, floor);
+    scale = Math.max(floor, Math.min(scale, Math.max(INTERNAL_SCALE_FLOOR, budgeted)));
   }
   out2[0] = Math.max(1, Math.min(safeMax, renderTargetExtent(ow, scale)));
   out2[1] = Math.max(1, Math.min(safeMax, renderTargetExtent(oh, scale)));
-  hooks.recordSize?.(out2[0] * out2[1], mobilePinned);
+  hooks.recordSize?.(out2[0] * out2[1], scale === floor ? floor : 0);
 }
 
 /** Exposes output target + non-aliasing HDR backdrop to post-tonemap overlay passes (`order` 850..<900). */
