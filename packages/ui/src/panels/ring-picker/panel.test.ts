@@ -442,6 +442,8 @@ describe('ring-picker/panel (#1908)', () => {
     expect(orreryBox?.hidden).toBe(false);
     expect(exitPointerLock).toHaveBeenCalledTimes(3);
     expect(releaseGameInput).toHaveBeenCalledTimes(4);
+    // The click starts a lazy import; wait for the module itself before polling for what it draws.
+    await import('./orrery-ui.ts');
     await vi.waitFor(() => expect(elA.querySelector('[data-orrery="ray"]')).toBeTruthy());
 
     // Ref-counted style stays alive until the final instance destroys idempotently.
