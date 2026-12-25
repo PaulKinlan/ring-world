@@ -124,7 +124,39 @@ describe('DynamicResolution', () => {
     expect(now).toBeLessThan(8000);
   });
 
-  it('uses the steps of the tier exactly near budget', () => {
+  it('restores the run on flat GPU times, backs off, and breaks hold for late frames', () => {
+    const steps: DynResStepInfo[] = [];
+    const d = new DynamicResolution({ ...HERO, onStep: (s) => steps.push(s) });
+    const cuts: number[] = [];
+    for (let f = 0; f < 1500; f++) {
+      d.recordSize(Math.round(2560 * d.scale) * Math.round(1440 * d.scale), false);
+      if (f % 4 === 0) d.addGpuSample(12.2);
+      const before = d.scale;
+      if (d.frame(f % 30 === 15 ? 35 : 16.7) < before && before === 1) cuts.push(f);
+    }
+    expect(steps[2]).toMatchObject({ from: 0.9, to: 1, intervalP95Ms: 16.7 });
+    expect(cuts[2]! - cuts[1]!).toBeGreaterThan(cuts[1]! - cuts[0]!);
+    expect(d.scale).toBe(1);
+    for (let f = 0; f < 60; f++) {
+      d.addGpuSample(12.2);
+      d.frame(25);
+    }
+    expect(d.scale).toBeLessThan(1);
+  });
+
+  it('keeps useful cuts and reports an ineffective late cut at the floor immediately', () => {
+    const reports: DynResFloorInfo[] = [];
+    const d = new DynamicResolution({ ...LAPTOP, onFloorOverBudget: (s) => reports.push(s) });
+    for (let f = 0; f < 120; f++) {
+      d.recordSize(Math.round(1e6 * d.scale ** 2), false);
+      d.addGpuSample(f < 30 ? 11 : 10);
+      d.frame(f < 60 ? 16 : 22);
+    }
+    expect(d.steps).toEqual([3, 0]);
+    expect(reports[0]).toMatchObject({ streak: 1 });
+  });
+
+  it('uses the steps of the tier exactly near budget without size feedback', () => {
     const seen = new Set<number>();
     const d = new DynamicResolution(HERO);
     for (const s of run(d, 2000, load(15, 0, 0, 1)).scales) seen.add(s);
