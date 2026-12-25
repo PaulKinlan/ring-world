@@ -131,6 +131,7 @@ export interface ResolveFrameHooks {
    * the tier's limits. Call once per frame; `intervalMs` is the time since the last one.
    */
   internalScale(quality: QualityLevel, intervalMs: number): number;
+  recordSize(pixels: number, mobilePinned: boolean): void;
   /** A measured GPU time for one whole frame, ms. Need not be every frame, may be late. */
   gpuSample(ms: number): void;
   /** Optional 4-tier quality preset synchronization (#4603). */
@@ -257,6 +258,7 @@ export function createDynResController(
         from: roundScale(step.from),
         to: roundScale(step.to),
         gpuMs: roundMs(step.gpuMs),
+        intervalP95Ms: roundMs(step.intervalP95Ms),
         statMs: roundMs(step.statMs),
         budgetMs: roundMs(step.budgetMs),
         usesGpuTime: step.usesGpuTime,

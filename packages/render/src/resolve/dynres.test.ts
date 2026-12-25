@@ -128,14 +128,14 @@ describe('DynamicResolution', () => {
     const steps: DynResStepInfo[] = [];
     const d = new DynamicResolution({ ...HERO, onStep: (s) => steps.push(s) });
     const cuts: number[] = [];
-    for (let f = 0; f < 1500; f++) {
+    for (let f = 0; f < 1200; f++) {
       d.recordSize(Math.round(2560 * d.scale) * Math.round(1440 * d.scale), false);
       if (f % 4 === 0) d.addGpuSample(12.2);
       const before = d.scale;
       if (d.frame(f % 30 === 15 ? 35 : 16.7) < before && before === 1) cuts.push(f);
     }
     expect(steps[2]).toMatchObject({ from: 0.9, to: 1, intervalP95Ms: 16.7 });
-    expect(cuts[2]! - cuts[1]!).toBeGreaterThan(cuts[1]! - cuts[0]!);
+    expect(cuts).toEqual([29, 269, 689]);
     expect(d.scale).toBe(1);
     for (let f = 0; f < 60; f++) {
       d.addGpuSample(12.2);

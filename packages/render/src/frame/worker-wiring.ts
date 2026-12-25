@@ -93,7 +93,7 @@ export function baseGpuBudgetForQuality(quality: Quality, preset?: QualityPreset
 }
 
 export interface ResolvePacingTarget {
-  setGpuBudgetMs(budgetMs: number | null): void;
+  setGpuBudgetMs(budgetMs: number | null, targetFps?: number): void;
   setOnGpuSample(cb: ((gpuMs: number) => void) | null): void;
 }
 
@@ -121,7 +121,7 @@ export function wireResolvePacing(
       candidate.setOnGpuSample((gpuMs) => {
         pacing.recordGpuSample(gpuMs);
       });
-      candidate.setGpuBudgetMs(pacing.gpuBudgetMs());
+      candidate.setGpuBudgetMs(pacing.gpuBudgetMs(), pacing.targetFps());
       wired = candidate as ResolvePacingTarget;
     } catch {
       // Ignore faulty pass hooks during pass wiring.
