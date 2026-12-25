@@ -140,6 +140,7 @@ export class ResolvePass implements RenderPass {
   #dynresPreset: QualityPreset | null = null;
   #qualityPreset: QualityPreset | null = null;
   #gpuBudgetOverrideMs: number | null = null;
+  #targetFps = 60;
   #onTierHeavy: ((info: DynResFloorInfo) => void) | null = null;
   #onGpuSample: ((gpuMs: number) => void) | null = null;
 
@@ -152,7 +153,9 @@ export class ResolvePass implements RenderPass {
         out[1] = 0;
       }
     },
-    internalScale: (quality, intervalMs) => this.#dynresFor(quality).frame(intervalMs),
+    internalScale: (quality, intervalMs) =>
+      this.#dynresFor(quality).frame(intervalMs, this.#targetFps),
+    recordSize: (pixels, pinned) => this.#dynres?.recordSize(pixels, pinned),
     gpuSample: (ms) => {
       this.#dynres?.addGpuSample(ms);
       const cb = this.#onGpuSample;
@@ -317,7 +320,8 @@ export class ResolvePass implements RenderPass {
   }
 
   /** Overrides dynamic resolution's GPU budget (ms), or passes `null` to restore tier defaults (#4574). */
-  setGpuBudgetMs(budgetMs: number | null): void {
+  setGpuBudgetMs(budgetMs: number | null, targetFps = 60): void {
+    this.#targetFps = targetFps;
     if (budgetMs === null) {
       this.#gpuBudgetOverrideMs = null;
       if (this.#dynres && this.#dynresLevel !== null) {

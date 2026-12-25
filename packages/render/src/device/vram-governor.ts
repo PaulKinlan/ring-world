@@ -220,6 +220,7 @@ export class VramGovernor {
           : guidance.internalScaleCap;
       },
     };
+    if (base?.recordSize) hooks.recordSize = base.recordSize;
     if (base?.jitter) hooks.jitter = base.jitter;
     if (base?.gpuSample) hooks.gpuSample = base.gpuSample;
     return hooks;

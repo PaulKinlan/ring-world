@@ -669,12 +669,11 @@ async function main(): Promise<void> {
     if (scale !== t.scale) {
       t.setScale(scale);
       p.setScale(scale);
-      trace.push([frames, scale]);
-      if (trace.length > 2000) trace.shift();
       scaleVal.textContent = `${Math.round(scale * 100)}%`;
-    } else if (trace.length === 0) {
-      trace.push([frames, scale]);
     }
+    if (trace.at(-1)?.[1] !== scale) trace.push([frames, scale]);
+    if (trace.length > 2000) trace.shift();
+    if (state.dynres) dyn.recordSize(t.internalWidth * t.internalHeight);
 
     // The camera path.
     const cam = t.camera;
