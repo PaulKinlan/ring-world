@@ -129,6 +129,11 @@ first frame in the worker does not rule this out. On a software-only host, selec
 SwiftShader for Vulkan presentation too. Use the absolute path to the installed Playwright
 `chrome-headless-shell` from the debug launch line, not a different browser build:
 
+The wrapper alone leaves the Vulkan loader free to try the system's hardware drivers, for
+example on a host whose GPU your account cannot open. Chromium's GPU process can then fail to
+start (`Exiting GPU process due to errors during initialization`) and the WebGPU device is lost
+(#7475, #7490). Point the loader at the `vk_swiftshader_icd.json` beside the browser binary.
+
 ```sh
 (
   wrapper=$(mktemp) || exit 1
@@ -139,6 +144,8 @@ exec /absolute/path/to/chrome-headless-shell --use-vulkan=swiftshader "$@"
 SH
   chmod +x "$wrapper"
   export ARCWARD_CHROMIUM="$wrapper"
+  icd=/absolute/path/to/vk_swiftshader_icd.json
+  export VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd"
   pnpm --filter @arcward/web exec vitest run --project chromium-isolated skeleton-copy.browser skeleton-shared.browser
 )
 ```
