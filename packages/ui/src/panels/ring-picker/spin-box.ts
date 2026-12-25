@@ -1,7 +1,8 @@
 // The place in `panels/ring-picker` for the spin controls (`?flags=spin-gravity`): empty and hidden
-// until the host reports a live spin with `arcward:spin-state`, which builds the controls.
+// until the host reports a live spin with `arcward:spin-state`. The report brings the function that
+// builds the controls, so their code loads with the host's flag and not with the picker.
 import { h } from '../../dom.ts';
-import { type HydratedSpinUi, hydrateSpinUi, type SpinState } from './spin-ui.ts';
+import type { HydratedSpinUi, SpinReport } from './spin-ui.ts';
 
 interface SpinBox {
   readonly el: HTMLElement;
@@ -17,15 +18,14 @@ export function createSpinBox(doc: Document, ensureStyle: () => void): SpinBox {
   });
   el.hidden = true;
   let ui: HydratedSpinUi | null = null;
-  let state: SpinState | null = null;
-
+  
   const onSpinState = (ev: Event) => {
-    state = (ev as CustomEvent<SpinState | null>).detail;
+    const state = (ev as CustomEvent<SpinReport | null>).detail;
     el.hidden = !state;
     if (!state) return;
     if (!ui) {
       ensureStyle();
-      ui = hydrateSpinUi(el, (spinMps) => {
+      ui = state.hydrate(el, (spinMps) => {
         doc.dispatchEvent(new CustomEvent('arcward:set-spin', { detail: { spinMps } }));
       });
     }

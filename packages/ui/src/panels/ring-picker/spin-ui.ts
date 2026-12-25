@@ -1,4 +1,4 @@
-// Lazy spin and gravity controls for `panels/ring-picker` (task spin-gravity). The host sends the
+// Spin and gravity controls for `panels/ring-picker` (task spin-gravity). The host sends the
 // world's live spin as `arcward:spin-state`; a control answers with `arcward:set-spin`.
 import {
   MAX_SPIN_GRAVITY_G,
@@ -24,6 +24,11 @@ export interface SpinState {
 
 export interface HydratedSpinUi {
   sync(state: SpinState): void;
+}
+
+/** What the host sends as `arcward:spin-state`: the live spin and the builder of its controls. */
+export interface SpinReport extends SpinState {
+  readonly hydrate: typeof hydrateSpinUi;
 }
 
 /** Gravities offered as one-press choices, g. */

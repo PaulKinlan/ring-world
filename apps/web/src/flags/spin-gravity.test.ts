@@ -1,5 +1,6 @@
 // The spin-gravity page flag: the sim's live spin reaches the ring picker, and its choice the sim.
 import { ringSpecFromName } from '@arcward/ringspec';
+import { hydrateSpinUi } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
@@ -52,6 +53,7 @@ describe('spin-gravity flag', () => {
         nominalSpinMps: spec.spinMps,
         spinMps: 12,
         effectiveG: 0.4,
+        hydrate: hydrateSpinUi,
       },
     ]);
     doc.dispatchEvent(new CustomEvent('arcward:set-spin', { detail: { spinMps: 30 } }));

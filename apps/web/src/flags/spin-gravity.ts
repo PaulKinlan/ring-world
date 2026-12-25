@@ -1,6 +1,7 @@
 // ?flags=spin-gravity (task spin-gravity, design 36): the ring picker's spin and gravity controls.
 // The sim owns the spin; this file passes its live value to the picker and the player's choice back.
 import { PROTOCOL_VERSION } from '@arcward/core';
+import { hydrateSpinUi, type SpinReport } from '@arcward/ui';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 export const SPIN_GRAVITY_FLAG = 'spin-gravity';
@@ -20,7 +21,7 @@ const flag: FeatureFlag = {
     const doc = globalThis.document;
     const sim = app.sim;
     if (!doc || !sim) return;
-    const report = (detail: unknown) =>
+    const report = (detail: SpinReport | null) =>
       doc.dispatchEvent(new CustomEvent('arcward:spin-state', { detail }));
 
     const offView = sim.on('view', ({ spinMps, effectiveG }) => {
@@ -32,6 +33,7 @@ const flag: FeatureFlag = {
         nominalSpinMps: spec.spinMps,
         spinMps,
         effectiveG,
+        hydrate: hydrateSpinUi,
       });
     });
     const setSpin = (spinMps: number) =>
