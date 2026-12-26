@@ -1,6 +1,10 @@
 # 39. AI sidekicks
 
-Status: **draft for Paul to edit.** Design only, nothing here is built yet. Tracked in the
+Status: **draft for Paul to edit.** The `sidekick` flag enables the drone, its sim worker
+behaviours (including terraforming) and the web controls. The collector implements
+server-side sessions in `SidekickDO`. Building also requires `sidekick-build`.
+
+Tracked in the
 GitHub issue "Design: AI sidekicks" (linked from the PR that adds this file). Builds on
 `37-mcp-webmcp-and-shared-worlds.md` (agent API, MCP, WebMCP, shared-world guardrails),
 `38-chrome-capabilities.md` (built-in AI, #4801), `14-threads-and-workers.md`,
@@ -127,7 +131,7 @@ deterministic behaviours:
 | `go_to(place)` | Autopilot to a place (existing `stepAutopilot`). |
 | `terraform(area, shape)` | Repeated `dig` / `fill` / `flatten` / `smooth` brush ops over an area until it matches, then reports. |
 | `dig_down(at, depthM)` | Digs a shaft (towards the foundation, per 10). |
-| `build(part, at)` | Places building parts (later). |
+| `build(blueprint, at)` | Places the parts of a blueprint one at a time. |
 | `survey(area)` | Walks or flies a pattern and fills the survey atlas. |
 | `wait`, `return` | Stops, or comes back to you. |
 
@@ -346,8 +350,12 @@ the recommendation.
 ## Tasks (written 2026-12-11 at Paul's go-ahead)
 
 Task files in `docs/tasks/`, one GitHub issue each, all `?flags=sidekick` only and not
-displacing M3. Later, not yet written: Workers AI brain, ACP bridge, Web Push on finish,
-building parts for sidekicks, moving WebMCP and agent-explorer off their main-thread sims.
+displacing M3. The original plan deferred the Workers AI brain, ACP bridge, Web Push on
+finish and moving WebMCP and agent-explorer off their main-thread sims.
+
+[Sidekick building](77-sidekick-building.md) followed in waves 57–60. The sim executes
+build jobs in `packages/sim/src/sidekick-build/`, and `packages/capabilities/src/build/`
+exposes the building tools. #7205 tracks end-to-end web integration.
 
 | Wave | Task | Issue | Depends on |
 | --- | --- | --- | --- |
