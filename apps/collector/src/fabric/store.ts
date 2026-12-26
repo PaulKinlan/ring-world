@@ -1,4 +1,6 @@
 // Storage for Fabric suggestions and questions (migration 2026-12-26-fabric.sql).
+import type { FabricChange } from './source.ts';
+
 export type FabricKind = 'suggestion' | 'question';
 export const FABRIC_STATUSES = ['open', 'accepted', 'declined', 'closed'] as const;
 export type FabricStatus = (typeof FABRIC_STATUSES)[number];
@@ -17,6 +19,7 @@ interface FabricThread {
   readonly status: FabricStatus;
   readonly isPublic: boolean;
   readonly version: string | null;
+  readonly changes: readonly FabricChange[];
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -38,6 +41,7 @@ interface ThreadRow {
   status: FabricStatus;
   is_public: number;
   version: string | null;
+  changes: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -57,6 +61,7 @@ function toThread(row: ThreadRow): FabricThread {
     status: row.status,
     isPublic: row.is_public === 1,
     version: row.version,
+    changes: row.changes ? (JSON.parse(row.changes) as FabricChange[]) : [],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -91,16 +96,28 @@ export async function fabricIsFull(db: D1Database, now: number, newThread: boole
 
 export async function createFabricThread(
   db: D1Database,
-  input: { kind: FabricKind; body: string; version: string | null; now: number },
+  input: {
+    kind: FabricKind;
+    body: string;
+    version: string | null;
+    changes?: readonly FabricChange[];
+    now: number;
+  },
 ): Promise<FabricThread> {
   const code = crypto.randomUUID();
   await db.batch([
     db
       .prepare(
-        `INSERT INTO fabric_threads (code, kind, version, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?4)`,
+        `INSERT INTO fabric_threads (code, kind, version, created_at, updated_at, changes)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5)`,
       )
-      .bind(code, input.kind, input.version, input.now),
+      .bind(
+        code,
+        input.kind,
+        input.version,
+        input.now,
+        input.changes?.length ? JSON.stringify(input.changes) : null,
+      ),
     db
       .prepare(
         `INSERT INTO fabric_messages (thread_id, role, body, created_at)

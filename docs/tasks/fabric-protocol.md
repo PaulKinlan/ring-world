@@ -7,6 +7,8 @@ package: apps/collector
 owns:
   - apps/collector/src/fabric/**
   - apps/collector/src/routes/admin-fabric.ts
+  - apps/collector/scripts/fabric-source.mjs
+  - apps/collector/scripts/fabric-source.d.mts
   - apps/collector/migrations/2026-12-26-fabric.sql
   - docs/ops/fabric.md
 depends_on: []
@@ -17,8 +19,8 @@ design: [40-security-and-agent-threat-model.md, 32-telemetry-privacy.md]
 
 ## Goal
 
-Let a person or an agent without an account find out what Arcward is, suggest a change in words
-and ask a question, using the [Fabric protocol](https://fabric.stevekrouse.com/protocol) (#7578).
+Let a person or an agent without an account read and copy Arcward's source, suggest a change and
+ask a question, using the [Fabric protocol](https://fabric.stevekrouse.com/protocol) (#7578).
 Paul reads and answers in `/admin/fabric`.
 
 ## Consumes
@@ -28,7 +30,8 @@ Paul reads and answers in `/admin/fabric`.
 
 ## Produces
 
-- `handleFabric(request, env)` for `/_fabric`, `/_fabric/pull-requests` and `/_fabric/inbox`.
+- `handleFabric(request, env)` for `/_fabric` and its `source`, `fork`, `pull-requests` and `inbox`.
+- `writeFabricSource(root, distDir, version)`, called by `build-for-deploy.mjs`.
 - `Link: </_fabric>; rel="fabric"` on HTML pages.
 - `/admin/fabric` and `GET`/`POST /admin/api/fabric`.
 
@@ -38,7 +41,8 @@ Paul reads and answers in `/admin/fabric`.
 
 ## Definition of done
 
-- No route returns source code or any other stored data.
+- Source comes only from tracked files outside the unpublished folders; no route returns other data.
+- The copy script rebuilds a checkout that installs and builds.
 - Both limits are consulted before D1 on every write route.
 - Suggestions are private until published; questions can never be published.
 - Threads are deleted 180 days after their last activity.
@@ -46,4 +50,4 @@ Paul reads and answers in `/admin/fabric`.
 
 ## Out of scope
 
-- Publishing source, patches against files, `Reply-To` delivery, email alerts and automatic answers.
+- Merging a suggestion automatically, `Reply-To` delivery, email alerts and automatic answers.

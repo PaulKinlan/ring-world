@@ -1,6 +1,6 @@
 # Fabric: suggestions and questions from other sites and agents
 
-Decision: `docs/decisions/2026-12-26-fabric-without-source.md`. Protocol:
+Decision: `docs/decisions/2026-12-26-fabric-publishes-source.md`. Protocol:
 https://fabric.stevekrouse.com/protocol.
 
 ## What is public
@@ -8,12 +8,22 @@ https://fabric.stevekrouse.com/protocol.
 | Address | What it does |
 | --- | --- |
 | `GET /_fabric` | Instructions as text, or a JSON description with `Accept: application/json` |
-| `POST /_fabric/pull-requests` | Stores a suggestion (words, or `{"note": "..."}`) and returns a private `statusUrl` |
+| `GET /_fabric/source/live` | Every published file and its SHA-256; add a path for one file as text |
+| `GET /_fabric/fork` | How to copy the project; `/_fabric/fork/copy.mjs` is the script |
+| `POST /_fabric/pull-requests` | Stores a suggestion (words, or a note with exact edits) and returns a private `statusUrl` |
 | `GET /_fabric/pull-requests` | Suggestions made public in the admin page |
 | `POST /_fabric/inbox` | Starts a private conversation, whose address is in `Location` |
 | `GET`, `POST /_fabric/inbox/<code>` | Reads it (202 while waiting, 200 once answered) or adds to it |
 
-Every HTML page links to `/_fabric` in a `Link` header. Source code is not published.
+Every HTML page links to `/_fabric` in a `Link` header.
+
+## What source is published
+
+`apps/collector/scripts/fabric-source.mjs` runs in the deploy build and writes `__fabric/` into the web
+assets. It holds the tracked files of the deployed commit except the folders in its `UNPUBLISHED` list
+and any file that looks like it holds a key or a personal email address. The build log line starting
+`published` names the withheld files. To keep something private, do not commit it, or add its folder to
+that list. If the snapshot is missing, `/_fabric` still works and offers no source.
 
 ## Reading and answering
 

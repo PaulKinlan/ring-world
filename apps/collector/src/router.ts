@@ -360,6 +360,7 @@ export async function route(request: Request, env: Env): Promise<Response> {
   if (
     isBlockedSourceMapPath(pathname) ||
     pathname === BUILD_META_ASSET_PATH ||
+    pathname.startsWith('/__fabric/') ||
     pathname === EARLY_HINTS_ASSET_PATH
   ) {
     return json({ error: 'not found' }, 404);

@@ -2,7 +2,7 @@
 // sent through the Fabric protocol, answer them, set their status and choose which suggestions are
 // public. Behind Cloudflare Access like the rest of /admin; writes take JSON only.
 import type { Env } from '../env.ts';
-import { visibleText } from '../fabric/route.ts';
+import { visibleChange, visibleText } from '../fabric/route.ts';
 import {
   addFabricMessage,
   allFabricThreads,
@@ -28,6 +28,7 @@ export async function handleAdminFabricApi(
     // The code is the sender's private address, so it stays out of the admin reply.
     const threads = (await allFabricThreads(db)).map(({ code: _code, ...thread }) => ({
       ...thread,
+      changes: thread.changes.map(visibleChange),
       messages: thread.messages.map((m) => ({ ...m, body: visibleText(m.body) })),
     }));
     return json({ threads });
@@ -91,6 +92,7 @@ article{border:1px solid #242a30;border-radius:6px;padding:12px 14px;margin:14px
 h2{font-size:14px;margin:0 0 8px}
 .message{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;padding-left:10px;border-left:2px solid #2d353c}
 .owner{border-color:#9fe0a8}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;padding:6px 8px;background:#161b1e}.old{color:#ffb3b3}.new{color:#9fe0a8}
 textarea{box-sizing:border-box;width:100%;min-height:72px}
 textarea,select,button{background:#161b1e;color:#e2e6ea;border:1px solid #2d353c;padding:8px 10px;border-radius:4px;font:inherit}
 .controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:8px}
@@ -105,6 +107,13 @@ async function send(change,done){
   const d=await r.json().catch(()=>({}));
   if(!r.ok){say(d.error||'Error '+r.status,true);return}
   say(done);await load();
+}
+function change(c){
+  const what=c.new===null?'Delete ':c.old===undefined?'Write ':'Edit ';
+  const parts=[el('summary',{},what+c.path)];
+  if(c.old!==undefined)parts.push(el('pre',{class:'old'},c.old));
+  if(c.new!==null)parts.push(el('pre',{class:'new'},c.new));
+  return el('details',{},...parts);
 }
 function card(t){
   const name=(t.kind==='suggestion'?'Suggestion ':'Question ')+t.id;
@@ -121,7 +130,7 @@ function card(t){
     controls.append(pub);
   }
   return el('article',{},el('h2',{},name+' · '+t.status+(t.isPublic?' · public':'')+' · '+when(t.createdAt)),
-    ...t.messages.map((m)=>el('div',{class:'message '+m.role},(m.role==='owner'?'You: ':'')+m.body)),box,controls);
+    ...t.messages.map((m)=>el('div',{class:'message '+m.role},(m.role==='owner'?'You: ':'')+m.body)),...t.changes.map(change),box,controls);
 }
 async function load(){
   const r=await fetch('${ADMIN_FABRIC_API_PATH}');const d=await r.json();

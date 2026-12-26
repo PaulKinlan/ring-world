@@ -1,10 +1,16 @@
-import { readFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { writeFabricSource } from '../../scripts/fabric-source.mjs';
 import type { Env } from '../env.ts';
 import { withHeaders } from '../headers.ts';
+import { route } from '../router.ts';
 import { handleAdminFabricApi, renderAdminFabricPage } from '../routes/admin-fabric.ts';
 import { FABRIC_MAX_BODY_BYTES, handleFabric, makeFabricLimits, visibleText } from './route.ts';
 import { FABRIC_MAX_MESSAGES_PER_DAY, FABRIC_RETENTION_DAYS, purgeFabric } from './store.ts';
@@ -17,11 +23,52 @@ const DAY = 86_400_000;
 const COMMIT = 'abcdef1234567890';
 
 const open: DatabaseSync[] = [];
+const dirs: string[] = [];
 afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   for (const s of open.splice(0)) s.close();
 });
 
-function setup() {
+const NEW_KEY = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+
+/** A small git checkout and the assets binding a deploy of it would have. */
+function publish() {
+  const root = mkdtempSync(join(tmpdir(), 'fabric-'));
+  dirs.push(root);
+  const dist = join(root, 'dist');
+  const write = (path: string, data: string | Buffer) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), data);
+  };
+  const model = Buffer.from([0, 1, 2]);
+  write('README.md', '# Rings\none two one\n');
+  write('src/a b.ts', 'export const snow = false;\n');
+  write('src/key.ts', NEW_KEY);
+  write('src/mail.md', ['someone', 'gmail.com'].join('@'));
+  write('docs/log/today.md', 'work notes');
+  write('src/code.wasm', Buffer.from([0, 9]));
+  write('docs/shot.png', Buffer.from([0, 7]));
+  write('assets/m.glb', model);
+  write('.gitignore', 'dist/\n');
+  write('untracked/.gitkeep', '');
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  execFileSync('git', ['add', '.'], { cwd: root });
+  write('untracked/secret.txt', 'not in git');
+  write('dist/assets/m.glb', model);
+  const result = writeFabricSource(root, dist, COMMIT);
+  const ASSETS = {
+    fetch: async (request: Request) => {
+      try {
+        return new Response(readFileSync(join(dist, new URL(request.url).pathname)));
+      } catch {
+        return new Response('no', { status: 404 });
+      }
+    },
+  } as unknown as Fetcher;
+  return { root, result, ASSETS };
+}
+
+function setup(ASSETS?: Fetcher) {
   const sqlite = new DatabaseSync(':memory:');
   open.push(sqlite);
   sqlite.exec(migration);
@@ -44,7 +91,8 @@ function setup() {
     },
   } as unknown as D1Database;
   const env: Env = {
-    ASSETS: { fetch: async () => new Response('no', { status: 404 }) } as unknown as Fetcher,
+    ASSETS:
+      ASSETS ?? ({ fetch: async () => new Response('no', { status: 404 }) } as unknown as Fetcher),
     OBS_DB: db,
     ISOLATION_MODE: 'enforce',
     ENV: 'prod',
@@ -72,7 +120,7 @@ function setup() {
 }
 
 describe('discovery', () => {
-  it('answers in text by default and in JSON when asked, without offering source', async () => {
+  it('answers in text by default and in JSON when asked, and offers no source without a snapshot', async () => {
     const { call } = setup();
     const text = await call('/_fabric');
     expect(text.headers.get('Content-Type')).toContain('text/plain');
@@ -146,19 +194,101 @@ describe('suggestions', () => {
     expect((await call(url as string)).status).toBe(404);
   });
 
-  it('accept a JSON note but refuse patches, empty and oversized bodies', async () => {
+  it('accept a JSON note but refuse empty and oversized bodies, and patches without a snapshot', async () => {
     const { post } = setup();
     const send = (body: unknown) =>
       post('/_fabric/pull-requests', JSON.stringify(body), 'application/json');
     expect((await send({ note: 'Words', changes: [] })).status).toBe(201);
     const patch = await send({ note: 'x', changes: [{ path: 'a.ts', new: 'b' }] });
     expect(patch.status).toBe(422);
+    expect((await send({ note: 'x'.repeat(FABRIC_MAX_BODY_BYTES + 1) })).status).toBe(413);
     expect((await send({})).status).toBe(400);
     expect((await send(null)).status).toBe(400);
     expect((await post('/_fabric/pull-requests', '{', 'application/json')).status).toBe(400);
     expect((await post('/_fabric/pull-requests', '  \n')).status).toBe(400);
     const big = 'x'.repeat(FABRIC_MAX_BODY_BYTES + 1);
     expect((await post('/_fabric/pull-requests', big)).status).toBe(413);
+  });
+});
+
+describe('source', () => {
+  it('publishes tracked text and leaves out work notes, secrets and personal addresses', async () => {
+    const { result, ASSETS } = publish();
+    expect(result).toEqual({ files: 4, assets: 1, withheld: ['src/key.ts', 'src/mail.md'] });
+    const { call, env } = setup(ASSETS);
+    const files = (await (await call('/_fabric/source/live')).json()) as Record<string, string>;
+    expect(Object.keys(files)).toEqual([
+      '.gitignore',
+      'README.md',
+      'src/a b.ts',
+      'untracked/.gitkeep',
+    ]);
+    const file = await call(`/_fabric/source/${COMMIT}/src/a%20b.ts`);
+    expect(file.headers.get('Content-Type')).toContain('text/plain');
+    expect(await file.text()).toBe('export const snow = false;\n');
+    for (const path of ['live/src/key.ts', 'live/__proto__', 'old/README.md', 'live/../x']) {
+      expect((await call(`/_fabric/source/${path}`)).status).toBe(404);
+    }
+    const about = await call('/_fabric', { headers: { Accept: 'application/json' } });
+    expect(await about.json()).toMatchObject({
+      source: `${ORIGIN}/_fabric/source/live`,
+      fork: `${ORIGIN}/_fabric/fork`,
+    });
+    const raw = await route(new Request(`${ORIGIN}/__fabric/manifest.json`), env);
+    expect(raw.status).toBe(404);
+  });
+
+  it('checks proposed edits against the live files before storing them', async () => {
+    const { call, post, admin } = setup(publish().ASSETS);
+    const send = (changes: unknown, base?: string) =>
+      post(
+        '/_fabric/pull-requests',
+        JSON.stringify({ note: 'Snow', base, changes }),
+        'application/json',
+      );
+    const edit = { path: 'src/a b.ts', old: 'false', new: 'true' };
+    expect((await send([edit])).status).toBe(400);
+    const good = { path: 'README.md', old: 'two', new: 'three' };
+    expect((await send([good], 'other')).status).toBe(409);
+    expect((await send([{ ...good, old: 'one' }])).status).toBe(422);
+    expect((await send([{ path: 'nope.md', new: null }])).status).toBe(422);
+    expect((await send([{ path: '../x', new: 'y' }])).status).toBe(400);
+    expect((await send([null])).status).toBe(400);
+    expect((await send('x')).status).toBe(400);
+    const made = await send([good, { path: 'new.md', new: 'hi' }], COMMIT);
+    expect(made.status).toBe(201);
+    await admin({ id: 1, isPublic: true });
+    expect(await (await call('/_fabric/pull-requests/1')).json()).toMatchObject({
+      changes: [good, { path: 'new.md', new: 'hi' }],
+    });
+  });
+
+  it('hands out a script that rebuilds the published files', async () => {
+    const { ASSETS, root } = publish();
+    const { env } = setup(ASSETS);
+    const server = createServer(async (req, res) => {
+      const url = `http://${req.headers.host}${req.url}`;
+      const answer = req.url?.startsWith('/_fabric')
+        ? await handleFabric(new Request(url), env)
+        : await ASSETS.fetch(new Request(url));
+      res.writeHead(answer.status);
+      res.end(Buffer.from(await answer.arrayBuffer()));
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const site = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      expect(await (await fetch(`${site}/_fabric/fork`)).text()).toContain('copy.mjs');
+      const script = await (await fetch(`${site}/_fabric/fork/copy.mjs`)).text();
+      writeFileSync(join(root, 'dist/copy.mjs'), script);
+      const target = join(root, 'dist/copy');
+      const child = spawn(process.execPath, [join(root, 'dist/copy.mjs'), target]);
+      expect(await new Promise((done) => child.on('close', done))).toBe(0);
+      for (const path of ['README.md', 'src/a b.ts', 'src/code.wasm', 'assets/m.glb']) {
+        expect(readFileSync(join(target, path))).toEqual(readFileSync(join(root, path)));
+      }
+    } finally {
+      server.close();
+    }
   });
 });
 

@@ -1,7 +1,7 @@
 // The Fabric protocol (https://fabric.stevekrouse.com/protocol, docs/ops/fabric.md): how another
-// site or an agent finds out what Arcward is, suggests a change in words and asks a question.
+// site or an agent reads Arcward's source, copies it, suggests a change and asks a question.
 //
-// The repository is private, so `source` and `fork` are null and nothing here reads a file from it.
+// Source comes from the snapshot made at deploy time (source.ts), never from GitHub.
 // Replies are JSON or plain text, never HTML, so text from strangers is not rendered as markup.
 // Nothing sent here runs. Paul reads and answers it in /admin/fabric.
 import type { Env } from '../env.ts';
@@ -16,7 +16,15 @@ import {
   tokenBucketQuota,
 } from '../lib/rate-limit.ts';
 import { resolveBuildMetadata } from '../routes/health.ts';
+import { copyScript, forkText } from './fork.ts';
 import { FABRIC_PREFIX } from './path.ts';
+import {
+  checkFabricChanges,
+  type FabricChange,
+  fabricBundle,
+  fabricFile,
+  fabricManifest,
+} from './source.ts';
 import {
   addFabricMessage,
   createFabricThread,
@@ -32,6 +40,7 @@ import {
 
 const FABRIC_PROTOCOL_URL = 'https://fabric.stevekrouse.com/protocol';
 export const FABRIC_MAX_BODY_BYTES = 8 * 1024;
+const MAX_CHANGES_BYTES = 64 * 1024;
 const PER_IP_HOUR = 20;
 const NEW_THREADS_PER_HOUR = 200;
 const CODE_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -92,24 +101,41 @@ export function visibleText(text: string): string {
 const titleOf = (body: string) => visibleText(body.trim().split('\n')[0] ?? '').slice(0, 120);
 const iso = (ms: number) => new Date(ms).toISOString();
 
-function describe(origin: string, version: string | null) {
+const sourceHelp = (base: string) => [
+  'Read the code',
+  `  GET ${base}/source/live lists every file with its SHA-256.`,
+  `  GET ${base}/source/live/README.md returns one file as text. Start there, then AGENTS.md.`,
+  '',
+  'Run a copy',
+  `  GET ${base}/fork`,
+  '',
+];
+
+function describe(origin: string, version: string | null, hasSource: boolean) {
   const base = `${origin}${FABRIC_PREFIX}`;
   return {
     app: 'Arcward',
     version,
     protocol: FABRIC_PROTOCOL_URL,
-    source: null,
+    source: hasSource ? `${base}/source/live` : null,
     data: null,
     pullRequests: `${base}/pull-requests`,
     inbox: `${base}/inbox`,
-    fork: null,
+    fork: hasSource ? `${base}/fork` : null,
     help: [
       'Arcward is a browser game: explore ring-shaped worlds, alone or with others.',
       `It speaks the Fabric protocol: ${FABRIC_PROTOCOL_URL}`,
       '',
+      ...(hasSource ? sourceHelp(base) : []),
       'Suggest a change (no account needed)',
-      `  POST plain words, or JSON {"note": "what and why"}, to ${base}/pull-requests`,
-      '  The source code is not published here, so describe the change rather than sending a patch.',
+      `  POST plain words or JSON to ${base}/pull-requests`,
+      ...(hasSource
+        ? [
+            '  {"note": "what and why", "base": "live", "changes": [{"path": "README.md", "old": "text that is in the file exactly once", "new": "what replaces it"}]}',
+            '  Leave out "old" to write the whole file. Set "new" to null to delete it.',
+          ]
+        : ['  JSON is {"note": "what and why"}.']),
+      '  Nothing you send runs. The owner reads it first, and it is not listed publicly until then.',
       '  Keep the statusUrl you get back. Only you have it.',
       `  GET ${base}/pull-requests lists the suggestions the owner has published.`,
       '',
@@ -160,20 +186,26 @@ const tooMany = () => fail(429, 'Too many requests. Try again later.', { 'Retry-
 async function readWords(
   request: Request,
   kind: FabricKind,
-): Promise<{ ok: true; words: string } | { ok: false; response: Response }> {
+): Promise<
+  { ok: true; words: string; changes: unknown[]; base: unknown } | { ok: false; response: Response }
+> {
   const bad = (status: number, error: string) => ({
     ok: false as const,
     response: fail(status, error),
   });
+  const isJson = /^application\/json\b/i.test(request.headers.get('Content-Type') ?? '');
+  const limit = kind === 'suggestion' && isJson ? MAX_CHANGES_BYTES : FABRIC_MAX_BODY_BYTES;
+  let changes: unknown[] = [];
+  let base: unknown;
   let raw: string;
   try {
-    raw = await readLimited(request, FABRIC_MAX_BODY_BYTES);
+    raw = await readLimited(request, limit);
   } catch (e) {
-    if (e instanceof TooLarge) return bad(413, `Send at most ${FABRIC_MAX_BODY_BYTES} bytes`);
+    if (e instanceof TooLarge) return bad(413, `Send at most ${limit} bytes`);
     throw e;
   }
   let words = raw;
-  if (/^application\/json\b/i.test(request.headers.get('Content-Type') ?? '')) {
+  if (isJson) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -184,8 +216,10 @@ async function readWords(
       parsed && typeof parsed === 'object' && !Array.isArray(parsed)
         ? (parsed as Record<string, unknown>)
         : {};
-    if (kind === 'suggestion' && Array.isArray(record.changes) && record.changes.length > 0) {
-      return bad(422, 'The source code is not published here. Describe the change in "note".');
+    if (kind === 'suggestion' && record.changes !== undefined) {
+      if (!Array.isArray(record.changes)) return bad(400, '"changes" must be a list');
+      changes = record.changes;
+      base = record.base;
     }
     const field = kind === 'suggestion' ? record.note : (record.message ?? record.note);
     if (typeof field !== 'string') {
@@ -194,7 +228,33 @@ async function readWords(
     words = field;
   }
   words = words.replace(/\r\n?/g, '\n').trim();
-  return words ? { ok: true, words } : bad(400, 'The message is empty');
+  if (new TextEncoder().encode(words).byteLength > FABRIC_MAX_BODY_BYTES) {
+    return bad(413, `Keep the words under ${FABRIC_MAX_BODY_BYTES} bytes`);
+  }
+  return words ? { ok: true, words, changes, base } : bad(400, 'The message is empty');
+}
+
+export const visibleChange = (change: FabricChange): FabricChange => ({
+  path: change.path,
+  ...(change.old === undefined ? {} : { old: visibleText(change.old) }),
+  new: change.new === null ? null : visibleText(change.new),
+});
+
+/** Checks proposed edits against the deployed source, or returns the reply that refuses them. */
+async function checkChanges(ctx: Context, base: unknown, raw: readonly unknown[]) {
+  const { request, env } = ctx;
+  const manifest = await fabricManifest(request, env);
+  if (!manifest)
+    return fail(422, 'This build has no source to change. Describe the change in "note".');
+  if (base !== undefined && base !== 'live' && base !== manifest.version) {
+    return fail(409, `The live version is ${manifest.version}. Check your changes against it.`);
+  }
+  const checked = await checkFabricChanges(
+    raw,
+    (path) => Object.hasOwn(manifest.files, path),
+    (path) => fabricFile(request, env, manifest, path),
+  );
+  return checked.ok ? checked.changes : fail(checked.status, checked.error);
 }
 
 function suggestionView(origin: string, thread: FabricThreadWithMessages) {
@@ -207,6 +267,7 @@ function suggestionView(origin: string, thread: FabricThreadWithMessages) {
     url: `${origin}${FABRIC_PREFIX}/pull-requests/${thread.id}`,
     base: thread.version,
     createdAt: iso(thread.createdAt),
+    changes: thread.changes.map(visibleChange),
     answers: rest.filter((m) => m.role === 'owner').map((m) => visibleText(m.body)),
   };
 }
@@ -229,11 +290,14 @@ async function handleSuggestions(ctx: Context, rest: string[]): Promise<Response
     const words = await readWords(request, 'suggestion');
     if (!words.ok) return words.response;
     if (await fabricIsFull(db, now, true)) return tooMany();
+    const changes = words.changes.length ? await checkChanges(ctx, words.base, words.changes) : [];
+    if (changes instanceof Response) return changes;
     const { commit: version } = await resolveBuildMetadata(request, env);
     const made = await createFabricThread(db, {
       kind: 'suggestion',
       body: words.words,
       version,
+      changes,
       now,
     });
     const url = `${origin}${FABRIC_PREFIX}/pull-requests/${made.id}`;
@@ -320,6 +384,50 @@ interface Context {
   readonly now: number;
 }
 
+async function handleSource(ctx: Context, rest: string[]): Promise<Response> {
+  const { request, env } = ctx;
+  if (request.method === 'POST') return notAllowed('GET, HEAD, OPTIONS');
+  const manifest = await fabricManifest(request, env);
+  const [version, ...segments] = rest;
+  if (!manifest || (version !== 'live' && version !== manifest.version)) return notFound();
+  const headers = { 'Cache-Control': 'public, max-age=300', 'X-Fabric-Version': manifest.version };
+  if (segments.length === 0) return reply(manifest.files, 200, headers);
+  const text = await fabricFile(request, env, manifest, segments.map(decodeSegment).join('/'));
+  return text === null ? notFound() : respond(text, 200, 'text/plain', headers);
+}
+
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+async function handleFork(ctx: Context, rest: string[]): Promise<Response> {
+  const { request, env, origin } = ctx;
+  if (request.method === 'POST') return notAllowed('GET, HEAD, OPTIONS');
+  const manifest = await fabricManifest(request, env);
+  if (!manifest) return notFound();
+  const [name, index] = rest;
+  if (name === undefined) return respond(forkText(origin), 200, 'text/plain');
+  if (rest.length === 1 && name === 'copy.mjs') {
+    return respond(copyScript(origin), 200, 'text/plain');
+  }
+  if (rest.length === 1 && name === 'manifest.json') return reply(manifest);
+  if (rest.length !== 2 || name !== 'bundle' || !/^\d{1,3}$/.test(index ?? '')) return notFound();
+  const packed = await fabricBundle(request, env, Number(index));
+  if (!packed) return notFound();
+  return new Response(packed, {
+    headers: {
+      ...CORS,
+      'Content-Type': 'application/gzip',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
 async function dispatch(ctx: Context, pathname: string): Promise<Response> {
   const { request, env, origin } = ctx;
   const [section = '', ...rest] = pathname
@@ -328,10 +436,13 @@ async function dispatch(ctx: Context, pathname: string): Promise<Response> {
     .split('/');
   if (section === 'pull-requests') return handleSuggestions(ctx, rest);
   if (section === 'inbox') return handleInbox(ctx, rest);
+  if (section === 'source') return handleSource(ctx, rest);
+  if (section === 'fork') return handleFork(ctx, rest);
   if (section !== '' || rest.length > 0) return notFound();
   if (request.method === 'POST') return notAllowed('GET, HEAD, OPTIONS');
+  const manifest = await fabricManifest(request, env);
   const { commit } = await resolveBuildMetadata(request, env);
-  const about = describe(origin, commit);
+  const about = describe(origin, manifest?.version ?? commit, manifest !== null);
   return /\bapplication\/json\b/i.test(request.headers.get('Accept') ?? '')
     ? reply(about)
     : respond(`${about.help}\n`, 200, 'text/plain');
