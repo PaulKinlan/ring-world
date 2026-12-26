@@ -57,10 +57,10 @@ interface Blueprint {
   so one blueprint fits anywhere and snaps across the ring seam.
 - Caps: 512 parts per blueprint (the sim's `BUILDING_MAX_PARTS`), footprint at most 64 by 64
   m, height at most 32 m. The validator rejects anything else with a reason.
-- Parts come only from the catalogue. Today it has 5 kinds; task
-  `content-building-parts-expansion` grows it to about 20 (floor, stair, door frame, window
+- Parts come only from the catalogue. It has 20 kinds: the original 5 plus the 15 added by task
+  `content-building-parts-expansion` (#7188, landed) — floor, stair, door frame, window
   wall, arch, post, fence, railing, bridge deck, lamp, roof ridge, ramp, column, platform,
-  canopy), each with a render model at our visual bar.
+  canopy — each with a render model at our visual bar.
 - `mat` picks from a short list of material variants per part kind, never free colours.
 
 Placing a blueprint is a **`build(blueprint, at)`** sidekick behaviour in the sim worker: fly
