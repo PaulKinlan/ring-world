@@ -16,6 +16,8 @@ You need Node 22 or later and pnpm.
 The script is short: read it before you run it. It downloads the files this site was built from and
 writes them into a new folder. Work logs, operations notes, screenshots and git history are not included.
 
+The licence is Apache-2.0 (the LICENSE file), except where a model or texture folder names its own.
+
 To deploy it to your own Cloudflare account, change these in apps/collector/wrangler.jsonc first:
 the Worker name, the D1 database ids, the R2 bucket names, ACCESS_TEAM_DOMAIN and ACCESS_AUD.
 `;

@@ -9,7 +9,7 @@
 ## Context
 
 Fabric lets other sites and agents read an app's source, copy it, propose changes and ask questions.
-On this date the GitHub repository is private and has no licence file.
+The GitHub repository was private and had no licence file.
 
 ## Decision
 
@@ -30,4 +30,5 @@ On this date the GitHub repository is private and has no licence file.
 - Every deploy publishes what is on `main`, so nothing private may be committed outside those folders.
 - Published copies cannot be recalled.
 - There is no alert: new messages show up only when someone opens `/admin/fabric`.
-- Without a licence file, readers have no stated right to reuse the code.
+- The code is licensed under Apache-2.0 (`LICENSE`), which Paul chose on a second decision card the same
+  day. Assets that name their own licence keep it.
