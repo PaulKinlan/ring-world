@@ -17,7 +17,7 @@ import {
 } from '../lib/rate-limit.ts';
 import { resolveBuildMetadata } from '../routes/health.ts';
 import { copyScript, forkText } from './fork.ts';
-import { FABRIC_PREFIX } from './path.ts';
+import { FABRIC_LINK, FABRIC_PREFIX, LLMS_TXT } from './path.ts';
 import {
   checkFabricChanges,
   type FabricChange,
@@ -47,7 +47,7 @@ const CODE_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Expose-Headers': 'Location, Retry-After',
+  'Access-Control-Expose-Headers': 'ETag, Location, Retry-After',
 };
 
 interface FabricLimits {
@@ -98,6 +98,8 @@ export function visibleText(text: string): string {
   );
 }
 
+const wantsJson = (request: Request) =>
+  /\bapplication\/json\b/i.test(request.headers.get('Accept') ?? '');
 const titleOf = (body: string) => visibleText(body.trim().split('\n')[0] ?? '').slice(0, 120);
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -114,14 +116,14 @@ const sourceHelp = (base: string) => [
 function describe(origin: string, version: string | null, hasSource: boolean) {
   const base = `${origin}${FABRIC_PREFIX}`;
   return {
-    app: 'Arcward',
+    app: `${origin}/`,
     version,
     protocol: FABRIC_PROTOCOL_URL,
-    source: hasSource ? `${base}/source/live` : null,
+    source: hasSource ? `${FABRIC_PREFIX}/source/${version}` : null,
     data: null,
-    pullRequests: `${base}/pull-requests`,
-    inbox: `${base}/inbox`,
-    fork: hasSource ? `${base}/fork` : null,
+    pullRequests: `${FABRIC_PREFIX}/pull-requests`,
+    inbox: `${FABRIC_PREFIX}/inbox`,
+    fork: hasSource ? `${FABRIC_PREFIX}/fork` : null,
     help: [
       'Arcward is a browser game: explore ring-shaped worlds, alone or with others.',
       `Protocol: ${FABRIC_PROTOCOL_URL}`,
@@ -259,28 +261,56 @@ async function checkChanges(ctx: Context, base: unknown, raw: readonly unknown[]
 
 function suggestionView(origin: string, thread: FabricThreadWithMessages) {
   const [first, ...rest] = thread.messages;
+  const answers = rest.filter((m) => m.role === 'owner').map((m) => visibleText(m.body));
   return {
     id: thread.id,
     title: titleOf(first?.body ?? ''),
     note: visibleText(first?.body ?? ''),
-    status: thread.status,
+    // The protocol has no "declined": its word for a suggestion that was not taken is "closed".
+    status: thread.status === 'declined' ? 'closed' : thread.status,
+    answer: answers.at(-1) ?? null,
     url: `${origin}${FABRIC_PREFIX}/pull-requests/${thread.id}`,
     base: thread.version,
     createdAt: iso(thread.createdAt),
     changes: thread.changes.map(visibleChange),
-    answers: rest.filter((m) => m.role === 'owner').map((m) => visibleText(m.body)),
+    answers,
   };
 }
 
-function conversationView(thread: FabricThreadWithMessages) {
-  return {
-    status: thread.messages.at(-1)?.role === 'owner' ? 'answered' : 'waiting',
-    messages: thread.messages.map((m) => ({
-      from: m.role === 'owner' ? 'Arcward' : 'you',
-      text: visibleText(m.body),
-      at: iso(m.createdAt),
-    })),
-  };
+/** The conversation as plain text, or as JSON when asked. The ETag changes with each message. */
+function conversation(request: Request, thread: FabricThreadWithMessages): Response {
+  const waiting = thread.messages.at(-1)?.role !== 'owner';
+  const etag = `"${thread.messages.length}${wantsJson(request) ? '-json' : ''}"`;
+  const headers = { ETag: etag, ...(waiting ? { 'Retry-After': '3600' } : {}) };
+  if (request.headers.get('If-None-Match')?.replace(/^W\//, '') === etag) {
+    return new Response(null, { status: 304, headers: { ...CORS, ...headers, Vary: 'Accept' } });
+  }
+  const messages = thread.messages.map((m) => ({
+    from: m.role === 'owner' ? 'Arcward' : 'you',
+    text: visibleText(m.body),
+    at: iso(m.createdAt),
+  }));
+  const status = waiting ? 202 : 200;
+  return wantsJson(request)
+    ? reply({ status: waiting ? 'waiting' : 'answered', messages }, status, headers)
+    : respond(
+        `${messages.map((m) => `${m.from}, ${m.at}\n${m.text}`).join('\n\n')}\n`,
+        status,
+        'text/plain',
+        headers,
+      );
+}
+
+function received(request: Request, url: string): Response {
+  const headers = { Location: url };
+  return wantsJson(request)
+    ? reply({ status: 'waiting', url }, 202, headers)
+    : respond(
+        `Received. A person will answer, which can take days.\nRead the answer at ${url}\nKeep that address. Only you have it.\n`,
+        202,
+        'text/plain',
+        headers,
+      );
 }
 
 async function handleSuggestions(ctx: Context, rest: string[]): Promise<Response> {
@@ -342,7 +372,7 @@ async function handleInbox(ctx: Context, rest: string[]): Promise<Response> {
       now,
     });
     const url = `${origin}${FABRIC_PREFIX}/inbox/${made.code}`;
-    return reply({ status: 'waiting', url }, 202, { Location: url });
+    return received(request, url);
   }
   if (rest.length > 1 || !CODE_RE.test(code)) return notFound();
   if (request.method === 'POST') {
@@ -358,13 +388,12 @@ async function handleInbox(ctx: Context, rest: string[]): Promise<Response> {
     )
       return tooMany();
     await addFabricMessage(db, thread.id, 'sender', words.words, now);
-    return reply({ status: 'waiting', url: `${origin}${FABRIC_PREFIX}/inbox/${code}` }, 202);
+    return received(request, `${origin}${FABRIC_PREFIX}/inbox/${code}`);
   }
   if (await readLimitReached(request, env, limits, now)) return tooMany();
   const thread = await fabricThreadByCode(db, 'question', code);
   if (!thread) return notFound();
-  const view = conversationView(thread);
-  return view.status === 'waiting' ? reply(view, 202, { 'Retry-After': '3600' }) : reply(view);
+  return conversation(request, thread);
 }
 
 const notFound = () => fail(404, 'Not found');
@@ -430,7 +459,7 @@ async function handleFork(ctx: Context, rest: string[]): Promise<Response> {
 
 async function dispatch(ctx: Context, pathname: string): Promise<Response> {
   const { request, env, origin } = ctx;
-  const [section = '', ...rest] = pathname
+  const [section = '', ...rest] = (pathname === LLMS_TXT ? FABRIC_PREFIX : pathname)
     .slice(FABRIC_PREFIX.length)
     .replace(/^\/|\/$/g, '')
     .split('/');
@@ -443,9 +472,11 @@ async function dispatch(ctx: Context, pathname: string): Promise<Response> {
   const manifest = await fabricManifest(request, env);
   const { commit } = await resolveBuildMetadata(request, env);
   const about = describe(origin, manifest?.version ?? commit, manifest !== null);
-  return /\bapplication\/json\b/i.test(request.headers.get('Accept') ?? '')
-    ? reply(about)
-    : respond(`${about.help}\n`, 200, 'text/plain');
+  // Linked from here too, for a tool that was given this address instead of a page.
+  const link = { Link: FABRIC_LINK };
+  return wantsJson(request)
+    ? reply(about, 200, link)
+    : respond(`${about.help}\n`, 200, 'text/plain', link);
 }
 
 export async function handleFabric(
@@ -459,7 +490,7 @@ export async function handleFabric(
       headers: {
         ...CORS,
         'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Allow-Headers': 'Content-Type, If-None-Match',
       },
     });
   }

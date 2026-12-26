@@ -123,20 +123,23 @@ function setup(ASSETS?: Fetcher) {
 
 describe('discovery', () => {
   it('answers in text by default and in JSON when asked, and offers no source without a snapshot', async () => {
-    const { call } = setup();
+    const { call, env } = setup();
     const text = await call('/_fabric');
     expect(text.headers.get('Content-Type')).toContain('text/plain');
+    expect(text.headers.get('Link')).toBe('</_fabric>; rel="fabric"');
     expect(await text.text()).toContain(`${ORIGIN}/_fabric/pull-requests`);
     const res = await call('/_fabric', { headers: { Accept: 'application/json' } });
     expect(await res.json()).toMatchObject({
-      app: 'Arcward',
+      app: `${ORIGIN}/`,
       version: COMMIT,
       source: null,
       data: null,
       fork: null,
-      pullRequests: `${ORIGIN}/_fabric/pull-requests`,
-      inbox: `${ORIGIN}/_fabric/inbox`,
+      pullRequests: '/_fabric/pull-requests',
+      inbox: '/_fabric/inbox',
     });
+    const llms = await route(new Request(`${ORIGIN}/llms.txt`), env);
+    expect(await llms.text()).toContain('https://fabric.stevekrouse.com/protocol');
     for (const path of ['/_fabric/source/live', '/_fabric/data/live', '/_fabric/fork']) {
       expect((await call(path)).status).toBe(404);
     }
@@ -189,9 +192,11 @@ describe('suggestions', () => {
     const done = await admin({ id, answer: 'Good idea', status: 'accepted', isPublic: true });
     expect(done.status).toBe(200);
     const [shown] = await list();
-    expect(shown).toMatchObject({ status: 'accepted', answers: ['Good idea'] });
+    expect(shown).toMatchObject({ status: 'accepted', answer: 'Good idea' });
     expect(JSON.stringify(shown)).not.toContain('status/');
     expect((await call(url as string)).status).toBe(200);
+    await admin({ id, status: 'declined' });
+    expect(await (await call(statusUrl as string)).json()).toMatchObject({ status: 'closed' });
     await admin({ id, isPublic: false });
     expect((await call(url as string)).status).toBe(404);
   });
@@ -233,8 +238,8 @@ describe('source', () => {
     }
     const about = await call('/_fabric', { headers: { Accept: 'application/json' } });
     expect(await about.json()).toMatchObject({
-      source: `${ORIGIN}/_fabric/source/live`,
-      fork: `${ORIGIN}/_fabric/fork`,
+      source: `/_fabric/source/${COMMIT}`,
+      fork: '/_fabric/fork',
     });
     const raw = await route(new Request(`${ORIGIN}/__fabric/manifest.json`), env);
     expect(raw.status).toBe(404);
@@ -300,10 +305,17 @@ describe('questions', () => {
     const asked = await post('/_fabric/inbox', 'How big is a ring?');
     expect(asked.status).toBe(202);
     const address = asked.headers.get('Location') as string;
-    expect((await call(address)).status).toBe(202);
+    expect(await asked.text()).toContain(address);
+    const waiting = await call(address);
+    expect(waiting.status).toBe(202);
+    const unchanged = { 'If-None-Match': waiting.headers.get('ETag') as string };
+    expect((await call(address, { headers: unchanged })).status).toBe(304);
     expect((await admin({ id: 1, answer: 'Very' })).status).toBe(200);
-    const answered = await call(address);
-    expect(answered.status).toBe(200);
+    const plain = await call(address, { headers: unchanged });
+    expect(plain.status).toBe(200);
+    expect(plain.headers.get('Content-Type')).toContain('text/plain');
+    expect(await plain.text()).toContain('How big is a ring?');
+    const answered = await call(address, { headers: { Accept: 'application/json' } });
     expect(await answered.json()).toMatchObject({
       status: 'answered',
       messages: [{ from: 'you' }, { from: 'Arcward', text: 'Very' }],

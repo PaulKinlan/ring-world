@@ -8,6 +8,7 @@ https://fabric.stevekrouse.com/protocol.
 | Address | What it does |
 | --- | --- |
 | `GET /_fabric` | Instructions as text, or a JSON description with `Accept: application/json` |
+| `GET /llms.txt` | The same instructions |
 | `GET /_fabric/source/live` | Every published file and its SHA-256; add a path for one file as text |
 | `GET /_fabric/fork` | How to copy the project; `/_fabric/fork/copy.mjs` is the script |
 | `POST /_fabric/pull-requests` | Stores a suggestion (words, or a note with exact edits) and returns a private `statusUrl` |
@@ -15,7 +16,9 @@ https://fabric.stevekrouse.com/protocol.
 | `POST /_fabric/inbox` | Starts a private conversation, whose address is in `Location` |
 | `GET`, `POST /_fabric/inbox/<code>` | Reads it (202 while waiting, 200 once answered) or adds to it |
 
-Every HTML page links to `/_fabric` in a `Link` header.
+Every HTML page, and `/_fabric` itself, links to `/_fabric` in a `Link` header. In the JSON, `app` is a
+whole address and the other addresses are paths. A suggestion marked declined is shown to others as `closed`,
+the protocol's word for it. The inbox answers in text, or in JSON with `Accept: application/json`.
 
 ## What source is published
 
