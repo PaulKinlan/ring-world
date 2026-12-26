@@ -1209,6 +1209,37 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
   });
 });
 
+describe('Fabric write routes consult both bindings', () => {
+  const code = '00000000-0000-4000-8000-000000000000';
+  it.each([
+    ['/_fabric/pull-requests', 'fabric:new'],
+    ['/_fabric/inbox', 'fabric:new'],
+    [`/_fabric/inbox/${code}`, `fabric:thread:${code}`],
+  ])('POST %s stops before D1 when either binding denies', async (path, identity) => {
+    const { db, close } = makeFullSqliteD1();
+    try {
+      const prepare = vi.spyOn(db, 'prepare');
+      for (const deny of [{ denyWorldId: 'fabric:' }, { denyWorldIp: 'fabric:' }]) {
+        const { env, rlWorldId, rlWorldIp } = makeSpyEnv(db, deny);
+        const response = await route(
+          new Request(`https://arcward.app${path}`, {
+            method: 'POST',
+            headers: { 'CF-Connecting-IP': '203.0.113.61' },
+            body: 'hello',
+          }),
+          env,
+        );
+        expect(response.status).toBe(429);
+        expect(rlWorldId.calls).toEqual([identity]);
+        expect(rlWorldIp.calls).toEqual(['fabric:ip:203.0.113.61']);
+        expect(prepare).not.toHaveBeenCalled();
+      }
+    } finally {
+      close();
+    }
+  });
+});
+
 describe('POST /_/report (player reports, #5898) consults both bindings', () => {
   const seedBuild = async (db: D1Database) => {
     await db

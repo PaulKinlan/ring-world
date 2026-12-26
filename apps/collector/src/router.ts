@@ -8,6 +8,7 @@ import {
   resolveEarlyHintLinkValues,
 } from './early-hints.ts';
 import type { Env } from './env.ts';
+import { isFabricPath } from './fabric/path.ts';
 import { scriptNonce } from './headers.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
 import { isHiddenRingName, maskHiddenOgMeta, moderationDb } from './lib/hidden-names.ts';
@@ -376,6 +377,11 @@ export async function route(request: Request, env: Env): Promise<Response> {
   if (pathname === MCP_ENDPOINT) {
     const { handleMcp } = await import('./mcp/handler.ts');
     return handleMcp(request, env);
+  }
+  // The Fabric protocol: suggestions and questions from other sites and agents (docs/ops/fabric.md).
+  if (isFabricPath(pathname)) {
+    const { handleFabric } = await import('./fabric/route.ts');
+    return handleFabric(request, env);
   }
   // Match shared repairs before both the generic /_/w/ handler and the /r/ SPA.
   if (isRingRepairsPath(pathname)) {

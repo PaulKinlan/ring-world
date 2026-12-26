@@ -45,6 +45,8 @@
       "/mcp",
       "/mcp/*",
       "/health",
+      "/_fabric",
+      "/_fabric/*",
       "/__*",
       "/*.map",
       "/assets/models/*.md"
