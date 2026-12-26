@@ -9,7 +9,7 @@ https://fabric.stevekrouse.com/protocol.
 | --- | --- |
 | `GET /_fabric` | Instructions as text, or a JSON description with `Accept: application/json` |
 | `GET /llms.txt` | The same instructions |
-| `GET /_fabric/source/live` | Every published file and its SHA-256; add a path for one file as text |
+| `GET /_fabric/source/live` | Every published text file and its SHA-256 (binaries are referenced by asset URL or bundled, not hashed here); add a path for one file as text |
 | `GET /_fabric/fork` | How to copy the project; `/_fabric/fork/copy.mjs` is the script |
 | `POST /_fabric/pull-requests` | Stores a suggestion (words, or a note with exact edits) and returns a private `statusUrl` |
 | `GET /_fabric/pull-requests` | Suggestions made public in the admin page |
@@ -23,9 +23,10 @@ the protocol's word for it. The inbox answers in text, or in JSON with `Accept: 
 ## What source is published
 
 `apps/collector/scripts/fabric-source.mjs` runs in the deploy build and writes `__fabric/` into the web
-assets. It holds the tracked files of the deployed commit except the folders in its `UNPUBLISHED` list
-and any file that looks like it holds a key or a personal email address. The build log line starting
-`published` names the withheld files. To keep something private, do not commit it, or add its folder to
+assets. It holds the tracked files of the deployed commit except the folders in its `UNPUBLISHED` list,
+any file that looks like it holds a key or a personal email address, and binaries under its `NO_BINARIES`
+list (`docs/`, `demos/`, `tools/`). Binaries already served by the web build are referenced by `assets` URL
+rather than stored. The build log line `build-for-deploy: published …` names the withheld files. To keep something private, do not commit it, or add its folder to
 that list. If the snapshot is missing, `/_fabric` still works and offers no source.
 
 ## Reading and answering
