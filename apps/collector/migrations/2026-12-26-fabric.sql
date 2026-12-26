@@ -10,8 +10,6 @@ CREATE TABLE IF NOT EXISTS fabric_threads (
                CHECK (status IN ('open', 'accepted', 'declined', 'closed')),
   is_public  INTEGER NOT NULL DEFAULT 0 CHECK (is_public IN (0, 1)),
   version    TEXT,
-  -- Proposed edits as JSON [{path, old?, new}], or NULL for a suggestion in words.
-  changes    TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );

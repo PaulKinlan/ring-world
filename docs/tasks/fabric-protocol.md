@@ -10,6 +10,7 @@ owns:
   - apps/collector/scripts/fabric-source.mjs
   - apps/collector/scripts/fabric-source.d.mts
   - apps/collector/migrations/2026-12-26-fabric.sql
+  - apps/collector/migrations/2026-12-26-fabric_changes.sql
   - docs/ops/fabric.md
 depends_on: []
 critical_path: false

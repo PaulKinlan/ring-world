@@ -16,7 +16,9 @@ import { FABRIC_MAX_BODY_BYTES, handleFabric, makeFabricLimits, visibleText } fr
 import { FABRIC_MAX_MESSAGES_PER_DAY, FABRIC_RETENTION_DAYS, purgeFabric } from './store.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const migration = readFileSync(join(here, '../../migrations/2026-12-26-fabric.sql'), 'utf8');
+const migration = ['2026-12-26-fabric.sql', '2026-12-26-fabric_changes.sql']
+  .map((name) => readFileSync(join(here, '../../migrations', name), 'utf8'))
+  .join('\n');
 const ORIGIN = 'https://arcward.app';
 const NOW = Date.UTC(2026, 11, 26, 12);
 const DAY = 86_400_000;
