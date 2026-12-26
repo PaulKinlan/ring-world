@@ -2,7 +2,7 @@
 import type { Env } from '../env.ts';
 
 const SOURCE_DIR = '/__fabric/';
-export const FABRIC_MAX_CHANGES = 50;
+const FABRIC_MAX_CHANGES = 50;
 const PATH_SEGMENT_RE = /^(?!\.{1,2}$)[A-Za-z0-9._@+-]+$/;
 
 interface FabricManifest {
