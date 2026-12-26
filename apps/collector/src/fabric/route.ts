@@ -30,7 +30,7 @@ import {
   publicSuggestions,
 } from './store.ts';
 
-export const FABRIC_PROTOCOL_URL = 'https://fabric.stevekrouse.com/protocol';
+const FABRIC_PROTOCOL_URL = 'https://fabric.stevekrouse.com/protocol';
 export const FABRIC_MAX_BODY_BYTES = 8 * 1024;
 const PER_IP_HOUR = 20;
 const NEW_THREADS_PER_HOUR = 200;
@@ -59,7 +59,7 @@ export function makeFabricLimits(): FabricLimits {
 
 const defaultLimits = makeFabricLimits();
 
-export interface FabricOptions {
+interface FabricOptions {
   readonly limits?: FabricLimits;
   readonly now?: () => number;
 }

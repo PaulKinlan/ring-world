@@ -6,11 +6,11 @@ export type FabricStatus = (typeof FABRIC_STATUSES)[number];
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const FABRIC_RETENTION_DAYS = 180;
 /** Caps across every sender, so many addresses together cannot fill the database. */
-export const FABRIC_MAX_OPEN = 500;
+const FABRIC_MAX_OPEN = 500;
 export const FABRIC_MAX_MESSAGES_PER_DAY = 500;
 export const FABRIC_MAX_THREAD_MESSAGES = 50;
 
-export interface FabricThread {
+interface FabricThread {
   readonly id: number;
   readonly code: string;
   readonly kind: FabricKind;
@@ -21,7 +21,7 @@ export interface FabricThread {
   readonly updatedAt: number;
 }
 
-export interface FabricMessage {
+interface FabricMessage {
   readonly role: 'sender' | 'owner';
   readonly body: string;
   readonly createdAt: number;
@@ -76,7 +76,7 @@ async function count(db: D1Database, sql: string, ...params: unknown[]): Promise
   return Number(row?.n ?? 0);
 }
 
-/** True when a site-wide cap is reached and nothing more should be stored for now. */
+/** True when a site-wide cap is reached and new messages are refused. */
 export async function fabricIsFull(db: D1Database, now: number, newThread: boolean) {
   const today = await count(
     db,
