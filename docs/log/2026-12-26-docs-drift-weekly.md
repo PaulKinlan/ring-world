@@ -21,10 +21,10 @@ Five plainly-factual corrections:
 2. `docs/ops/fabric.md:12` — `/_fabric/source/live` "Every published file and its SHA-256"
    → text files only; binaries go to `assets` (URL) or bundles, not hashed in `files`
    (`apps/collector/scripts/fabric-source.mjs:83-96`).
-3. `docs/ops/fabric.md:26-27` — added the `NO_BINARIES` exclusion (`docs/`, `demos/`,
+3. `docs/ops/fabric.md:26-29` — added the `NO_BINARIES` exclusion (`docs/`, `demos/`,
    `tools/`; `fabric-source.mjs:21,92-96`) and that web-build binaries are referenced by
    `assets` URL rather than stored.
-4. `docs/ops/fabric.md:27-28` — log line "starting `published`" → actual
+4. `docs/ops/fabric.md:29` — log line "starting `published`" → actual
    `build-for-deploy: published …` (`build-for-deploy.mjs:419-422`).
 5. `docs/design/77-sidekick-building.md:60-61` — "Today it has 5 kinds; task … grows it to
    about 20" → 20 kinds, task `content-building-parts-expansion` (#7188) CLOSED/landed
