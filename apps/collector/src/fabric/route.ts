@@ -124,7 +124,7 @@ function describe(origin: string, version: string | null, hasSource: boolean) {
     fork: hasSource ? `${base}/fork` : null,
     help: [
       'Arcward is a browser game: explore ring-shaped worlds, alone or with others.',
-      `It speaks the Fabric protocol: ${FABRIC_PROTOCOL_URL}`,
+      `Protocol: ${FABRIC_PROTOCOL_URL}`,
       '',
       ...(hasSource ? sourceHelp(base) : []),
       'Suggest a change (no account needed)',
