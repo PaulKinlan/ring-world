@@ -53,6 +53,7 @@ export function attachFourTierQuality(
     | 'setQualityPreset'
     | 'onQualityChange'
     | 'learnedQuality'
+    | 'rememberedLow'
     | 'playerPickedQuality'
   >,
   opts: AttachFourTierQualityOptions = {},
@@ -96,7 +97,13 @@ export function attachFourTierQuality(
         })
       : () => {};
 
-  const trial = createQualityTrial(app, safeOpts.storage);
+  // A legacy Low may be an automatic downshift. Give it the normal held-window
+  // recovery path, but never jump to a hardware default before measuring it.
+  const recoveryTarget =
+    app.rememberedLow === 'legacy' && !app.learnedQuality
+      ? detectDefaultQualityPreset(readBrowserSmartQualityEnv()).preset
+      : undefined;
+  const trial = createQualityTrial(app, safeOpts.storage, recoveryTarget);
   // Automatic changes never reach arcward.quality-preset.v1, so storage strictly reflects
   // explicit player Options choices.
   const setAutomatically = (preset: QualityPreset): void => {
@@ -161,7 +168,7 @@ export function attachFourTierQuality(
 
   // Refine ambiguous desktop smart-default once async WebGPU adapter metadata settles
   // (never overrides explicit `?q=`, saved preference, or manual user change).
-  if (!hasExplicitUrl && !hasSaved && !app.learnedQuality) {
+  if (!hasExplicitUrl && !hasSaved && !app.learnedQuality && !app.rememberedLow) {
     const probe = safeOpts.probeAdapter ?? (() => probeWebGpuAdapterInfo());
     void Promise.resolve(probe()).then(
       (info) => {

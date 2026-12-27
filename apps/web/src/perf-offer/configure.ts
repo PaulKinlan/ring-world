@@ -2,6 +2,7 @@
 // `detector.ts`, and `applyOffer` stay off the cold-boot static entry bundle, Refs #4765).
 import { obs } from '@arcward/obs';
 import type { AppOptions } from '../app.ts';
+import { loadSavedQualityPreset } from '../four-tier-quality/storage.ts';
 import { loadOfferMemory, type OfferMemory, rememberedStartQuality } from './memory.ts';
 
 export interface OfferEnv {
@@ -59,9 +60,20 @@ export function configureOffer(boot: AppOptions, env: OfferEnv): OfferState {
   const params = new URLSearchParams(env.search);
   const mayOffer = !params.has('q') && params.get('scale') !== 'fixed' && !params.has('bench');
   const memory = loadOfferMemory(env.storage, env.now());
+  // Accepting the offer via setQuality also saves the Low preset.
+  const saved = memory?.choice === 'low' ? loadSavedQualityPreset(env.storage) : undefined;
   let startedLow = false;
-  if (boot.quality === undefined && rememberedStartQuality(memory, env.search) === 'low') {
+  if (
+    boot.quality === undefined &&
+    boot.preset === undefined &&
+    memory &&
+    rememberedStartQuality(memory, env.search) === 'low' &&
+    (saved === undefined || saved === 'low')
+  ) {
     boot.quality = 'low';
+    // Until #7541 automatic downshifts also wrote this key.
+    boot.rememberedLow =
+      saved === undefined && memory.at < Date.UTC(2026, 11, 24, 0, 56, 39) ? 'legacy' : 'choice';
     startedLow = true;
     (env.later ?? queueMicrotask)(() => offerObsEvent('quality.offer', { action: 'remembered' }));
   }
