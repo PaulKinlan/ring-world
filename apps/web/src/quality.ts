@@ -272,6 +272,7 @@ export type QualityPresetStartReason =
   | 'url'
   | 'saved'
   | 'learned'
+  | 'offer'
   | 'smart-mobile'
   | 'smart-integrated'
   | 'smart-discrete'
@@ -400,6 +401,7 @@ export function readBrowserSmartQualityEnv(
 export interface ResolveQualityPresetOptions {
   readonly override?: QualityPreset;
   readonly legacyOverride?: Quality;
+  readonly rememberedLow?: boolean;
   /** Gates smart first-load `medium` default + saved preset behind `?flags=four-tier-quality`. */
   readonly smartDefaultEnabled?: boolean;
   readonly storage?: QualityPresetStorageLike | null;
@@ -450,7 +452,7 @@ export function resolveQualityPresetStart(
   }
   if (opts.smartDefaultEnabled === true) {
     const saved = loadSavedQualityPreset(opts.storage);
-    if (saved !== undefined) {
+    if (saved !== undefined && !(opts.rememberedLow && saved === 'low')) {
       return {
         preset: saved,
         quality: QUALITY_PRESET_BASE[saved],
@@ -460,8 +462,11 @@ export function resolveQualityPresetStart(
     const params = new URLSearchParams(typeof search === 'string' ? search : '');
     if (params.get('scale') !== 'fixed' && !params.has('bench') && !env?.coarsePointer) {
       const learned = learnedStart(opts.storage);
-      if (learned) return learned;
+      if (learned && (!opts.rememberedLow || learned.preset === 'low')) return learned;
     }
+  }
+  if (opts.rememberedLow) return { preset: 'low', quality: 'low', reason: 'offer' };
+  if (opts.smartDefaultEnabled === true) {
     const detected = detectDefaultQualityPreset(env);
     return {
       preset: detected.preset,

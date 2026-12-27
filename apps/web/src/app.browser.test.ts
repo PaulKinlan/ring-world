@@ -399,7 +399,16 @@ describe('startApp', () => {
     }
   });
 
-  it.each(['downshift', 'legacy', 'choice', 'learned', 'both'])(
+  it.each([
+    'downshift',
+    'legacy',
+    'choice',
+    'learned',
+    'both',
+    'accepted',
+    'acceptedHint',
+    'legacyHint',
+  ])(
     'keeps the governed Low DPR through AMD detection and any Medium retry (%s)',
     async (source) => {
       const e = env(makeProtocolWorkers());
@@ -420,14 +429,15 @@ describe('startApp', () => {
       localStorage.removeItem(learned);
       let now = 0;
       try {
-        const hasHint = source === 'learned' || source === 'both';
+        const hasHint = source === 'learned' || source === 'both' || source.endsWith('Hint');
+        if (source.startsWith('accepted')) localStorage.setItem(manual, 'low');
         if (hasHint)
           localStorage.setItem(
             learned,
             JSON.stringify({ preset: 'low', dpr: 0.8, at: Date.now() }),
           );
-        if (source === 'legacy' || source === 'choice' || source === 'both') {
-          saveOfferMemory(localStorage, 'low', source === 'legacy' ? 1000 : Date.now());
+        if (source !== 'downshift' && source !== 'learned') {
+          saveOfferMemory(localStorage, 'low', source.startsWith('legacy') ? 1000 : Date.now());
         }
         configureOffer(opts, browserOfferEnv(''));
         const a = startApp(opts);
@@ -471,8 +481,11 @@ describe('startApp', () => {
             });
             expect(e.sent.filter((s) => s.msg.type === 'setQuality')).toEqual([]);
           }
-          if (!hasHint) overload('low', 8);
-          expect(sizes().at(-1)).toBe(0.8);
+          if (!hasHint) {
+            overload('low', 8);
+            expect(sizes().at(-1)).toBe(0.8);
+          }
+          expect(a.backingSize.dpr).toBe(0.8);
           for (let i = 0; i < TRIAL_WINDOWS; i++) {
             now += 5000;
             emit({
@@ -487,7 +500,7 @@ describe('startApp', () => {
               max: 16.7,
             });
           }
-          if (source === 'choice' || hasHint) {
+          if (source === 'choice' || source === 'accepted' || hasHint) {
             expect(a.qualityPreset).toBe('low');
             expect(JSON.parse(localStorage.getItem(learned) ?? 'null')).toMatchObject({
               preset: 'low',
@@ -501,6 +514,10 @@ describe('startApp', () => {
           overload('medium', 10);
           expect(a.qualityPreset).toBe('low');
           expect(sizes().slice(before)).toEqual([0.8]);
+          expect(JSON.parse(localStorage.getItem(learned) ?? 'null')).toMatchObject({
+            preset: 'low',
+            dpr: 0.8,
+          });
           expect(a.backingSize.dpr).toBe(0.8);
         } finally {
           stop?.();

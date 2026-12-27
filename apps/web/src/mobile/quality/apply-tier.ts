@@ -132,7 +132,7 @@ function runResolutionGovernor(
   const canLearn =
     waitForLowFloor &&
     boot.enableSmartQualityDefault === true &&
-    boot.quality === undefined &&
+    (boot.quality === undefined || boot.rememberedLow !== undefined) &&
     boot.preset === undefined &&
     initialBootDpr === undefined &&
     !parseQualityPresetParam(env.search) &&
@@ -189,10 +189,10 @@ function runResolutionGovernor(
           canLearn &&
           c.reason !== 'max' &&
           c.to >= DYNRES_BACKING_MIN_SCALE &&
-          !loadSavedQualityPreset()
+          (boot.rememberedLow === 'choice' || !loadSavedQualityPreset())
         ) {
           setGovernedOutput(app, { dpr: c.to, restore: restoreLowOutput });
-          updateLearnedDpr(c.to);
+          updateLearnedDpr(c.to, undefined, boot.rememberedLow === 'choice');
         }
         safeTierObsEvent('quality.scale', {
           from: c.from,
