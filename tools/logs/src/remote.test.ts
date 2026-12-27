@@ -39,7 +39,16 @@ describe('remoteUrl', () => {
   });
 
   it('takes the site from ARCWARD_ADMIN_URL', () => {
-    const a = parseArgs(['frames', '--remote'], { ARCWARD_ADMIN_URL: 'https://x.test/' }, NOW);
+    const a = parseArgs(
+      ['frames', '--remote', '--budget', 'laptop:16.6', '--budget', 'low:33'],
+      { ARCWARD_ADMIN_URL: 'https://x.test/' },
+      NOW,
+    );
+    const params = new URL(remoteUrl(a)).searchParams;
+    expect(params.get('lowBudget')).toBe('33');
+    expect(params.get('highBudget')).toBe('16.6');
+    expect(() => parseArgs(['frames', '--budget', 'low:-3'])).toThrow();
+    expect(() => parseArgs(['slow', '--budget', 'low:33'])).toThrow();
     expect(remoteUrl(a)).toMatch(/^https:\/\/x\.test\/admin\/api\/frames\?/);
   });
 
