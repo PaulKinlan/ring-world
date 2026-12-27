@@ -35,6 +35,8 @@ export const INTERVAL_WINDOW_MS = 5000;
 export const MIN_WINDOW_FRAMES = 10;
 /** Windows without any GPU time after which a session counts as having no GPU timing. */
 const UNTIMED_WINDOWS = 3;
+/** Bound the wait for stage 1b when the renderer skips it or the sink joined late. */
+const STARTUP_LIMIT_MS = 20_000;
 /** Frames timed on the main thread to learn the display's refresh interval. */
 export const REFRESH_PROBE_FRAMES = 30;
 /** Severe mobile frame interval (ms) that triggers DPR downshift even before dynres reaches its floor. */
@@ -121,6 +123,10 @@ function runResolutionGovernor(
   const initialBootDpr = boot.dpr;
   let lastT: number | undefined;
   let lastRefreshMs: number | undefined;
+  let pacedIntervalMs: number | undefined;
+  let mobileGpuBudgetMs: number = FRAME_BUDGET_MS.gpu;
+  const startedAt = safeEnvNow();
+  let startupComplete = waitForLowFloor || !Number.isFinite(startedAt);
   let stopped = false;
   let restored = waitForLowFloor && app.qualityPreset === 'low' ? app.learnedDpr : undefined;
   let engaged = !waitForLowFloor || restored !== undefined;
@@ -256,21 +262,48 @@ function runResolutionGovernor(
       if (stopped || state.unsupported || !Array.isArray(records)) return;
       for (const r of records) {
         if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
-        if (
-          tierOwnProp(r, 'k') === 'event' &&
-          tierOwnProp(r, 'n') === RENDER_DYNRES_EVENT &&
-          tierOwnProp(r, 'th') === 'render'
-        ) {
-          seenDynres = true;
-          governor?.setMinScale(minScaleFloor());
+        if (tierOwnProp(r, 'k') === 'event' && tierOwnProp(r, 'th') === 'render') {
+          const name = tierOwnProp(r, 'n');
           const d = tierOwnProp(r, 'd');
-          const from = tierOwnProp<number>(d, 'from');
-          const to = tierOwnProp<number>(d, 'to');
-          if (typeof from === 'number' && typeof to === 'number' && to > from) {
-            dynresAtFloor = false;
-            desktopGpuBudgetMs = 0;
+          if (!waitForLowFloor && name === 'render.stage1_init') {
+            const stage = tierOwnProp(d, 'stage');
+            if (stage === 'stage1b' || stage === 'stage1') startupComplete = true;
+            continue;
           }
-          continue;
+          if (!waitForLowFloor && name === 'render.pacing') {
+            const divider = tierOwnProp(d, 'divider');
+            const refresh = tierOwnProp<number>(d, 'refreshMs');
+            const budget = tierOwnProp<number>(d, 'gpuBudgetMs');
+            if (divider === 1 && tierOwnProp(d, 'reason') === 'reset') {
+              pacedIntervalMs = undefined;
+              mobileGpuBudgetMs = FRAME_BUDGET_MS.gpu;
+              governor?.setRefreshMs(lastRefreshMs, 'pacing');
+            } else if (
+              (divider === 1 || divider === 2) &&
+              typeof refresh === 'number' &&
+              Number.isFinite(refresh) &&
+              refresh > 0
+            ) {
+              pacedIntervalMs = divider === 2 ? refresh * divider : undefined;
+              governor?.setRefreshMs(pacedIntervalMs ?? refresh, 'pacing');
+              mobileGpuBudgetMs =
+                typeof budget === 'number' && Number.isFinite(budget) && budget > 0
+                  ? budget
+                  : FRAME_BUDGET_MS.gpu;
+            }
+            continue;
+          }
+          if (name === RENDER_DYNRES_EVENT) {
+            seenDynres = true;
+            governor?.setMinScale(minScaleFloor());
+            const from = tierOwnProp<number>(d, 'from');
+            const to = tierOwnProp<number>(d, 'to');
+            if (typeof from === 'number' && typeof to === 'number' && to > from) {
+              dynresAtFloor = false;
+              desktopGpuBudgetMs = 0;
+            }
+            continue;
+          }
         }
         const heavy = parseTierHeavyRecord(r);
         if (heavy && shouldEngageLowTierGovernor(app.quality, heavy)) {
@@ -339,8 +372,12 @@ function runResolutionGovernor(
         const count = tierOwnProp<number>(r, 'count');
         const p95 = tierOwnProp<number>(r, 'p95');
         if (typeof t !== 'number' || !Number.isFinite(t)) continue;
-        // The first window after start (or after a pause) holds shader compiles and tile
-        // loads, not the steady frame rate: it only starts the clock.
+        if (!startupComplete) {
+          if (probeNow - startedAt < STARTUP_LIMIT_MS) continue;
+          startupComplete = true;
+        }
+        // The first flush after startup or a pause may straddle compilation or a
+        // visibility change. Start the clock without judging that window.
         if (lastT === undefined) {
           lastT = t;
           continue;
@@ -365,6 +402,17 @@ function runResolutionGovernor(
           p95 > GOVERNOR_DEFAULTS.downAboveMs &&
           p95 <= SEVERE_MOBILE_FRAME_MS;
         const effectiveP95 = deferMildDownshift ? GOVERNOR_DEFAULTS.downAboveMs : p95;
+        const windowMs = Math.min(span, 2 * INTERVAL_WINDOW_MS);
+        if (!waitForLowFloor) {
+          // Mobile dynres handles GPU overload. Use timed windows only to veto
+          // growth, not to cut backing resolution ahead of the dynres floor.
+          const load = gpuLoadForWindow(records, t, mobileGpuBudgetMs);
+          if (typeof load === 'number') gpuTimed = true;
+          const headroom =
+            typeof load === 'number' ? Math.min(1, load) : gpuTimed ? null : undefined;
+          activeGovernor.observe(effectiveP95, windowMs, headroom);
+          continue;
+        }
         const gpuLoad = gpuLoadForWindow(records, t, desktopGpuBudgetMs);
         if (typeof gpuLoad === 'number') gpuTimed = true;
         // A remembered start assumes GPU timing. Where none arrives, frame intervals decide,
@@ -372,7 +420,7 @@ function runResolutionGovernor(
         else if (!gpuTimed && gpuLoad === null && ++untimedWindows >= UNTIMED_WINDOWS) {
           desktopGpuBudgetMs = 0;
         }
-        activeGovernor.observe(effectiveP95, Math.min(span, 2 * INTERVAL_WINDOW_MS), gpuLoad);
+        activeGovernor.observe(effectiveP95, windowMs, gpuLoad);
       }
     },
   };
@@ -382,14 +430,14 @@ function runResolutionGovernor(
     // Isolate sink registration errors.
   }
 
-  const safeEnvNow = (): number => {
+  function safeEnvNow(): number {
     try {
       const v = env.now();
       return Number.isFinite(v) ? v : Number.NaN;
     } catch {
       return Number.NaN;
     }
-  };
+  }
 
   // The display's refresh interval, from main-thread frames: on a 60 Hz screen 16.7 ms is
   // as fast as frames come, so the governor needs it to tell "on time" from "slow".
@@ -434,7 +482,7 @@ function runResolutionGovernor(
       if (refreshMs === undefined) return;
       const changed = lastRefreshMs === undefined || Math.abs(refreshMs - lastRefreshMs) >= 0.5;
       lastRefreshMs = refreshMs;
-      governor?.setRefreshMs(refreshMs);
+      governor?.setRefreshMs(pacedIntervalMs ?? refreshMs);
       if (changed) {
         safeTierObsEvent('quality.refresh', {
           ms: Math.round(refreshMs * 100) / 100,

@@ -290,6 +290,40 @@ describe('mobile startup and paced resolution recovery', () => {
     stop?.();
   });
 
+  it('clears half-rate pacing on a renderer reset before refresh is learned again', () => {
+    const { write, pace, frame, boot, stop } = setup();
+    write(stageReady);
+    pace(8.34, 2);
+    frame(0, 30);
+    frame(5000, 30);
+    write({
+      k: 'event',
+      th: 'render',
+      n: 'render.pacing',
+      t: 6000,
+      d: { reason: 'reset', divider: 1, refreshMs: 0 },
+    });
+    frame(10000, 16.7);
+    expect(boot.dpr).toBe(1.2);
+    stop?.();
+  });
+
+  it('preserves the failed-probe hold across pacing changes', () => {
+    const { write, pace, frame, boot, stop } = setup();
+    write(stageReady);
+    pace(8.34, 1);
+    frame(0, 30);
+    frame(5000, 30);
+    frame(10000, 8.4);
+    expect(boot.dpr).toBe(1.3);
+    frame(15000, 30);
+    const afterFailure = boot.dpr;
+    pace(8.34, 2);
+    frame(20000, 16.7);
+    expect(boot.dpr).toBe(afterFailure);
+    stop?.();
+  });
+
   it('discards compilation through the window containing stage 1b', () => {
     const { write, frame, sent, stop } = setup();
     frame(6500, 30);
