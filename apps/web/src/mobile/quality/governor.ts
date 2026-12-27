@@ -82,8 +82,8 @@ export interface ResolutionGovernor {
   setMinScale(minScale: number): void;
   /** A new ceiling (quality or DPR changed). Clamps the scale down at once if needed. */
   setMaxScale(maxScale: number): void;
-  /** The display's refresh interval changed or became known (ms). */
-  setRefreshMs(refreshMs: number | undefined): void;
+  /** Effective frame interval (ms). Pacing changes must not clear failed-probe holds. */
+  setRefreshMs(refreshMs: number | undefined, source?: 'display' | 'pacing'): void;
   /** Forget what has been measured (after a pause, such as a hidden tab). */
   reset(): void;
 }
@@ -310,10 +310,10 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
         notifyScale(from, scale, 'max', 0);
       }
     },
-    setRefreshMs(refreshMs) {
+    setRefreshMs(refreshMs, source = 'display') {
       const prevUpBelowMs = upBelowMs;
       upBelowMs = upThreshold(refreshMs);
-      if (upBelowMs > prevUpBelowMs) {
+      if (source === 'display' && upBelowMs > prevUpBelowMs) {
         // Refresh cadence slowed (e.g. 120 Hz -> 60 Hz ProMotion shift): clear stale probe hold
         // created under the tighter high-refresh threshold so recovery can resume immediately.
         upBlockedUntil = Number.NEGATIVE_INFINITY;
