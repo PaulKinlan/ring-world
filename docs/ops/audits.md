@@ -82,6 +82,48 @@ or successful `requestDevice()`. See the [bare launch](../log/2026-12-15-gh-6659
 [explicit ANGLE comparison](../log/2026-12-14-gh-6118.md), and [sidekick preview check](../log/2026-12-19-fix-7221-sidekick-preview-device-loss.md);
 don't assume every `destroyed` loss has this cause.
 
+### Mobile preview smoke check
+
+On Linux, pinning `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` to SwiftShader selects a
+Vulkan driver, **not** the ANGLE backend. Remove `--use-angle=swiftshader` even with a
+pinned ICD. Use the bench launcher below from the repo root with `PREVIEW` exported
+as the preview origin. It enables Vulkan and selects `--use-angle=vulkan` on Linux.
+
+```sh
+node --input-type=module <<'JS'
+import { chromium } from 'playwright';
+import { browserLaunchOptions } from './tools/bench/src/runner.ts';
+const browser = await chromium.launch(browserLaunchOptions(true));
+try {
+  const page = await browser.newPage({ viewport: { width: 844, height: 390 },
+    deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  const losses = [];
+  page.on('console', msg => {
+    if (/GPU device los|external Instance reference/i.test(msg.text())) losses.push(msg.text());
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 2 });
+  await page.goto(new URL('/?flags=mobile-quality-tier', process.env.PREVIEW).href,
+    { waitUntil: 'domcontentloaded' });
+  await page.getByText('Tap to start', { exact: false }).first().waitFor();
+  await page.waitForTimeout(12_000);
+  if (losses.length) throw new Error(losses.join('\n'));
+  if ((await page.locator('body').innerText()).includes('renderer stopped')) {
+    throw new Error('Mobile renderer stopped');
+  }
+  console.log(await page.locator('canvas').first().evaluate(c => [c.width, c.height]));
+} finally {
+  await browser.close();
+}
+JS
+```
+
+The wait covers the reported 10.5 s failure, not a performance budget. The prompt
+and a 1266×585 canvas were present even on the broken path. To check presentation
+separately, capture `await page.screenshot({ path: '/tmp/mobile-boot.png' })` before
+closing and look for terrain behind the controls. A screenshot timeout alone does
+not diagnose device loss (#7594). [Launch comparison](../log/2026-12-27-gh-7592.md).
+
 ### Fresh sidekick preview smoke check
 
 On Linux, even `--enable-unsafe-webgpu --use-vulkan=swiftshader --enable-unsafe-swiftshader`
