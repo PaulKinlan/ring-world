@@ -1,4 +1,9 @@
-import { FRAME_INTERVAL_METRIC, type MainToRender, type ObsRecord } from '@arcward/core';
+import {
+  FRAME_INTERVAL_METRIC,
+  GPU_FRAME_METRIC,
+  type MainToRender,
+  type ObsRecord,
+} from '@arcward/core';
 import { obs, type Sink } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../../app.ts';
@@ -215,6 +220,97 @@ describe('desktop Low GPU headroom (#7366)', () => {
   });
 });
 
+const stageReady: ObsRecord = {
+  k: 'event',
+  th: 'render',
+  n: 'render.stage1_init',
+  t: 0,
+  d: { stage: 'stage1b' },
+};
+
+describe('mobile startup and paced resolution recovery', () => {
+  function setup() {
+    const clock = { now: 0 };
+    const boot: AppOptions = {
+      canvas: { getBoundingClientRect: () => ({ width: 844, height: 390 }) } as HTMLCanvasElement,
+      message: {} as HTMLElement,
+    };
+    const state = configureTier(boot, makeFakeEnv(makeDoc().doc, clock));
+    const { app, sinks, sent } = makeFakeApp(['render-hifi']);
+    const stop = applyTier(app, state as NonNullable<typeof state>);
+    const write = (...records: ObsRecord[]) => sinks[0]?.write(records, {} as never);
+    function frame(t: number, ms: number, gpuMs?: number) {
+      clock.now = t;
+      const hist = histRecord(t, ms);
+      if (gpuMs === undefined) write(hist);
+      else write(hist, { ...histRecord(t, gpuMs), n: GPU_FRAME_METRIC });
+    }
+    function pace(refreshMs: number, divider: number) {
+      write({
+        k: 'event',
+        th: 'render',
+        n: 'render.pacing',
+        t: clock.now,
+        d: { refreshMs, divider, gpuBudgetMs: 8 },
+      });
+    }
+    return { frame, write, pace, sent, boot, stop };
+  }
+
+  it.each([
+    [8.34, 2, 16.7],
+    [16.7, 1, 16.7],
+    [8.34, 1, 8.4],
+  ] as const)('recovers at %d ms refresh with divider %d', (refresh, divider, interval) => {
+    const { write, pace, frame, boot, stop } = setup();
+    pace(refresh, divider);
+    write(stageReady);
+    frame(0, 30);
+    frame(5000, 30);
+    frame(10000, 30);
+    expect(boot.dpr).toBe(1);
+    for (let i = 1; i <= 7; i++) frame(10000 + i * 5000, interval);
+    expect(boot.dpr).toBe(1.5);
+    stop?.();
+  });
+
+  it('requires GPU headroom and stops crediting 60 fps on a return to full rate', () => {
+    const { write, pace, frame, boot, stop } = setup();
+    write(stageReady);
+    pace(8.34, 2);
+    frame(0, 30);
+    frame(5000, 30);
+    frame(10000, 16.7, 7);
+    expect(boot.dpr).toBe(1.2);
+    frame(15000, 16.7, 4);
+    expect(boot.dpr).toBe(1.3);
+    pace(8.34, 1);
+    frame(20000, 16.7, 4);
+    expect(boot.dpr).toBe(1.3);
+    stop?.();
+  });
+
+  it('discards compilation through the window containing stage 1b', () => {
+    const { write, frame, sent, stop } = setup();
+    frame(6500, 30);
+    frame(11700, 30);
+    write({ ...stageReady, t: 14600, d: { stage: 'stage1a' } });
+    write({ ...stageReady, t: 17200 });
+    frame(17200, 30);
+    expect(sent).toHaveLength(0);
+    frame(22200, 30);
+    expect(sent).toHaveLength(1);
+    stop?.();
+  });
+
+  it('still governs when no stage event arrives', () => {
+    const { frame, sent, stop } = setup();
+    for (let i = 0; i <= 5; i++) frame(i * 5000, 30);
+    expect(sent).toHaveLength(1);
+    stop?.();
+  });
+});
+
 describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -232,7 +328,7 @@ describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424
     const off = applyTier(app, state as NonNullable<typeof state>);
     const sink = sinks[0] as Sink;
 
-    sink.write([histRecord(0, 16.7)], {} as never);
+    sink.write([stageReady, histRecord(0, 16.7)], {} as never);
     for (let i = 1; i <= 5; i++) {
       nowRef.now = i * 5000;
       sink.write([histRecord(nowRef.now, 150)], {} as never);
@@ -261,7 +357,7 @@ describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424
     const off = applyTier(app, state as NonNullable<typeof state>);
     const sink = sinks[0] as Sink;
 
-    sink.write([histRecord(0, 250)], {} as never);
+    sink.write([stageReady, histRecord(0, 250)], {} as never);
     for (let i = 1; i <= 4; i++) {
       nowRef.now = i * 5000;
       sink.write([histRecord(nowRef.now, 33.3)], {} as never);
@@ -342,7 +438,7 @@ describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424
       expect(pending.size).toBe(0);
 
       // Slow spike drops DPR from 1.5 -> 0.8.
-      sink.write([histRecord(0, 16.7)], {} as never);
+      sink.write([stageReady, histRecord(0, 16.7)], {} as never);
       nowRef.now = 5000;
       sink.write([histRecord(nowRef.now, 150)], {} as never);
       expect(boot.dpr).toBe(0.8);
@@ -401,7 +497,7 @@ describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424
     const off = applyTier(app, state as NonNullable<typeof state>);
     const sink = sinks[0] as Sink;
 
-    sink.write([histRecord(0, 250)], {} as never);
+    sink.write([stageReady, histRecord(0, 250)], {} as never);
     for (let i = 1; i <= 4; i++) {
       nowRef.now = i * 5000;
       sink.write([histRecord(nowRef.now, 33.3)], {} as never);
