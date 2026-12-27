@@ -82,6 +82,14 @@ function gpuLoadForWindow(
   return null;
 }
 
+// Match the render worker's baseGpuBudgetForQuality. Preset changes update
+// this budget without emitting another render.pacing event.
+function mobileTierBudgetMs(app: Pick<App, 'quality' | 'qualityPreset'>): number {
+  const preset = app.qualityPreset ?? app.quality;
+  if (preset === 'medium') return (FRAME_BUDGET_MS.gpu + FRAME_BUDGET_MS.gpuHero) / 2;
+  return preset === 'low' ? FRAME_BUDGET_MS.gpu : FRAME_BUDGET_MS.gpuHero;
+}
+
 function hasDynresActive(app: Pick<App, 'flags'>, seenDynres: boolean): boolean {
   if (seenDynres) return true;
   const flags = app.flags;
@@ -124,7 +132,7 @@ function runResolutionGovernor(
   let lastT: number | undefined;
   let lastRefreshMs: number | undefined;
   let pacedIntervalMs: number | undefined;
-  let mobileGpuBudgetMs: number = FRAME_BUDGET_MS.gpu;
+  let pacingCapMs = Infinity;
   const startedAt = safeEnvNow();
   let startupComplete = waitForLowFloor || !Number.isFinite(startedAt);
   let stopped = false;
@@ -276,7 +284,7 @@ function runResolutionGovernor(
             const budget = tierOwnProp<number>(d, 'gpuBudgetMs');
             if (divider === 1 && tierOwnProp(d, 'reason') === 'reset') {
               pacedIntervalMs = undefined;
-              mobileGpuBudgetMs = FRAME_BUDGET_MS.gpu;
+              pacingCapMs = Infinity;
               governor?.setRefreshMs(lastRefreshMs, 'pacing');
             } else if (
               (divider === 1 || divider === 2) &&
@@ -286,10 +294,14 @@ function runResolutionGovernor(
             ) {
               pacedIntervalMs = divider === 2 ? refresh * divider : undefined;
               governor?.setRefreshMs(pacedIntervalMs ?? refresh, 'pacing');
-              mobileGpuBudgetMs =
-                typeof budget === 'number' && Number.isFinite(budget) && budget > 0
+              // Only full-rate high refresh tightens the budget below every tier.
+              pacingCapMs =
+                divider === 1 &&
+                typeof budget === 'number' &&
+                budget > 0 &&
+                budget < FRAME_BUDGET_MS.gpu
                   ? budget
-                  : FRAME_BUDGET_MS.gpu;
+                  : Infinity;
             }
             continue;
           }
@@ -406,7 +418,8 @@ function runResolutionGovernor(
         if (!waitForLowFloor) {
           // Mobile dynres handles GPU overload. Use timed windows only to veto
           // growth, not to cut backing resolution ahead of the dynres floor.
-          const load = gpuLoadForWindow(records, t, mobileGpuBudgetMs);
+          const budget = Math.min(mobileTierBudgetMs(app), pacingCapMs);
+          const load = gpuLoadForWindow(records, t, budget);
           if (typeof load === 'number') gpuTimed = true;
           const headroom =
             typeof load === 'number' ? Math.min(1, load) : gpuTimed ? null : undefined;

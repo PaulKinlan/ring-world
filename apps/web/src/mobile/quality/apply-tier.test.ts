@@ -245,16 +245,19 @@ describe('mobile startup and paced resolution recovery', () => {
       if (gpuMs === undefined) write(hist);
       else write(hist, { ...histRecord(t, gpuMs), n: GPU_FRAME_METRIC });
     }
-    function pace(refreshMs: number, divider: number) {
+    function pace(refreshMs: number, divider: number, gpuBudgetMs = 8) {
       write({
         k: 'event',
         th: 'render',
         n: 'render.pacing',
         t: clock.now,
-        d: { refreshMs, divider, gpuBudgetMs: 8 },
+        d: { refreshMs, divider, gpuBudgetMs },
       });
     }
-    return { frame, write, pace, sent, boot, stop };
+    function preset(qualityPreset: 'low' | 'medium' | 'high') {
+      Object.assign(app, { qualityPreset, quality: qualityPreset === 'high' ? 'high' : 'low' });
+    }
+    return { frame, write, pace, preset, sent, boot, stop };
   }
 
   it.each([
@@ -271,6 +274,49 @@ describe('mobile startup and paced resolution recovery', () => {
     expect(boot.dpr).toBe(1);
     for (let i = 1; i <= 7; i++) frame(10000 + i * 5000, interval);
     expect(boot.dpr).toBe(1.5);
+    stop?.();
+  });
+
+  it.each([
+    ['low', 8, 'high', 7.5, 1.1],
+    ['high', 12, 'low', 7.5, 1],
+    ['low', 8, 'medium', 6, 1.1],
+  ] as const)(
+    'uses the current GPU budget after %s (%d ms) changes to %s without a pacing event',
+    (from, budget, to, gpuMs, expected) => {
+      const { write, pace, preset, frame, boot, stop } = setup();
+      write(stageReady);
+      frame(0, 30);
+      frame(5000, 30);
+      frame(10000, 30);
+      expect(boot.dpr).toBe(1);
+      preset(from);
+      pace(16.7, 1, budget);
+      preset(to);
+      frame(15000, 16.7, gpuMs);
+      expect(boot.dpr).toBe(expected);
+      stop?.();
+    },
+  );
+
+  it('keeps the full-rate GPU cap across a preset change until pacing resets', () => {
+    const { write, pace, preset, frame, boot, stop } = setup();
+    write(stageReady);
+    pace(8.34, 1, 6.5);
+    frame(0, 30);
+    frame(5000, 30);
+    preset('high');
+    frame(10000, 8.4, 7.5);
+    expect(boot.dpr).toBe(1.2);
+    write({
+      k: 'event',
+      th: 'render',
+      n: 'render.pacing',
+      t: 11000,
+      d: { reason: 'reset', divider: 1, refreshMs: 0 },
+    });
+    frame(15000, 8.4, 7.5);
+    expect(boot.dpr).toBe(1.3);
     stop?.();
   });
 
