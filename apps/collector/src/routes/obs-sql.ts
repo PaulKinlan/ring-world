@@ -76,6 +76,7 @@ const CANONICAL_INSERTS: Readonly<Record<ObsSqlRow['table'], CanonicalInsertSpec
     'p95',
     'p99',
     'max',
+    'quality',
   ]),
   errors: canonicalSpec('errors', [
     'id',

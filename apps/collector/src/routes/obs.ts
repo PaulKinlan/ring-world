@@ -157,6 +157,7 @@ export interface BatchPlan {
 
 export interface PlanBatchOptions {
   readonly automated?: boolean;
+  readonly userAgent?: string;
   /** Index of the histogram to retain for tokenless production reads (#7119). */
   readonly d1HistIndex?: number;
 }
@@ -219,7 +220,7 @@ function overlapsSlowWindow(t0: number, t1: number, windows: readonly [number, n
 
 /**
  * Decides where each record of a batch goes. In `prod`, `hist`, `count`, and `span` go to
- * Analytics Engine (blobs: kind, name, thread, build, gpu class, ring class) up to its
+ * Analytics Engine (histograms append quality and coarse platform after ring class) up to its
  * 250 data points per invocation (`hist`/`count` prioritized first); past 250, `hist`/`count`
  * spill to D1 while `span` rows only write to D1 for non-automated sessions on slow spans,
  * slow-frame overlap windows, or 1-in-20 sampled sessions (#6165).
@@ -236,6 +237,11 @@ export async function planBatch(
   const ring = ringClass(ctx.address);
   const gpuBucket = gpuClass(ctx.gpu);
   const session = ctx.session;
+  // Match obs.start's coarse buckets without storing a user agent or session in AE.
+  const ua = opts.userAgent ?? '';
+  const platform = ua.includes('Android')
+    ? 'Android'
+    : (/iPhone|iPad|Windows|CrOS|Macintosh|Linux/.exec(ua)?.[0] ?? '');
   const build = ctx.build;
   const rows: Row[] = [];
   const analytics: AnalyticsPoint[] = [];
@@ -266,7 +272,7 @@ export async function planBatch(
       case 'hist':
         if (isProd && analytics.length < MAX_ANALYTICS_RECORDS) {
           analytics.push({
-            blobs: ['hist', r.n, r.th, build, gpuBucket, ring],
+            blobs: ['hist', r.n, r.th, build, gpuBucket, ring, ctx.quality, platform],
             doubles: [r.p50, r.p95, r.p99, r.max, r.count],
             indexes: [isShortAsciiIndex(r.n) ? r.n : await analyticsIndex(r.n)],
           });
@@ -289,6 +295,7 @@ export async function planBatch(
             p95: r.p95,
             p99: r.p99,
             max: r.max,
+            quality: ctx.quality,
           },
         });
         break;
@@ -572,7 +579,11 @@ export async function handleObs(
   if (automated) {
     rememberAutomatedSession(sessionKey);
   }
-  const plan = await planBatch(batch, env.ENV, now, mapStore, { automated, d1HistIndex });
+  const plan = await planBatch(batch, env.ENV, now, mapStore, {
+    automated,
+    d1HistIndex,
+    userAgent: request.headers.get('user-agent') ?? '',
+  });
   if (plan.rows.length > 0) {
     const db = telemetryDb(env);
     const stmts = new Array<D1PreparedStatement>(plan.rows.length);

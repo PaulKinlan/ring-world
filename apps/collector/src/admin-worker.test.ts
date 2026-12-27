@@ -353,6 +353,18 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
     );
     expect(errors.body.rows).toMatchObject([software, agent]);
     expect(slow.body.frames).toMatchObject([agent]);
+    const frames = await get(w, '/admin/api/frames?highBudget=410');
+    expect(frames.body.rows).toMatchObject([
+      {
+        name: 'frame',
+        platform: 'Linux',
+        hardwareConcurrency: 16,
+        quality: 'high',
+        budget: 410,
+        overBudget: 0,
+      },
+      { name: 'render.interval', quality: 'high' },
+    ]);
     expect(slow.body.hists).toMatchObject([agent]);
     expect(human.body.rows).toMatchObject([{ session: 'sess-player' }]);
     expect(all.body.rows).toHaveLength(3);

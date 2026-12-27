@@ -665,7 +665,7 @@ const views = {
       el('p', { class: 'note' }, frames.source === 'analytics-engine'
         ? 'Source: Workers Analytics Engine (sample-interval weighted).'
         : 'Source: D1 telemetry tables.'),
-      table(frames.rows, [['thread', 'Thread'], ['name', 'Name'], ['windows', 'Windows', 'num'], ['samples', 'Samples', 'num'],
+      table(frames.rows, [['thread', 'Thread'], ['name', 'Name'], ['platform', 'Platform'], ['hardwareConcurrency', 'Threads', 'num'], ['quality', 'Quality'], ['windows', 'Windows', 'num'], ['samples', 'Samples', 'num'],
         ['p50', 'p50 ms', 'num'], ['p95', 'p95 ms', 'num'], ['p99', 'p99 ms', 'num'], ['max', 'max ms', 'num'], ['overBudget', 'Over', 'num']],
         (r) => r.p95 > frames.budget ? 'warn' : ''),
       el('h2', {}, 'Slow frames and long animation frames'),

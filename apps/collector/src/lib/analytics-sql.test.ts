@@ -95,7 +95,11 @@ describe('analytics-sql query builders', () => {
     expect(sql).toContain('max(double3) AS p99');
     expect(sql).toContain('max(double4) AS max');
     expect(sql).toContain('sum(if(double2 > 16.6, _sample_interval, 0)) AS overBudget');
-    expect(sql).toContain('GROUP BY thread, name');
+    expect(sql).toContain('GROUP BY thread, name, quality, platform');
+    expect(sql).toContain('blob7 AS quality, blob8 AS platform');
+    expect(buildFramesSql({ budget: 16.6, lowBudget: 33, limit: 5 })).toContain(
+      "if(blob7 = 'low', 33,",
+    );
     expect(sql).toContain('ORDER BY p95 DESC');
     expect(sql).toContain('LIMIT 25');
     expect(sql.trimEnd().endsWith('FORMAT JSON')).toBe(true);
@@ -166,6 +170,9 @@ describe('analytics-sql HTTP execution and response mapping', () => {
             {
               thread: 'render',
               name: 'frame',
+              platform: 'Android',
+              quality: 'low',
+              budget: 16.6,
               windows: '4',
               samples: '1200',
               p50: 8.5,
@@ -199,6 +206,9 @@ describe('analytics-sql HTTP execution and response mapping', () => {
       {
         thread: 'render',
         name: 'frame',
+        platform: 'Android',
+        quality: 'low',
+        budget: 16.6,
         windows: 4,
         samples: 1200,
         p50: 8.5,
