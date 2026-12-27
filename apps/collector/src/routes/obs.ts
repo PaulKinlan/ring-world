@@ -28,7 +28,10 @@ import {
 } from '../lib/rate-limit.ts';
 import { checkBatch, MAX_ANALYTICS_RECORDS } from '../lib/validate.ts';
 import { createAssetsMapStore, resolveStack, type SourceMapStore } from '../sourcemaps/index.ts';
+import { gpuClass, platformClass, ringClass } from './obs-classes.ts';
 import { insertStatement, type ObsSqlRow } from './obs-sql.ts';
+
+export { gpuClass, ringClass } from './obs-classes.ts';
 
 export { insertStatement };
 
@@ -237,11 +240,7 @@ export async function planBatch(
   const ring = ringClass(ctx.address);
   const gpuBucket = gpuClass(ctx.gpu);
   const session = ctx.session;
-  // Match obs.start's coarse buckets without storing a user agent or session in AE.
-  const ua = opts.userAgent ?? '';
-  const platform = ua.includes('Android')
-    ? 'Android'
-    : (/iPhone|iPad|Windows|CrOS|Macintosh|Linux/.exec(ua)?.[0] ?? '');
+  const platform = platformClass(opts.userAgent ?? '');
   const build = ctx.build;
   const rows: Row[] = [];
   const analytics: AnalyticsPoint[] = [];
@@ -467,28 +466,6 @@ export async function analyticsIndex(name: string): Promise<string> {
   if (isShortAsciiIndex(safe)) return safe;
   if (UTF8_ENCODER.encode(safe).byteLength <= MAX_INDEX_BYTES) return safe;
   return `#${await shortHash(safe, 32)}`;
-}
-
-/** GPU description reduced to vendor-level class for Analytics Engine blobs. */
-export function gpuClass(gpu: string): string {
-  if (typeof gpu !== 'string') return 'unknown';
-  return (
-    gpu
-      .split(/[\s/:]/)[0]
-      ?.toLowerCase()
-      .slice(0, 32) || 'unknown'
-  );
-}
-
-/**
- * Ring class for Analytics Engine. The obs context does not carry it yet (core
- * `ObsContext` has no ring class), so this reads a `class=` parameter from the address
- * if present and is otherwise empty.
- */
-export function ringClass(address: string): string {
-  if (typeof address !== 'string') return '';
-  const m = /[?&;]class=([a-z0-9-]{1,32})/i.exec(address);
-  return m?.[1] ?? '';
 }
 
 const ACCEPTED_OBS_TYPES = new Set<string>(['', 'application/json', 'text/plain']);
