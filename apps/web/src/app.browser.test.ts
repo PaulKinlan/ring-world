@@ -17,6 +17,8 @@ import { attachFourTierQuality } from './four-tier-quality/boot.ts';
 import { TRIAL_WINDOWS } from './four-tier-quality/runtime.ts';
 import { applyLowTierDesktopGovernor } from './mobile/quality/apply-tier.ts';
 import { browserTierEnv } from './mobile/quality/configure.ts';
+import { browserOfferEnv, configureOffer } from './perf-offer/configure.ts';
+import { OFFER_STORAGE_KEY, saveOfferMemory } from './perf-offer/memory.ts';
 
 interface Env {
   canvas: HTMLCanvasElement;
@@ -397,84 +399,123 @@ describe('startApp', () => {
     }
   });
 
-  it('sends the governed DPR on the first Low resize after a full-size Medium trial', async () => {
-    const e = env(makeProtocolWorkers());
-    const opts: AppOptions = {
-      ...e,
-      location: { pathname: '/r/amber-hollow', search: '', hash: '' },
-      enableSmartQualityDefault: true,
-      hasWebGPU: true,
-      telemetry: false,
-      genWorkers: 1,
-    };
-    const manual = 'arcward.quality-preset.v1';
-    const learned = 'arcward.quality-learned.v1';
-    const previous = localStorage.getItem(manual);
-    const oldLearned = localStorage.getItem(learned);
-    localStorage.removeItem(manual);
-    localStorage.removeItem(learned);
-    let now = 0;
-    try {
-      const a = startApp(opts);
-      app = a;
-      expect(await a.started).toBe(true);
-      a.setQualityPreset?.('medium', { persist: false });
-      const sinks = vi.spyOn(a.hub, 'addSink');
-      const quality = attachFourTierQuality(a, { storage: null, probeAdapter: async () => null });
-      const stop = applyLowTierDesktopGovernor(a, opts, {
-        ...browserTierEnv('', new Set(), opts),
-        now: () => now,
-      });
-      const emit = (record: ObsRecord) => {
-        for (const [sink] of sinks.mock.calls) sink.write([record], a.hub.ctx);
+  it.each(['downshift', 'legacy', 'choice', 'learned', 'both'])(
+    'keeps the governed Low DPR through AMD detection and any Medium retry (%s)',
+    async (source) => {
+      const e = env(makeProtocolWorkers());
+      const opts: AppOptions = {
+        ...e,
+        location: { pathname: '/r/amber-hollow', search: '', hash: '' },
+        enableSmartQualityDefault: true,
+        hasWebGPU: true,
+        telemetry: false,
+        genWorkers: 1,
       };
-      const overload = (tier: string, budgetMs: number) => {
-        now += 1200;
-        emit({
-          k: 'event',
-          th: 'render',
-          n: 'render.tier-heavy',
-          t: now,
-          d: { tier, scale: 0.6, gpuMs: 24, statMs: 24, budgetMs, usesGpuTime: true, streak: 2 },
-        });
-      };
-      const sizes = () =>
-        e.sent.filter((s) => s.kind === 'render' && s.msg.type === 'resize').map((s) => s.msg.dpr);
+      const manual = 'arcward.quality-preset.v1';
+      const learned = 'arcward.quality-learned.v1';
+      const keys = [manual, learned, OFFER_STORAGE_KEY];
+      const previous = keys.map((key) => localStorage.getItem(key));
+      localStorage.removeItem(OFFER_STORAGE_KEY);
+      localStorage.removeItem(manual);
+      localStorage.removeItem(learned);
+      let now = 0;
       try {
-        overload('medium', 10);
-        overload('low', 8);
-        expect(sizes().at(-1)).toBe(0.8);
-        for (let i = 0; i < TRIAL_WINDOWS; i++) {
-          now += 5000;
-          emit({
-            k: 'hist',
-            th: 'render',
-            n: 'render.interval',
-            t: now,
-            count: 300,
-            p50: 16.7,
-            p95: 16.7,
-            p99: 16.7,
-            max: 16.7,
-          });
+        const hasHint = source === 'learned' || source === 'both';
+        if (hasHint)
+          localStorage.setItem(
+            learned,
+            JSON.stringify({ preset: 'low', dpr: 0.8, at: Date.now() }),
+          );
+        if (source === 'legacy' || source === 'choice' || source === 'both') {
+          saveOfferMemory(localStorage, 'low', source === 'legacy' ? 1000 : Date.now());
         }
-        expect(a.qualityPreset).toBe('medium');
-        expect(sizes().at(-1)).toBe(Math.min(devicePixelRatio, 1.5));
-        const before = sizes().length;
-        overload('medium', 10);
-        expect(a.qualityPreset).toBe('low');
-        expect(sizes().slice(before)).toEqual([0.8]);
-        expect(a.backingSize.dpr).toBe(0.8);
+        configureOffer(opts, browserOfferEnv(''));
+        const a = startApp(opts);
+        app = a;
+        expect(await a.started).toBe(true);
+        if (source === 'downshift') a.setQualityPreset?.('medium', { persist: false });
+        const sinks = vi.spyOn(a.hub, 'addSink');
+        const quality = attachFourTierQuality(a, {
+          probeAdapter: async () => (source === 'downshift' ? null : { vendor: 'amd' }),
+        });
+        const stop = applyLowTierDesktopGovernor(a, opts, {
+          ...browserTierEnv('', new Set(), opts),
+          now: () => now,
+        });
+        const emit = (record: ObsRecord) => {
+          for (const [sink] of sinks.mock.calls) sink.write([record], a.hub.ctx);
+        };
+        const overload = (tier: string, budgetMs: number) => {
+          now += 1200;
+          emit({
+            k: 'event',
+            th: 'render',
+            n: 'render.tier-heavy',
+            t: now,
+            d: { tier, scale: 0.6, gpuMs: 24, statMs: 24, budgetMs, usesGpuTime: true, streak: 2 },
+          });
+        };
+        const sizes = () =>
+          e.sent
+            .filter((s) => s.kind === 'render' && s.msg.type === 'resize')
+            .map((s) => s.msg.dpr);
+        try {
+          await Promise.resolve();
+          if (source === 'downshift') overload('medium', 10);
+          else {
+            expect(
+              e.sent.find((s) => s.kind === 'render' && s.msg.type === 'init')?.msg,
+            ).toMatchObject({
+              preset: 'low',
+              dpr: hasHint ? 0.8 : Math.min(devicePixelRatio, 1.5),
+            });
+            expect(e.sent.filter((s) => s.msg.type === 'setQuality')).toEqual([]);
+          }
+          if (!hasHint) overload('low', 8);
+          expect(sizes().at(-1)).toBe(0.8);
+          for (let i = 0; i < TRIAL_WINDOWS; i++) {
+            now += 5000;
+            emit({
+              k: 'hist',
+              th: 'render',
+              n: 'render.interval',
+              t: now,
+              count: 300,
+              p50: 16.7,
+              p95: 16.7,
+              p99: 16.7,
+              max: 16.7,
+            });
+          }
+          if (source === 'choice' || hasHint) {
+            expect(a.qualityPreset).toBe('low');
+            expect(JSON.parse(localStorage.getItem(learned) ?? 'null')).toMatchObject({
+              preset: 'low',
+              dpr: 0.8,
+            });
+            return;
+          }
+          expect(a.qualityPreset).toBe('medium');
+          expect(sizes().at(-1)).toBe(Math.min(devicePixelRatio, 1.5));
+          const before = sizes().length;
+          overload('medium', 10);
+          expect(a.qualityPreset).toBe('low');
+          expect(sizes().slice(before)).toEqual([0.8]);
+          expect(a.backingSize.dpr).toBe(0.8);
+        } finally {
+          stop?.();
+          quality.stop();
+          sinks.mockRestore();
+        }
       } finally {
-        stop?.();
-        quality.stop();
-        sinks.mockRestore();
+        keys.forEach((key, i) => {
+          const value = previous[i];
+          if (value == null) localStorage.removeItem(key);
+          else localStorage.setItem(key, value);
+        });
       }
-    } finally {
-      if (previous !== null) localStorage.setItem(manual, previous);
-      if (oldLearned !== null) localStorage.setItem(learned, oldLearned);
-    }
-  });
+    },
+  );
 
   it('reports the governor resize and the restored backing size on a Medium retry', async () => {
     const e = env(makeProtocolWorkers());
