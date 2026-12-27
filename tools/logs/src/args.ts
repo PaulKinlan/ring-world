@@ -54,8 +54,10 @@ export interface LogsArgs {
   markdown: boolean;
   /** `activity` only: append canonical `/w/<ringKey>` URLs & `mcp-explorer` CLI join commands. */
   joinCmd: boolean;
-  /** `slow` only: a frame slower than this is over budget (ms). */
+  /** Default threshold for slow frames and histogram windows (ms). */
   budget: number;
+  lowBudget?: number;
+  highBudget?: number;
   /** `--follow` only: how often to read the database (ms). */
   interval: number;
   help: boolean;
@@ -84,7 +86,7 @@ commands
   reports          browser reports (crash, deprecation, intervention, policy)
   events           obs events (loaf, navigation, ...)
   slow             frames and long animation frames over budget, with their spans
-  frames           frame and timing histograms, summarised per thread and name
+  frames           frame and timing histograms, by platform, hardware threads, quality, thread and name
   phone-report [run-id]
                    the newest (or the named) report from /bench/phone/, as a table
                    to paste into a pull request
@@ -106,7 +108,8 @@ options
   --habitat type   activity: filter by habitat: open | oneill-option-a | oneill-option-b
   --markdown       activity: print a Markdown observatory digest with M3–M6 tables
   --join-cmd       activity: include /w/ URLs & tools/mcp-explorer CLI join commands
-  --budget ms      slow: frame budget (default ${DEFAULT_BUDGET_MS})
+  --budget ms      slow/frames: default budget (default ${DEFAULT_BUDGET_MS})
+                   frames: repeat with low:ms or high:ms to override by quality
   --raw-stack      errors: print the raw stack instead of resolved_stack
   --db file        read this D1 .sqlite file (default: $ARCWARD_LOGS_DB, else the
                    newest one under apps/*/.wrangler or .wrangler)
@@ -266,9 +269,14 @@ export function parseArgs(
       case '--limit':
         args.limit = positiveInt(a, value(a));
         break;
-      case '--budget':
-        args.budget = positiveNumber(a, value(a));
+      case '--budget': {
+        const text = value(a);
+        const tier = /^(low|high|laptop):(.+)$/.exec(text);
+        if (!tier) args.budget = positiveNumber(a, text);
+        else if (tier[1] === 'low') args.lowBudget = positiveNumber(a, tier[2]);
+        else args.highBudget = positiveNumber(a, tier[2]);
         break;
+      }
       case '--interval': {
         const ms = positiveNumber(a, value(a));
         if (ms > MAX_INTERVAL_MS) {
@@ -398,5 +406,11 @@ export function parseArgs(
   }
   if (args.preview && !args.remote) throw new ArgError('--preview needs --remote');
   if (args.remote) args.url = validateRemoteUrl('--url', args.url);
+  if (
+    args.command !== 'frames' &&
+    (args.lowBudget !== undefined || args.highBudget !== undefined)
+  ) {
+    throw new ArgError('--budget: tier overrides require frames');
+  }
   return args;
 }
