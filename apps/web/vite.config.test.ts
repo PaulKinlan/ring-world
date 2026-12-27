@@ -147,6 +147,12 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     );
     expect(mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/skeleton/wire.ts')).toBe(true);
     expect(mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/base-path.ts')).toBe(true);
+    expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/address/src/address.ts')).toBe(true);
+    for (const file of ['daily', 'pool']) {
+      const mod = `/repo/packages/address/src/daily/${file}.ts`;
+      expect(mainOnly.matchesGroup('boot-shell', mod)).toBe(false);
+      expect(mainOnly.matchesGroup('boot-shared', mod)).toBe(true);
+    }
     expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/obs/src/breadcrumbs.ts')).toBe(true);
     expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/obs/src/resource-errors.ts')).toBe(
       true,
