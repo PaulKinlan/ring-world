@@ -132,6 +132,8 @@ export interface AppOptions {
   obsAddressMs?: number;
   /** Override the render quality tier (default: `?q=low|high` or `'high'`). */
   quality?: Quality;
+  /** Origin of a Low start supplied by the lighter graphics offer. */
+  rememberedLow?: 'legacy' | 'choice';
   /** Override the 4-tier quality preset (`?q=low|medium|high|ultra`, #4603). */
   preset?: QualityPreset;
   /** Gates smart first-load GPU default behind `?flags=four-tier-quality` (#4603). */
@@ -201,6 +203,7 @@ export interface App {
   readonly qualityPreset?: QualityPreset;
   /** Device hint used at startup, distinct from an explicit quality pin. */
   readonly learnedQuality?: boolean;
+  readonly rememberedLow?: AppOptions['rememberedLow'];
   /** An explicit preset pick this visit, even if unchanged or storage is unavailable. */
   readonly playerPickedQuality?: boolean;
   readonly learnedDpr?: number;
@@ -458,7 +461,8 @@ export function startApp(opts: AppOptions): App {
   let keptTerrainVersion: 1 | 2 | undefined = explicitTerrainVersion;
   const initialQuality = resolveQualityPresetStart(search, readBrowserSmartQualityEnv(), {
     ...(opts.preset !== undefined ? { override: opts.preset } : {}),
-    ...(opts.quality !== undefined ? { legacyOverride: opts.quality } : {}),
+    ...(opts.quality !== undefined && !opts.rememberedLow ? { legacyOverride: opts.quality } : {}),
+    rememberedLow: opts.rememberedLow !== undefined,
     smartDefaultEnabled: opts.enableSmartQualityDefault === true,
   });
   let keptQuality: QualityPreset | undefined = initialQuality.urlParam;
@@ -595,6 +599,7 @@ export function startApp(opts: AppOptions): App {
     quality: initialQuality.quality as Quality,
     qualityPreset: initialQuality.preset as QualityPreset,
     learnedQuality: initialQuality.reason === 'learned',
+    rememberedLow: opts.rememberedLow,
     playerPickedQuality: false,
     get learnedDpr() {
       return learnedDpr;

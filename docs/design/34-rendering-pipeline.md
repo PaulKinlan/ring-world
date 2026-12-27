@@ -207,7 +207,11 @@ fixed-scale and benchmark runs ignore the hint.
 The page also watches the frame rate itself (task
 `lighter-graphics-offer`, decision `2026-12-10-lighter-graphics-offer`): on `high`, about
 15 s under 45 frames a second shows a small card that offers the laptop tier. The answer is
-remembered, so later visits start where the player chose. `apps/web/src/perf-offer/` holds
+remembered, so later visits start where the player chose. A remembered Low skips adapter
+refinement but can still learn and reuse a Low output DPR. Before 24 December 2026 (#7541),
+automatic downshifts also wrote that answer. Without a saved preset or a learned Low, those
+older entries start Low and can try a higher preset after stable render windows.
+`apps/web/src/perf-offer/` holds
 it; `?flags=no-lighter-graphics-offer` turns it off.
 
 ## GPU budget per frame (proposed)
