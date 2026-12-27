@@ -409,12 +409,16 @@ export function queryFrames(
   const budget = safeBudget(f.budget);
   const limit = safeLimit(f.limit);
   const w = where(f, 'received_at');
+  // Read-only snapshots can predate the nullable batch quality column.
+  const source = db.prepare("SELECT 1 FROM pragma_table_info('hists') WHERE name = 'quality'").get()
+    ? 'hists'
+    : '(SELECT *, NULL AS quality FROM hists)';
   const rows = db
     .prepare(
       'SELECT thread, name, platform, hardwareConcurrency, quality, budget, count(*) AS windows, sum(count) AS samples,' +
         ' sum(p50 * count) / max(sum(count), 1) AS p50, max(p95) AS p95, max(p99) AS p99,' +
         ' max(max) AS max, sum(p95 > budget) AS overBudget' +
-        " FROM (SELECT *, CASE quality WHEN 'low' THEN ? WHEN 'high' THEN ? ELSE ? END AS budget FROM hists)" +
+        ` FROM (SELECT *, CASE quality WHEN 'low' THEN ? WHEN 'high' THEN ? ELSE ? END AS budget FROM ${source})` +
         ` LEFT JOIN session_clients USING(session)${w.sql}` +
         ' GROUP BY thread, name, platform, hardwareConcurrency, quality ORDER BY p95 DESC LIMIT ?',
     )
