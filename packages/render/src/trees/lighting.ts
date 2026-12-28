@@ -139,7 +139,8 @@ fn treeCylinderCamRelPos(ds: f32, du: f32, h: f32, camH: f32, radiusM: f32) -> v
 
 // Interleaved Gradient Noise (Jimenez 2014) in [0, 1).
 fn treeDitherNoise(fragXY: vec2<f32>) -> f32 {
-  let magic = vec3<f32>(0.06711056, 0.00583715, 52.9829189);
+  // Fold component access before Naga specializes pipeline overrides.
+  const magic = vec3<f32>(0.06711056, 0.00583715, 52.9829189);
   return fract(magic.z * fract(dot(floor(fragXY), magic.xy)));
 }
 
