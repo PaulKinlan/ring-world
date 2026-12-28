@@ -134,7 +134,8 @@ fn modelPlace(inst: ModelInstance, position: vec3<f32>, normalOct: vec2<f32>) ->
 
 // Interleaved gradient noise (Jimenez 2014) in [0, 1): the same pattern as the trees' dither.
 fn modelDitherNoise(fragXY: vec2<f32>) -> f32 {
-  let magic = vec3<f32>(0.06711056, 0.00583715, 52.9829189);
+  // Fold component access before Naga specializes pipeline overrides.
+  const magic = vec3<f32>(0.06711056, 0.00583715, 52.9829189);
   return fract(magic.z * fract(dot(floor(fragXY), magic.xy)));
 }
 
