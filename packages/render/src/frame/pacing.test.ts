@@ -78,14 +78,14 @@ describe('FramePacingController (120 Hz pacing, #4574)', () => {
     // Interleave 2 tab pauses (>= 100 ms), 1 corrupt spike (<= 2 ms), and 30 valid 8.33 ms deltas.
     for (let i = 0; i < 30; i++) {
       if (i === 5) {
-        t += 450; // tab pause dropped from median probe
+        t += 450; // tab pause dropped from refresh probe
         expect(pacer.beginRaf(t).draw).toBe(true);
       }
       if (i === 12) {
         t += 0.5; // duplicate/sub-2ms noise ignored
         expect(pacer.beginRaf(t).draw).toBe(true);
       }
-      // Inject 3 slow 16.7 ms jitter frames: median of 30 deltas remains 8.333 ms.
+      // Three missed ticks leave the 8.333 ms cluster intact.
       const delta = i === 3 || i === 14 || i === 25 ? 16.67 : dt120;
       t += delta;
       const step = pacer.beginRaf(t);
