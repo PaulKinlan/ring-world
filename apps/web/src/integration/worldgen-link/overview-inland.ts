@@ -133,17 +133,20 @@ export function createOverviewInlandManager(host: OverviewInlandHost) {
     }
   };
 
-  const checkpoint = (): void => {
+  let writesPending = 0;
+  const checkpoint = (periodic = false): void => {
     const cache = host.opfsCache;
     const wg = host.wgSource.now();
     if (!cache || !wg || !inland || !inlandKey || inland.added.size === checkpointCount) return;
+    // Skip intermediate snapshots during a slow write, but always queue completion and suspend.
+    if ((periodic && writesPending > 0) || !cache.getStats().available) return;
     checkpointCount = inland.added.size;
-    void cache.writeInland(
-      inlandKey,
-      inland.width,
-      inland.height,
-      wg.encodeInland(inland, inlandTotal),
-    );
+    writesPending++;
+    void cache
+      .writeInland(inlandKey, inland.width, inland.height, wg.encodeInland(inland, inlandTotal))
+      .finally(() => {
+        writesPending--;
+      });
   };
 
   const stopInland = (): void => {
@@ -177,7 +180,7 @@ export function createOverviewInlandManager(host: OverviewInlandHost) {
     inlandTimer = null;
     applyDirtyInland(true);
     syncCachedInland();
-    checkpoint();
+    checkpoint(true);
   };
 
   const drainInland = (): void => {

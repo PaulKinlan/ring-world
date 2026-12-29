@@ -20,7 +20,7 @@ import {
   type OpfsDirectoryHandleLike,
   type OpfsFileHandleLike,
 } from './opfs-tile-cache.ts';
-import { lazyRenderWorldgen } from './worldgen-lazy.ts';
+import { lazyRenderWorldgen, renderOverviewSize } from './worldgen-lazy.ts';
 import { encodeInland, restoreInland } from './worldgen-link/inland-checkpoint.ts';
 import { type GenPool, linkWorldgen } from './worldgen-link.ts';
 
@@ -202,8 +202,7 @@ describe('integration/opfs-tile-cache', () => {
     const wg = await lazyRenderWorldgen.load();
     const spec = ringSpecFromName('opfs-arch-small', presets.small).spec;
     const key = ringKey(spec);
-    const width = 4096,
-      height = spec.widthM / spec.radiusM >= 0.03 ? 64 : 32;
+    const [width, height] = renderOverviewSize(spec);
     const water = wg.createOverviewInlandWaterForSpec(spec, width, height);
     const total = wg.overviewProvinceCount(spec);
     for (let i = 1; i < total; i++) water.added.add(wg.overviewProvinceAt(spec, 0, i));
@@ -216,7 +215,7 @@ describe('integration/opfs-tile-cache', () => {
     await cache.writeOverviewBand(key, base);
     const bytes = encodeInland(water, total);
     expect(await cache.writeInland(key, width, height, bytes)).toBe(true);
-    bytes[bytes.length - 1] = 42;
+    bytes[0] = (bytes[0] as number) ^ 1;
     expect(
       restoreInland(wg.createOverviewInlandWaterForSpec(spec, width, height), total, bytes.buffer),
     ).toBe(false);

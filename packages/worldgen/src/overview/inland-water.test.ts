@@ -92,7 +92,8 @@ describe('inland water on the overview', () => {
   it('replays compact replies exactly across overlapping provinces, seam and duplicate jobs', () => {
     const ref = createOverviewInlandWater(ctx, W, H);
     const actual = createOverviewInlandWater(ctx, W, H);
-    for (const n of [net(3, 17.31, -250), net(100, 61.71, -250, -100, 8), net(0, 0, 0, 0, 9)]) {
+    const cells = Math.floor(texelS / 1024) * Math.floor(texelU / 1024);
+    for (const n of [net(3, 17.31, -250), net(cells, 61.71, -250, -100, 8), net(0, 0, 0, 0, 9)]) {
       const data = packOverviewWater(ctx, n, W, H);
       expect(addPackedNetworkToOverview(ctx.spec, actual, data)).toEqual(
         addNetworkToOverview(ctx, ref, n),
@@ -101,8 +102,8 @@ describe('inland water on the overview', () => {
     }
     const a = land();
     const b = land();
-    applyInlandWater(ref, a);
-    applyInlandWater(actual, b);
+    expect(applyInlandWater(ref, a)).toBe(true);
+    expect(applyInlandWater(actual, b)).toBe(true);
     expect(actual).toEqual(ref);
     expect(b).toEqual(a);
   });
