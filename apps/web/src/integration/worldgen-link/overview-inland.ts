@@ -78,6 +78,7 @@ export function createOverviewInlandManager(host: OverviewInlandHost) {
   let inlandStartCol = 0;
   let inlandTotal = 0;
   let inlandNext = 0;
+  let checkpointCount = 0;
   let inlandPending: number[] = [];
   let inlandQueue: ArrayBuffer[] = [];
   let inlandDrainTimer: ReturnType<typeof setTimeout> | null = null;
@@ -132,6 +133,22 @@ export function createOverviewInlandManager(host: OverviewInlandHost) {
     }
   };
 
+  let writesPending = 0;
+  const checkpoint = (periodic = false): void => {
+    const cache = host.opfsCache;
+    const wg = host.wgSource.now();
+    if (!cache || !wg || !inland || !inlandKey || inland.added.size === checkpointCount) return;
+    // Skip intermediate snapshots during a slow write, but always queue completion and suspend.
+    if ((periodic && writesPending > 0) || !cache.getStats().available) return;
+    checkpointCount = inland.added.size;
+    writesPending++;
+    void cache
+      .writeInland(inlandKey, inland.width, inland.height, wg.encodeInland(inland, inlandTotal))
+      .finally(() => {
+        writesPending--;
+      });
+  };
+
   const stopInland = (): void => {
     inlandGen++;
     host.bootTile.clearInlandDefer();
@@ -146,6 +163,8 @@ export function createOverviewInlandManager(host: OverviewInlandHost) {
     // Stamp any already-folded rows into the ring's bands before suspending them in the cache.
     applyDirtyInland(false);
     syncCachedInland();
+    checkpoint();
+    checkpointCount = 0;
     inland = null;
     inlandComplete = false;
     inlandSpec = null;
@@ -161,6 +180,7 @@ export function createOverviewInlandManager(host: OverviewInlandHost) {
     inlandTimer = null;
     applyDirtyInland(true);
     syncCachedInland();
+    checkpoint(true);
   };
 
   const drainInland = (): void => {
@@ -185,11 +205,14 @@ export function createOverviewInlandManager(host: OverviewInlandHost) {
       if (touched) {
         if (touched[0] < inlandDirtyR0) inlandDirtyR0 = touched[0];
         if (touched[1] > inlandDirtyR1) inlandDirtyR1 = touched[1];
+      }
+      if (touched || (host.opfsCache && inland.added.size !== checkpointCount)) {
         inlandTimer ??= setTimeout(flushInland, INLAND_WATER_FLUSH_MS);
       }
       if (!inlandComplete && inland.added.size >= inlandTotal) {
         inlandComplete = true;
         syncCachedInland();
+        checkpoint();
         obs.event('worldgen.overview-inland-water', {
           provinces: inlandTotal,
           ms: Math.round(performance.now() - inlandT0),
@@ -213,7 +236,7 @@ export function createOverviewInlandManager(host: OverviewInlandHost) {
       const priority = INLAND_WATER_PRIORITY + inlandNext;
       inlandNext++;
       if (inland.added.has(provinceId)) continue;
-      const job: GenJob = { kind: 'genWaterNetwork', ringKey: k, provinceId };
+      const job = wg.overviewWaterJob(k, provinceId);
       const { id, result } = pool.submit(job, priority);
       inlandPending.push(id);
       result.then(
@@ -269,20 +292,30 @@ export function createOverviewInlandManager(host: OverviewInlandHost) {
       inlandComplete = true;
       return;
     }
-    const focusS = host.resolveFocusS(s);
-    inland = cached?.inland ?? wg.createOverviewInlandWaterForSpec(s, width, height);
-    inlandComplete = false;
-    inlandSpec = s;
-    inlandKey = k;
-    inlandStartCol = wg.overviewStartColumn(s, focusS);
-    inlandT0 = performance.now();
-    if (cached) cached.inland = inland;
-    if (inland.added.size >= inlandTotal) {
-      inlandComplete = true;
-      syncCachedInland();
-      return;
-    }
-    pumpInland();
+    const begin = (bytes: ArrayBuffer | null): void => {
+      if (gen !== inlandGen || requested !== k) return;
+      inland = cached?.inland ?? wg.createOverviewInlandWaterForSpec(s, width, height);
+      inlandSpec = s;
+      inlandKey = k;
+      inlandStartCol = wg.overviewStartColumn(s, host.resolveFocusS(s));
+      inlandT0 = performance.now();
+      if (cached) cached.inland = inland;
+      if (bytes && wg.restoreInland(inland, inlandTotal, bytes)) {
+        inlandDirtyR0 = 0;
+        inlandDirtyR1 = height;
+        applyDirtyInland(true);
+      }
+      checkpointCount = inland.added.size;
+      if (inland.added.size >= inlandTotal) {
+        inlandComplete = true;
+        syncCachedInland();
+        return;
+      }
+      pumpInland();
+    };
+    if (host.opfsCache && !cached?.inland) {
+      void host.opfsCache.readInland(k, width, height).then(begin, () => begin(null));
+    } else begin(null);
   };
 
   const cancelOverview = (): void => {
@@ -290,8 +323,8 @@ export function createOverviewInlandManager(host: OverviewInlandHost) {
     const pool = host.getPool();
     if (pool) for (const id of pending) pool.cancel(id);
     pending = [];
-    bands = [];
     stopInland();
+    bands = [];
   };
 
   const stopOverview = (): void => {
