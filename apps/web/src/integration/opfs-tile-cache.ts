@@ -68,6 +68,8 @@ export interface OpfsWorldgenCacheStats {
 }
 
 export interface OpfsWorldgenCache {
+  readInland(key: RingKey, width: number, height: number): Promise<ArrayBuffer | null>;
+  writeInland(key: RingKey, width: number, height: number, bytes: Uint8Array): Promise<boolean>;
   readOverviewBand(
     ringKey: RingKey,
     width: number,
@@ -441,7 +443,7 @@ export function createOpfsWorldgenCache(opts: OpfsWorldgenCacheOptions = {}): Op
         const lastAccessMs = Object.hasOwn(item, 'lastAccessMs') ? item.lastAccessMs : undefined;
         if (
           typeof fileName === 'string' &&
-          /^(ov|tl)_[0-9a-f]{16}\.bin$/.test(fileName) &&
+          /^(ov|tl|iw)_[0-9a-f]{16}\.bin$/.test(fileName) &&
           typeof bytes === 'number' &&
           Number.isFinite(bytes) &&
           bytes > 0 &&
@@ -551,7 +553,21 @@ export function createOpfsWorldgenCache(opts: OpfsWorldgenCacheOptions = {}): Op
     }
   };
 
+  const inlandFile = (key: RingKey, width: number, height: number) =>
+    `iw_${hashCacheKey64(`inland-v1|${genVersion}|${key}|${width}x${height}`)}.bin`;
+  // A slow progress write must never close after the finished snapshot.
+  let inlandWrite = Promise.resolve(true);
   return {
+    async readInland(key, width, height) {
+      await inlandWrite;
+      const bytes = await readFileBytes(inlandFile(key, width, height));
+      if (bytes) hits++;
+      return bytes;
+    },
+    writeInland(key, width, height, bytes) {
+      inlandWrite = inlandWrite.then(() => writeFileBytes(inlandFile(key, width, height), bytes));
+      return inlandWrite;
+    },
     async readOverviewBand(ringKey, width, height, rows) {
       const fileName = buildOverviewCacheFileName(genVersion, ringKey, width, height, rows);
       const buf = await readFileBytes(fileName);

@@ -7,7 +7,7 @@ import type {
   RenderPass,
   TileData,
 } from '@arcward/core';
-import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildOverviewCacheFileName,
@@ -20,6 +20,8 @@ import {
   type OpfsDirectoryHandleLike,
   type OpfsFileHandleLike,
 } from './opfs-tile-cache.ts';
+import { lazyRenderWorldgen } from './worldgen-lazy.ts';
+import { encodeInland, restoreInland } from './worldgen-link/inland-checkpoint.ts';
 import { type GenPool, linkWorldgen } from './worldgen-link.ts';
 
 function makeMockOpfs() {
@@ -194,6 +196,81 @@ describe('integration/opfs-tile-cache', () => {
     });
     expect(await throwing.readOverviewBand('r', 8, 16, [0, 8])).toBeNull();
     expect(throwing.getStats().available).toBe(false);
+  });
+
+  it('resumes a partial arch, then restores the finished rivers without any network jobs', async () => {
+    const wg = await lazyRenderWorldgen.load();
+    const spec = ringSpecFromName('opfs-arch-small', presets.small).spec;
+    const key = ringKey(spec);
+    const width = 4096,
+      height = spec.widthM / spec.radiusM >= 0.03 ? 64 : 32;
+    const water = wg.createOverviewInlandWaterForSpec(spec, width, height);
+    const total = wg.overviewProvinceCount(spec);
+    for (let i = 1; i < total; i++) water.added.add(wg.overviewProvinceAt(spec, 0, i));
+    water.coverM2[0] = water.texelS * water.texelU;
+    water.levelM[0] = -90;
+    const opfs = makeMockOpfs();
+    const cache = createOpfsWorldgenCache({ getRoot: opfs.getRoot });
+    const base = makeBand(0, height, width, height);
+    base.albedo[3] = 0;
+    await cache.writeOverviewBand(key, base);
+    const bytes = encodeInland(water, total);
+    expect(await cache.writeInland(key, width, height, bytes)).toBe(true);
+    bytes[bytes.length - 1] = 42;
+    expect(
+      restoreInland(wg.createOverviewInlandWaterForSpec(spec, width, height), total, bytes.buffer),
+    ).toBe(false);
+    const visit = () => {
+      const jobs: GenJob[] = [];
+      const opfsCache = createOpfsWorldgenCache({ getRoot: opfs.getRoot });
+      const pool: GenPool = {
+        submit(job) {
+          jobs.push(job);
+          if (job.kind !== 'genWaterNetwork') throw new Error('unexpected overview miss');
+          const data = new ArrayBuffer(64);
+          const view = new DataView(data);
+          view.setUint8(0, 1);
+          view.setUint32(4, job.provinceId, true);
+          view.setFloat32(24, 1024, true);
+          return {
+            id: jobs.length,
+            result: Promise.resolve({
+              kind: 'waterNetwork',
+              ringKey: key,
+              provinceId: job.provinceId,
+              data,
+              byteLength: data.byteLength,
+            }),
+          };
+        },
+        cancel() {},
+        reprioritise() {},
+        broadcast() {},
+      };
+      const uploads: number[] = [];
+      const link = linkWorldgen({ makePool: () => pool, opfsCache });
+      link.onInit?.({ worldgen: [{}] } as unknown as RenderInit);
+      link.onRing?.(spec);
+      link.onPasses?.(
+        [
+          {
+            name: 'sky',
+            uploadOverview: (b: OverviewData) => uploads.push(b.heights[0] as number),
+          } as unknown as RenderPass,
+        ],
+        spec,
+      );
+      return { link, jobs, uploads, opfsCache };
+    };
+    const resumed = visit();
+    await vi.waitFor(() => expect(resumed.opfsCache.getStats().writes).toBe(1));
+    expect(resumed.jobs).toEqual([wg.overviewWaterJob(key, wg.overviewProvinceAt(spec, 0, 0))]);
+    expect(resumed.uploads.at(-1)).toBe(-90);
+    const warm = visit();
+    await vi.waitFor(() => expect(warm.link.inlandWater.added).toBe(total));
+    expect(warm.jobs).toEqual([]);
+    expect(warm.uploads.at(-1)).toBe(-90);
+    expect((await cache.readOverviewBand(key, width, height, [0, height]))?.heights[0]).toBe(-40);
   });
 
   it('serves overview bands from OPFS across linkWorldgen reloads with zero genOverview jobs', async () => {
