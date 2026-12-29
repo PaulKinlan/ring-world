@@ -1,7 +1,7 @@
 import type { GenJob, RingKey } from '@arcward/core';
 import type { RingContext } from '../context/ring-context.ts';
 import type { WaterNetwork } from '../water/network/tree.ts';
-import { visitWaterOverlaps } from './inland-water.ts';
+import { visitWaterOverlaps } from './visit-water-overlaps.ts';
 import { waterOverlapWriter } from './water-overlaps.ts';
 
 /** Worldgen owns the opaque water reply layout. Only overview callers request the sparse format. */
