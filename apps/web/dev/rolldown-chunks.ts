@@ -394,8 +394,9 @@ const SIM_OPTIN_SHARED_GROUP = {
  */
 const WORKER_WORLDGEN_CORE_SHARED_GROUP = {
   name: 'worldgen-core-shared',
-  // The arch flight's landing search runs in this worker and uses these page helpers.
-  test: /(?:apps[\\/]web[\\/]src[\\/](?:quick-jump[\\/]geometry|world)\.ts$|packages[\\/]worldgen[\\/]src[\\/](?:(?:climate|context|terrain)[\\/]|water[\\/]water-at\.ts$|overview[\\/](?:overview\.ts$|wasm[\\/])|generators[\\/](?:(?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|(?:overview-wasm|wasm)[\\/])))/,
+  // The arch flight's landing search uses these page helpers. Render and generation
+  // workers share the inland overlap math and codec, not the render-side Wasm bytes.
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:quick-jump[\\/]geometry|world)\.ts$|packages[\\/]worldgen[\\/]src[\\/](?:(?:climate|context|terrain)[\\/]|water[\\/]water-at\.ts$|overview[\\/](?:(?:overview|overview-water-job|visit-water-overlaps|water-overlaps|preview[\\/]wasm[\\/]fallback-ts)\.ts$|wasm[\\/])|generators[\\/](?:(?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|(?:overview-wasm|wasm)[\\/])))/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
