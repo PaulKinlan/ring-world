@@ -213,7 +213,7 @@ export function createOverviewInlandManager(host: OverviewInlandHost) {
       const priority = INLAND_WATER_PRIORITY + inlandNext;
       inlandNext++;
       if (inland.added.has(provinceId)) continue;
-      const job: GenJob = { kind: 'genWaterNetwork', ringKey: k, provinceId };
+      const job = wg.overviewWaterJob(k, provinceId);
       const { id, result } = pool.submit(job, priority);
       inlandPending.push(id);
       result.then(

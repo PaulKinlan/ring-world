@@ -2,6 +2,7 @@ import { floorMod, type OverviewData } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
+import { jobHandler } from '../water/job.ts';
 import { generateWaterNetwork } from '../water/network/network.ts';
 import { packNetwork, unpackNetwork } from '../water/network/pack.ts';
 import { CELL_IN, CELL_LAKE, CELL_RIVER, type WaterNetwork } from '../water/network/tree.ts';
@@ -17,6 +18,7 @@ import {
   overviewStartColumn,
 } from './inland-water.ts';
 import { generateOverview, overviewSize } from './overview.ts';
+import { overviewWaterJob, packOverviewWater } from './overview-water-job.ts';
 import { setInlandWaterWasmFallbackForTest } from './preview/wasm/index.ts';
 
 const ctx = ringContext(ringSpecFromName('amber-reach', presets.small).spec);
@@ -87,6 +89,45 @@ function land(): OverviewData {
 }
 
 describe('inland water on the overview', () => {
+  it('replays compact replies exactly across overlapping provinces, seam and duplicate jobs', () => {
+    const ref = createOverviewInlandWater(ctx, W, H);
+    const actual = createOverviewInlandWater(ctx, W, H);
+    for (const n of [net(3, 17.31, -250), net(100, 61.71, -250, -100, 8), net(0, 0, 0, 0, 9)]) {
+      const data = packOverviewWater(ctx, n, W, H);
+      expect(addPackedNetworkToOverview(ctx.spec, actual, data)).toEqual(
+        addNetworkToOverview(ctx, ref, n),
+      );
+      expect(addPackedNetworkToOverview(ctx.spec, actual, data)).toBeNull();
+    }
+    const a = land();
+    const b = land();
+    applyInlandWater(ref, a);
+    applyInlandWater(actual, b);
+    expect(actual).toEqual(ref);
+    expect(b).toEqual(a);
+  });
+
+  it('transfers only overview overlaps for real generation jobs', async () => {
+    const [width, height] = overviewSize(ctx.spec);
+    const ref = createOverviewInlandWater(ctx, width, height);
+    const actual = createOverviewInlandWater(ctx, width, height);
+    let bytes = 0;
+    let full = 0;
+    for (const id of overviewProvinceOrder(ctx, 0).slice(0, 12)) {
+      const n = generateWaterNetwork(ctx, id);
+      full += packNetwork(n).byteLength;
+      const { result, transfer } = await jobHandler.handle(ctx, overviewWaterJob(ctx.ringKey, id));
+      expect(transfer?.[0]).toBe(result.data);
+      bytes += result.data.byteLength;
+      expect(addPackedNetworkToOverview(ctx.spec, actual, result.data)).toEqual(
+        addNetworkToOverview(ctx, ref, n),
+      );
+    }
+    expect(bytes).toBeLessThan(full / 10);
+    expect(actual.coverM2.some((x) => x > 0)).toBe(true);
+    expect(actual.coverM2.buffer).toEqual(ref.coverM2.buffer);
+    expect(actual.levelM.buffer).toEqual(ref.levelM.buffer);
+  });
   it('turns a texel to water once lakes and channels cover half of it', () => {
     const cells = Math.floor(texelS / 1024) * Math.floor(texelU / 1024);
     const w = createOverviewInlandWater(ctx, W, H);

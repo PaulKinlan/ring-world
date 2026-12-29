@@ -17,6 +17,7 @@ export {
   overviewProvinceAt,
   overviewProvinceCount,
   overviewStartColumn,
+  overviewWaterJob,
   ringContext,
   TREE_OF_LIFE_FLAG,
   unpackNetwork,
