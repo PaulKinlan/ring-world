@@ -24,7 +24,47 @@ function runRafFrame(
 }
 
 describe('FramePacingController (120 Hz pacing, #4574)', () => {
-  it('learns display refresh from median of first 30 valid rAF deltas and ignores pauses/outliers', () => {
+  it.each([90, 120, 60])('learns %i Hz through startup stalls and irregular overload', (hz) => {
+    const pacer = new FramePacingController();
+    const events: FramePacingChange[] = [];
+    const tick = 1000 / hz;
+    let t = 0;
+    pacer.beginRaf(t);
+    for (let i = 0; i < 30; i++) {
+      t += (1 + (i % 3)) * tick;
+      runRafFrame(pacer, t, 27, events);
+    }
+    expect(pacer.refreshMs).toBeCloseTo(tick);
+    for (let i = 0; i < 4200; i++) {
+      t += (2 + (i % 7)) * tick;
+      runRafFrame(pacer, t, 27, events);
+    }
+    expect(pacer.refreshMs).toBeCloseTo(tick);
+    expect(pacer.divider).toBe(hz === 60 ? 1 : 2);
+  });
+
+  it('corrects a slow probe from scattered single ticks but ignores isolated short gaps', () => {
+    const pacer = new FramePacingController();
+    let t = 0;
+    const step = (gap: number) => {
+      t += gap;
+      pacer.beginRaf(t);
+    };
+    pacer.beginRaf(t);
+    for (let i = 0; i < 30; i++) step(i < 2 ? 8 : 16);
+    expect(pacer.refreshMs).toBe(16);
+    for (let i = 0; i < 2; i++) step(8);
+    for (let i = 0; i < 30; i++) step(16);
+    for (let i = 0; i < 4; i++) {
+      expect(pacer.refreshMs).toBe(16);
+      step(24);
+      step(8);
+      step(16);
+    }
+    expect(pacer.refreshMs).toBe(8);
+  });
+
+  it('learns display refresh from the first 30 valid rAF deltas and ignores pauses/outliers', () => {
     const events: FramePacingChange[] = [];
     const pacer = new FramePacingController({
       tierGpuBudgetMs: FRAME_BUDGET_MS.gpuHero,
