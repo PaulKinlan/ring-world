@@ -17,7 +17,11 @@ import { checkFabricChanges } from './source.ts';
 import { FABRIC_MAX_MESSAGES_PER_DAY, FABRIC_RETENTION_DAYS, purgeFabric } from './store.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const migration = ['2026-12-26-fabric.sql', '2026-12-26-fabric_changes.sql', '2026-12-30-fabric_quota.sql']
+const migration = [
+  '2026-12-26-fabric.sql',
+  '2026-12-26-fabric_changes.sql',
+  '2026-12-30-fabric_quota.sql',
+]
   .map((name) => readFileSync(join(here, '../../migrations', name), 'utf8'))
   .join('\n');
 const ORIGIN = 'https://arcward.app';
@@ -402,21 +406,30 @@ describe('limits and storage', () => {
     expect(statuses.at(-1)).toBe(429);
 
     const full = setup();
-    await full.post('/_fabric/inbox', 'first');
+    const started = await full.post('/_fabric/inbox', 'first');
     full.sqlite.exec(
-      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${FABRIC_MAX_MESSAGES_PER_DAY})
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${FABRIC_MAX_MESSAGES_PER_DAY - 1})
        INSERT INTO fabric_messages (thread_id, role, body, created_at) SELECT 1, 'sender', 'x', ${NOW} FROM n`,
     );
     expect((await full.post('/_fabric/inbox', 'hi')).status).toBe(429);
+    expect((await full.post(started.headers.get('Location') as string, 'hi')).status).toBe(429);
+    expect((await full.post('/_fabric/pull-requests', 'hi')).status).toBe(201);
     const stored = sqlite.prepare('SELECT * FROM fabric_threads LIMIT 1').get();
     expect(Object.keys(stored ?? {}).filter((k) => /ip|network|player/.test(k))).toEqual([]);
   });
 
   it('holds a rolling network quota across isolates and midnight without charging other senders', async () => {
     const { env, sqlite, db } = setup();
-    const send = (ip: string, now: number) => handleFabric(new Request(ORIGIN + '/_fabric/inbox', {
-      method: 'POST', body: 'hello', headers: { 'CF-Connecting-IP': ip },
-    }), env, { limits: makeFabricLimits(), now: () => now });
+    const send = (ip: string, now: number) =>
+      handleFabric(
+        new Request(`${ORIGIN}/_fabric/inbox`, {
+          method: 'POST',
+          body: 'hello',
+          headers: { 'CF-Connecting-IP': ip },
+        }),
+        env,
+        { limits: makeFabricLimits(), now: () => now },
+      );
     const midnight = Math.floor(NOW / DAY) * DAY;
     for (let i = 0; i < 20; i++) expect((await send('203.0.113.1', midnight - 1)).status).toBe(202);
     expect((await send('::ffff:203.0.113.1', midnight)).status).toBe(429);
@@ -429,6 +442,23 @@ describe('limits and storage', () => {
     expect(sqlite.prepare('SELECT * FROM fabric_quota').all()).toEqual([]);
   });
 
+  it('counts only admitted threads against each hourly site limit', async () => {
+    const { sqlite, call } = setup();
+    sqlite.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<99)
+      INSERT INTO fabric_threads(code,kind,created_at,updated_at) SELECT 's'||i,'suggestion',${NOW},${NOW} FROM n`);
+    const send = (ip: string, path = '/_fabric/pull-requests') =>
+      call(path, {
+        method: 'POST',
+        body: 'hello',
+        headers: { 'CF-Connecting-IP': ip },
+      });
+    for (let i = 0; i < 20; i++) await send('203.0.113.1', '/_fabric/inbox');
+    expect((await send('203.0.113.1')).status).toBe(429);
+    expect((await send('203.0.113.2')).status).toBe(201);
+    expect((await send('203.0.113.2')).status).toBe(429);
+    expect((await send('203.0.113.2', '/_fabric/inbox')).status).toBe(202);
+  });
+
   it('reserves question capacity and recovers unanswered slots without extending retention', async () => {
     const { sqlite, db, post, admin, call } = setup();
     const first = await post('/_fabric/inbox', 'one');
@@ -439,10 +469,21 @@ describe('limits and storage', () => {
       INSERT INTO fabric_messages(thread_id,role,body,created_at) SELECT id,'sender','x',${NOW} FROM fabric_threads WHERE kind='suggestion'`);
     expect((await post('/_fabric/pull-requests', 'another')).status).toBe(429);
     expect((await post('/_fabric/inbox', 'security')).status).toBe(202);
+    const suggest = { method: 'POST', body: 'new' };
+    // Only the open-thread cap still applies after the hour and day windows expire.
+    expect((await call('/_fabric/pull-requests', suggest, NOW + 2 * DAY)).status).toBe(429);
     await purgeFabric(db, NOW + 31 * DAY);
-    expect(sqlite.prepare('SELECT id FROM fabric_threads WHERE status = \'open\'').all()).toEqual([{ id: 2 }]);
-    expect((await call(first.headers.get('Location')!, {}, NOW + 31 * DAY)).status).toBe(200);
-    expect((await call('/_fabric/pull-requests', { method: 'POST', body: 'new' }, NOW + 31 * DAY)).status).toBe(201);
+    expect(sqlite.prepare("SELECT id FROM fabric_threads WHERE status = 'open'").all()).toEqual([
+      { id: 2 },
+    ]);
+    const address = first.headers.get('Location') as string;
+    const closed = await call(address, { headers: { Accept: 'application/json' } }, NOW + 31 * DAY);
+    expect(closed.status).toBe(200);
+    expect(await closed.json()).toMatchObject({ status: 'closed' });
+    expect(
+      (await call('/_fabric/pull-requests', { method: 'POST', body: 'new' }, NOW + 31 * DAY))
+        .status,
+    ).toBe(201);
   });
 
   it('deletes threads untouched for the retention period, with their messages', async () => {
@@ -470,7 +511,12 @@ describe('admin', () => {
     expect((await admin({ closeIds: [1, 3] }, agent)).status).toBe(403);
     expect((await admin({ closeIds: [4, '3'] })).status).toBe(400);
     expect((await admin({ closeIds: [1, 2, 3] })).status).toBe(200);
-    expect(sqlite.prepare('SELECT status FROM fabric_threads ORDER BY id').all().map(r => r.status)).toEqual(['closed', 'accepted', 'closed', 'open']);
+    expect(
+      sqlite
+        .prepare('SELECT status FROM fabric_threads ORDER BY id')
+        .all()
+        .map((r) => r.status),
+    ).toEqual(['closed', 'accepted', 'closed', 'open']);
   });
 
   it('keeps sender-visible changes behind a personal sign-in', async () => {

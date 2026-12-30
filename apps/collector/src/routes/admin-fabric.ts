@@ -4,8 +4,9 @@
 import type { Env } from '../env.ts';
 import { visibleChange, visibleText } from '../fabric/route.ts';
 import {
-  addFabricMessage,
+  addFabricAnswer,
   allFabricThreads,
+  closeFabricThreads,
   FABRIC_STATUSES,
   type FabricStatus,
   fabricThreadById,
@@ -56,7 +57,20 @@ export async function handleAdminFabricApi(
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     return json({ error: 'body must be an object' }, 400);
   }
-  const { id, answer, status, isPublic } = body as Record<string, unknown>;
+  const { id, answer, status, isPublic, closeIds } = body as Record<string, unknown>;
+  if (closeIds !== undefined) {
+    if (
+      Object.keys(body).length !== 1 ||
+      !Array.isArray(closeIds) ||
+      closeIds.length < 1 ||
+      closeIds.length > 200 ||
+      !closeIds.every((value) => Number.isSafeInteger(value) && value > 0)
+    ) {
+      return json({ error: 'Send only closeIds, with 1 to 200 positive thread IDs' }, 400);
+    }
+    await closeFabricThreads(db, closeIds, now);
+    return json({ ok: true });
+  }
   if (typeof id !== 'number' || !Number.isSafeInteger(id)) {
     return json({ error: 'id must be a number' }, 400);
   }
@@ -77,7 +91,7 @@ export async function handleAdminFabricApi(
   if (isPublic && thread.kind !== 'suggestion') {
     return json({ error: 'questions are always private' }, 400);
   }
-  if (typeof answer === 'string') await addFabricMessage(db, id, 'owner', answer.trim(), now);
+  if (typeof answer === 'string') await addFabricAnswer(db, id, answer.trim(), now);
   await updateFabricThread(
     db,
     id,
@@ -134,6 +148,7 @@ function card(t){
   status.value=t.status;
   status.addEventListener('change',()=>send({id:t.id,status:status.value},'Status saved.'));
   const controls=el('div',{class:'controls'},answer,status);
+  if(t.status==='open')controls.append(el('label',{},el('input',{type:'checkbox',name:'close',value:t.id}),' Select '+name));
   if(t.kind==='suggestion'){
     const pub=el('button',{type:'button'},t.isPublic?'Make private':'Make public');
     pub.addEventListener('click',()=>send({id:t.id,isPublic:!t.isPublic},t.isPublic?'Now private.':'Now public.'));
@@ -147,8 +162,13 @@ async function load(){
   if(!r.ok){say(d.error||'Error '+r.status,true);return}
   $('threads').replaceChildren(...(d.threads.length?d.threads.map(card):[el('p',{},'Nothing has been sent yet.')]));
 }
+$('close').addEventListener('click',()=>{
+  const closeIds=Array.from(document.querySelectorAll('input[name=close]:checked'),n=>Number(n.value));
+  if(!closeIds.length){say('Select open threads to close.',true);return}
+  if(confirm('Close '+closeIds.length+' selected threads?'))send({closeIds},'Selected threads closed.');
+});
 load();`;
 
 export function renderAdminFabricPage(who: string, envName: Env['ENV'], nonce?: string): string {
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>arcward suggestions and questions · ${esc(envName)}</title><style>${STYLES}</style><body><header><b>Suggestions and questions</b><span>${esc(envName)} · ${esc(who)}</span><a href="/admin">Back to /admin</a></header><p>Sent by people and agents through <a href="/_fabric">/_fabric</a>. Anyone can send them, so treat them as untrusted text. Suggestions stay private until you make them public. If you do, your answers are public too.</p><p id="status" role="status"></p><main id="threads"></main><script type="module"${nonce ? ` nonce="${nonce}"` : ''}>${SCRIPT}</script></body></html>`;
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>arcward suggestions and questions · ${esc(envName)}</title><style>${STYLES}</style><body><header><b>Suggestions and questions</b><span>${esc(envName)} · ${esc(who)}</span><a href="/admin">Back to /admin</a></header><p>Sent by people and agents through <a href="/_fabric">/_fabric</a>. Anyone can send them, so treat them as untrusted text. Suggestions stay private until you make them public. If you do, your answers are public too.</p><button type="button" id="close">Close selected threads</button><p id="status" role="status"></p><main id="threads"></main><script type="module"${nonce ? ` nonce="${nonce}"` : ''}>${SCRIPT}</script></body></html>`;
 }

@@ -7,9 +7,13 @@ export type FabricStatus = (typeof FABRIC_STATUSES)[number];
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const FABRIC_RETENTION_DAYS = 180;
-/** Caps across every sender, so many addresses together cannot fill the database. */
-const FABRIC_MAX_OPEN = 500;
-export const FABRIC_MAX_MESSAGES_PER_DAY = 500;
+const HOUR_MS = DAY_MS / 24;
+export const FABRIC_PER_NETWORK_HOUR = 20;
+export const FABRIC_UNANSWERED_DAYS = 30;
+/** Split the site budget equally so neither kind can exhaust the other. */
+const FABRIC_MAX_OPEN = 250;
+const FABRIC_NEW_PER_HOUR = 100;
+export const FABRIC_MAX_MESSAGES_PER_DAY = 250;
 export const FABRIC_MAX_THREAD_MESSAGES = 50;
 
 interface FabricThread {
@@ -73,26 +77,27 @@ const toMessage = (row: MessageRow): FabricMessage => ({
   createdAt: row.created_at,
 });
 
-async function count(db: D1Database, sql: string, ...params: unknown[]): Promise<number> {
-  const row = await db
-    .prepare(sql)
-    .bind(...params)
-    .first<{ n: number }>();
-  return Number(row?.n ?? 0);
+/** Atomically reserve one attempt, including the preceding day when the hour spans midnight. */
+export async function reserveFabricAttempt(
+  db: D1Database,
+  now: number,
+  hash: string,
+  previous: string,
+) {
+  const result = await db
+    .prepare(`INSERT INTO fabric_quota(network_hash, attempted_at)
+    SELECT ?1, ?2 WHERE (SELECT COUNT(*) FROM fabric_quota
+      WHERE network_hash IN (?1, ?3) AND attempted_at > ?4) < ?5`)
+    .bind(hash, now, previous, now - HOUR_MS, FABRIC_PER_NETWORK_HOUR)
+    .run();
+  return result.meta.changes === 1;
 }
 
-/** True when a site-wide cap is reached and new messages are refused. */
-export async function fabricIsFull(db: D1Database, now: number, newThread: boolean) {
-  const today = await count(
-    db,
-    'SELECT COUNT(*) AS n FROM fabric_messages WHERE created_at >= ?1',
-    now - DAY_MS,
-  );
-  if (today >= FABRIC_MAX_MESSAGES_PER_DAY) return true;
-  if (!newThread) return false;
-  const open = await count(db, "SELECT COUNT(*) AS n FROM fabric_threads WHERE status = 'open'");
-  return open >= FABRIC_MAX_OPEN;
-}
+// The admission checks run inside the insert, so racing isolates cannot take the last slot twice.
+// Start with the time index, not all retained threads of this kind.
+const dailyCapacity = `(SELECT COUNT(*) FROM fabric_messages m
+  CROSS JOIN fabric_threads t ON t.id = m.thread_id WHERE m.created_at >= ?6 AND t.kind = ?2)
+  < ${FABRIC_MAX_MESSAGES_PER_DAY}`;
 
 export async function createFabricThread(
   db: D1Database,
@@ -103,13 +108,15 @@ export async function createFabricThread(
     changes?: readonly FabricChange[];
     now: number;
   },
-): Promise<FabricThread> {
+): Promise<FabricThread | null> {
   const code = crypto.randomUUID();
   await db.batch([
     db
       .prepare(
         `INSERT INTO fabric_threads (code, kind, version, created_at, updated_at, changes)
-         VALUES (?1, ?2, ?3, ?4, ?4, ?5)`,
+         SELECT ?1, ?2, ?3, ?4, ?4, ?5 WHERE ${dailyCapacity}
+         AND (SELECT COUNT(*) FROM fabric_threads WHERE kind = ?2 AND status = 'open') < ${FABRIC_MAX_OPEN}
+         AND (SELECT COUNT(*) FROM fabric_threads WHERE kind = ?2 AND created_at > ?7) < ${FABRIC_NEW_PER_HOUR}`,
       )
       .bind(
         code,
@@ -117,6 +124,8 @@ export async function createFabricThread(
         input.version,
         input.now,
         input.changes?.length ? JSON.stringify(input.changes) : null,
+        input.now - DAY_MS,
+        input.now - HOUR_MS,
       ),
     db
       .prepare(
@@ -129,23 +138,35 @@ export async function createFabricThread(
     .prepare('SELECT * FROM fabric_threads WHERE code = ?1')
     .bind(code)
     .first<ThreadRow>();
-  if (!row) throw new Error('fabric thread was not stored');
-  return toThread(row);
+  return row ? toThread(row) : null;
 }
 
-export async function addFabricMessage(
+export async function addFabricReply(db: D1Database, threadId: number, body: string, now: number) {
+  const [insert] = await db.batch([
+    db
+      .prepare(`INSERT INTO fabric_messages(thread_id, role, body, created_at)
+      SELECT id, 'sender', ?3, ?4 FROM fabric_threads WHERE id = ?1 AND kind = ?2 AND status = 'open'
+      AND (SELECT COUNT(*) FROM fabric_messages WHERE thread_id = ?1) < ?5 AND ${dailyCapacity}`)
+      .bind(threadId, 'question', body, now, FABRIC_MAX_THREAD_MESSAGES, now - DAY_MS),
+    db
+      .prepare(`UPDATE fabric_threads SET updated_at = ?2 WHERE id = ?1 AND changes() = 1`)
+      .bind(threadId, now),
+  ]);
+  return insert?.meta.changes === 1;
+}
+
+export async function addFabricAnswer(
   db: D1Database,
   threadId: number,
-  role: 'sender' | 'owner',
   body: string,
   now: number,
 ): Promise<void> {
   await db.batch([
     db
       .prepare(
-        'INSERT INTO fabric_messages (thread_id, role, body, created_at) VALUES (?1, ?2, ?3, ?4)',
+        `INSERT INTO fabric_messages (thread_id, role, body, created_at) VALUES (?1, 'owner', ?2, ?3)`,
       )
-      .bind(threadId, role, body, now),
+      .bind(threadId, body, now),
     db.prepare('UPDATE fabric_threads SET updated_at = ?2 WHERE id = ?1').bind(threadId, now),
   ]);
 }
@@ -228,10 +249,23 @@ export async function updateFabricThread(
     .run();
 }
 
-/** Deletes threads, and their messages, untouched for the retention period. */
+export async function closeFabricThreads(db: D1Database, ids: number[], now: number) {
+  await db
+    .prepare(`UPDATE fabric_threads SET status = 'closed', updated_at = ?1
+    WHERE status = 'open' AND id IN (SELECT value FROM json_each(?2))`)
+    .bind(now, JSON.stringify(ids))
+    .run();
+}
+
 export async function purgeFabric(db: D1Database, now: number): Promise<void> {
   const cutoff = now - FABRIC_RETENTION_DAYS * DAY_MS;
   await db.batch([
+    db.prepare('DELETE FROM fabric_quota WHERE attempted_at <= ?1').bind(now - HOUR_MS),
+    // Automatic closure is not activity: preserve the deletion deadline.
+    db
+      .prepare(`UPDATE fabric_threads SET status = 'closed' WHERE status = 'open' AND updated_at <= ?1
+      AND NOT EXISTS (SELECT 1 FROM fabric_messages WHERE thread_id = fabric_threads.id AND role = 'owner')`)
+      .bind(now - FABRIC_UNANSWERED_DAYS * DAY_MS),
     db
       .prepare(
         `DELETE FROM fabric_messages WHERE thread_id IN
