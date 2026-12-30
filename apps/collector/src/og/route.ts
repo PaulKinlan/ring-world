@@ -2,10 +2,17 @@
 import type { Env } from '../env.ts';
 import { getEdgeCache, matchEdgeCacheResponse, putEdgeCacheResponse } from '../lib/edge-cache.ts';
 import { isHiddenRingName, moderationDb } from '../lib/hidden-names.ts';
+import {
+  checkDualRateLimit,
+  clientIpRateKey,
+  RateLimiter,
+  tokenBucketQuota,
+} from '../lib/rate-limit.ts';
 import { type OgRenderParams, parseCardParams, renderOgCardPng } from './render-png.ts';
 
 export const OG_CARD_ENDPOINT = '/_/og/card.png';
 
+const cardRenders = new RateLimiter(60, 1);
 const CARD_CACHE_CONTROL = 'public, max-age=86400, immutable';
 
 /** Canonical cache-key URL built strictly from sanitized `OgRenderParams` (ignores tracking params & query order). */
@@ -30,7 +37,7 @@ export function canonicalOgCardUrl(origin: string, params: OgRenderParams): stri
 /** Handles `GET` and `HEAD` requests to `/_/og/card.png` with canonical edge caching and strict 405 checks. */
 export async function handleOgCard(
   request: Request,
-  env?: Partial<Pick<Env, 'WORLD_DB' | 'OBS_DB'>> | null,
+  env?: Partial<Pick<Env, 'WORLD_DB' | 'OBS_DB' | 'RL_MCP_READ_IP'>> | null,
 ): Promise<Response> {
   if (!request || typeof request.url !== 'string') {
     return new Response(JSON.stringify({ error: 'invalid request' }), {
@@ -73,6 +80,17 @@ export async function handleOgCard(
   const cached = await matchEdgeCacheResponse(cache, cacheKey, request);
   if (cached) return cached;
 
+  const ip = clientIpRateKey(request);
+  const quota = await checkDualRateLimit({
+    ipMemory: tokenBucketQuota(cardRenders, ip, Date.now()),
+    ipBinding: { binding: env?.RL_MCP_READ_IP, key: `og-card:${ip}` },
+  });
+  if (!quota.allowed) {
+    return new Response(null, {
+      status: 429,
+      headers: { 'Retry-After': '60', 'Cache-Control': 'no-store' },
+    });
+  }
   const png = await renderOgCardPng(params);
 
   const headers = {

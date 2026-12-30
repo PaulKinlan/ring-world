@@ -6,13 +6,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { writeFabricSource } from '../../scripts/fabric-source.mjs';
 import type { Env } from '../env.ts';
 import { withHeaders } from '../headers.ts';
 import { route } from '../router.ts';
 import { handleAdminFabricApi, renderAdminFabricPage } from '../routes/admin-fabric.ts';
 import { FABRIC_MAX_BODY_BYTES, handleFabric, makeFabricLimits, visibleText } from './route.ts';
+import { checkFabricChanges } from './source.ts';
 import { FABRIC_MAX_MESSAGES_PER_DAY, FABRIC_RETENTION_DAYS, purgeFabric } from './store.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -245,6 +246,44 @@ describe('source', () => {
     expect(raw.status).toBe(404);
   });
 
+  it('reuses unpacked text across live and pinned paths without mixing files', async () => {
+    const { ASSETS } = publish();
+    const fetch = vi.spyOn(ASSETS, 'fetch');
+    const { call } = setup(ASSETS);
+    const store = new Map<string, Response>();
+    vi.stubGlobal('caches', {
+      default: {
+        match: async (key: Request) => store.get(key.url)?.clone(),
+        put: async (key: Request, value: Response) => store.set(key.url, value),
+      },
+    });
+    try {
+      const text = await (await call('/_fabric/source/live/README.md')).text();
+      expect(text).toContain('# Rings');
+      fetch.mockClear();
+      expect(await (await call(`/_fabric/source/${COMMIT}/README.md`)).text()).toBe(text);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(await (await call('/_fabric/source/live/src/a%20b.ts')).text()).toContain('snow');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('bounds distinct snapshot reads, not repeated edits or new files', async () => {
+    const read = vi.fn(async () => 'before');
+    const check = (paths: string[]) =>
+      checkFabricChanges(
+        paths.map((path) => ({ path, new: 'after' })),
+        (path) => path !== 'new',
+        read,
+      );
+    expect((await check(['a', 'a', 'b', 'c', 'd', 'new'])).ok).toBe(true);
+    expect(read).toHaveBeenCalledTimes(4);
+    read.mockClear();
+    expect(await check(['a', 'b', 'c', 'd', 'e'])).toMatchObject({ ok: false, status: 400 });
+    expect(read.mock.calls.length).toBeLessThanOrEqual(4);
+  });
+
   it('checks proposed edits against the live files before storing them', async () => {
     const { call, post, admin } = setup(publish().ASSETS);
     const send = (changes: unknown, base?: string) =>
@@ -273,10 +312,20 @@ describe('source', () => {
   it('hands out a script that rebuilds the published files', async () => {
     const { ASSETS, root } = publish();
     const { env } = setup(ASSETS);
+    const limits = makeFabricLimits();
+    let reads = 0;
+    const limitedEnv = {
+      ...env,
+      RL_MCP_READ_IP: {
+        async limit() {
+          return { success: ++reads <= 120 };
+        },
+      },
+    };
     const server = createServer(async (req, res) => {
       const url = `http://${req.headers.host}${req.url}`;
       const answer = req.url?.startsWith('/_fabric')
-        ? await handleFabric(new Request(url), env)
+        ? await handleFabric(new Request(url), limitedEnv, { limits, now: () => NOW })
         : await ASSETS.fetch(new Request(url));
       res.writeHead(answer.status);
       res.end(Buffer.from(await answer.arrayBuffer()));
@@ -290,6 +339,7 @@ describe('source', () => {
       const target = join(root, 'dist/copy');
       const child = spawn(process.execPath, [join(root, 'dist/copy.mjs'), target]);
       expect(await new Promise((done) => child.on('close', done))).toBe(0);
+      expect(reads).toBe(67); // instructions, script, manifest and 64 bundles
       for (const path of ['README.md', 'src/a b.ts', 'src/code.wasm', 'assets/m.glb']) {
         expect(readFileSync(join(target, path))).toEqual(readFileSync(join(root, path)));
       }
