@@ -422,6 +422,21 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
         );
         expect(bRes.status).toBe(429);
 
+        // Both sessions hit the same denied /48 even across different IPv6 subnets.
+        const network = makeSpyEnv(db, { denyTelIp: 'obs:ip:ip:2001:db8:7' });
+        for (const [session, ip] of [['sess-a', '2001:db8:7::1'], ['sess-b', '2001:db8:7:2::3']] as const) {
+          const response = await handleObs(
+            new Request('https://arcward.app/_/obs', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+              body: JSON.stringify(batch([{ k: 'count', n: 'c', th: 'main', t: 1, v: 1 }], session)),
+            }),
+            network.env,
+          );
+          expect(response.status).toBe(429);
+        }
+        expect(network.rlTelIp.calls).toEqual(['obs:ip:ip:2001:db8:7', 'obs:ip:ip:2001:db8:7']);
+
         // Blocked identity returns 429
         const blockedId = makeSpyEnv(db, { denyTelId: 'obs:id:noisy-sess' });
         const idRes = await handleObs(
