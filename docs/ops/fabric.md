@@ -46,6 +46,15 @@ signed-in person can send it from `/admin/fabric`, change status or publish a su
 
 ## Limits
 
-20 messages an hour from one network address, 200 new threads an hour in one isolate, and the shared
-rate limit bindings. Across everyone, 500 messages a day and 500 open threads: past that, senders
-get 429, so close threads that are finished. Threads are deleted 180 days after their last activity.
+After the in-memory filters and Workers bindings, D1 admits up to 20 write attempts per network
+in a rolling hour across all isolates. Apply `2026-12-30-fabric_quota.sql` to the world database
+and configure `IDENTITY_SECRET` before enabling writes. The separate quota table holds only the
+time and a daily keyed hash of the shared network key. The first hour of a UTC day also checks
+yesterday's hash. Hourly cleanup removes expired attempts.
+
+Questions and suggestions each have 100 new threads per rolling hour, 250 messages per rolling
+day and 250 open threads. Only stored rows count towards these budgets. A limit returns 429.
+Select open threads in `/admin/fabric` and choose **Close selected threads** to free slots in bulk
+(`POST /admin/api/fabric` with `{"closeIds":[1,2]}`, up to 200 IDs, personal sign-in only).
+Hourly cleanup closes threads with no owner reply after 30 inactive days, without changing the
+180-day deletion deadline. A closed conversation returns 200 and no longer asks senders to poll.
