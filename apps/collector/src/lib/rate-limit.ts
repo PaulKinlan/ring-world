@@ -20,8 +20,10 @@ export function sanitizeRateLimitKey(raw: string, fallback = 'anonymous'): strin
 export function extractClientIp(request: Request): string | null {
   const raw = request.headers?.get('CF-Connecting-IP');
   if (typeof raw !== 'string') return null;
-  const ip = raw.trim();
-  return ip.length > 0 && ip.length <= MAX_CLIENT_IP_LEN ? ip : null;
+  if (raw.length > MAX_CLIENT_IP_LEN) return null;
+  // Trim boundary controls without joining digits across malformed interior bytes.
+  const ip = raw.replace(/^[\s\x7f]+|[\s\x7f]+$/g, '');
+  return ip || null;
 }
 
 /** One bucket per IPv4 address or IPv6 /48, with a shared anonymous fallback. */
