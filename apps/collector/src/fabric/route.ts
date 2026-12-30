@@ -55,6 +55,7 @@ interface FabricLimits {
   readonly thread: HourlyQuotaLimiter;
   readonly newThreads: HourlyQuotaLimiter;
   readonly reads: RateLimiter;
+  readonly forks: RateLimiter;
 }
 
 export function makeFabricLimits(): FabricLimits {
@@ -63,6 +64,8 @@ export function makeFabricLimits(): FabricLimits {
     thread: new HourlyQuotaLimiter(PER_IP_HOUR, PER_IP_HOUR),
     newThreads: new HourlyQuotaLimiter(NEW_THREADS_PER_HOUR, NEW_THREADS_PER_HOUR),
     reads: new RateLimiter(60, 1),
+    // One copy fetches instructions, script, manifest and 64 bundles.
+    forks: new RateLimiter(80, 1),
   };
 }
 
@@ -174,15 +177,23 @@ async function limited(
   return !outcome.allowed;
 }
 
-async function readLimitReached(request: Request, env: Env, limits: FabricLimits, now: number) {
+async function readLimitReached(
+  request: Request,
+  env: Env,
+  limits: FabricLimits,
+  now: number,
+  kind: 'read' | 'fork' = 'read',
+) {
   const ipKey = clientIpRateKey(request);
   const outcome = await checkDualRateLimit({
-    ipMemory: tokenBucketQuota(limits.reads, ipKey, now),
-    ipBinding: { binding: env.RL_MCP_READ_IP, key: `fabric-read:${ipKey}` },
+    ipMemory: tokenBucketQuota(kind === 'fork' ? limits.forks : limits.reads, ipKey, now),
+    ipBinding: { binding: env.RL_MCP_READ_IP, key: `fabric-${kind}:${ipKey}` },
   });
   return !outcome.allowed;
 }
 
+const tooManyReads = () =>
+  fail(429, 'Too many requests. Try again later.', { 'Retry-After': '60' });
 const tooMany = () => fail(429, 'Too many requests. Try again later.', { 'Retry-After': '3600' });
 
 async function readWords(
@@ -416,6 +427,7 @@ interface Context {
 async function handleSource(ctx: Context, rest: string[]): Promise<Response> {
   const { request, env } = ctx;
   if (request.method === 'POST') return notAllowed('GET, HEAD, OPTIONS');
+  if (await readLimitReached(request, env, ctx.limits, ctx.now)) return tooManyReads();
   const manifest = await fabricManifest(request, env);
   const [version, ...segments] = rest;
   if (!manifest || (version !== 'live' && version !== manifest.version)) return notFound();
@@ -436,6 +448,7 @@ function decodeSegment(segment: string): string {
 async function handleFork(ctx: Context, rest: string[]): Promise<Response> {
   const { request, env, origin } = ctx;
   if (request.method === 'POST') return notAllowed('GET, HEAD, OPTIONS');
+  if (await readLimitReached(request, env, ctx.limits, ctx.now, 'fork')) return tooManyReads();
   const manifest = await fabricManifest(request, env);
   if (!manifest) return notFound();
   const [name, index] = rest;

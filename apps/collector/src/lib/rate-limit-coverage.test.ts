@@ -265,6 +265,8 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
       expect(pv).toBeDefined();
       if (!pv) continue;
       expect(p.simple.limit).toBeGreaterThan(0);
+      // A cold fork includes instructions, script, manifest and every bundle.
+      if (p.name === 'RL_MCP_READ_IP') expect(p.simple.limit).toBeGreaterThanOrEqual(67);
       expect([10, 60]).toContain(p.simple.period);
       expect(pv.simple).toEqual(p.simple);
       expect(p.namespace_id).toMatch(/^[1-9]\d*$/);

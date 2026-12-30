@@ -1,8 +1,10 @@
 // Reads the source snapshot written by scripts/fabric-source.mjs, and checks proposed edits against it.
 import type { Env } from '../env.ts';
+import { getEdgeCache, matchEdgeCacheResponse, putEdgeCacheResponse } from '../lib/edge-cache.ts';
 
 const SOURCE_DIR = '/__fabric/';
 const FABRIC_MAX_CHANGES = 50;
+const MAX_SNAPSHOT_READS = 4;
 const PATH_SEGMENT_RE = /^(?!\.{1,2}$)[A-Za-z0-9._@+-]+$/;
 
 interface FabricManifest {
@@ -53,12 +55,29 @@ export async function fabricFile(
   path: string,
 ): Promise<string | null> {
   if (!Object.hasOwn(manifest.files, path)) return null;
+  const cache = getEdgeCache();
+  const url = new URL(`${SOURCE_DIR}text`, request.url);
+  url.search = new URLSearchParams({ version: manifest.version, path }).toString();
+  const key = new Request(url);
+  // Always read the full file, including for HEAD and suggestion validation.
+  const hit = await matchEdgeCacheResponse(cache, key, key);
+  if (hit) return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await hit.arrayBuffer());
   const packed = await fabricBundle(request, env, bundleOf(path, manifest.bundles));
   if (!packed) return null;
   const json = new Response(packed).body?.pipeThrough(new DecompressionStream('gzip'));
   const bundle = (await new Response(json).json()) as Record<string, BundleEntry>;
   const entry = Object.hasOwn(bundle, path) ? bundle[path] : undefined;
-  return entry && 'text' in entry ? entry.text : null;
+  if (!entry || !('text' in entry)) return null;
+  if (cache) {
+    await putEdgeCacheResponse(
+      cache,
+      key,
+      new Response(entry.text, {
+        headers: { 'Cache-Control': 'public, max-age=86400, immutable' },
+      }),
+    );
+  }
+  return entry.text;
 }
 
 export interface FabricChange {
@@ -80,6 +99,7 @@ export async function checkFabricChanges(
   const bad = (error: string, status = 422) => ({ ok: false as const, status, error });
   if (raw.length > FABRIC_MAX_CHANGES)
     return bad(`Send at most ${FABRIC_MAX_CHANGES} changes`, 400);
+  let reads = 0;
   const current = new Map<string, string | null>();
   const changes: FabricChange[] = [];
   for (const item of raw) {
@@ -95,8 +115,12 @@ export async function checkFabricChanges(
       return bad(`${path}: "old" must be text, and "new" must be text or null`, 400);
     }
     if (!current.has(path)) {
-      const text = exists(path) ? await read(path) : null;
-      if (exists(path) && text === null) return bad(`${path}: could not be read just now`, 503);
+      const existing = exists(path);
+      if (existing && ++reads > MAX_SNAPSHOT_READS) {
+        return bad(`Change at most ${MAX_SNAPSHOT_READS} existing files`, 400);
+      }
+      const text = existing ? await read(path) : null;
+      if (existing && text === null) return bad(`${path}: could not be read just now`, 503);
       current.set(path, text);
     }
     const before = current.get(path) ?? null;
