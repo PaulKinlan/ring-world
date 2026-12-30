@@ -14,8 +14,8 @@ export interface InteriorBounds {
 }
 
 function limit(sizeM: number): number {
-  return Number.isFinite(sizeM) && sizeM > INTERIOR_CLEARANCE_M
-    ? sizeM - INTERIOR_CLEARANCE_M
+  return Number.isFinite(sizeM)
+    ? Math.max(0, sizeM - INTERIOR_CLEARANCE_M)
     : Number.POSITIVE_INFINITY;
 }
 

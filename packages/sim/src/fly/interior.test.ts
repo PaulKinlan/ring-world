@@ -41,6 +41,8 @@ describe('closed cylinder interior bounds', () => {
     const out = { maxAbsU: 0, maxH: 0 };
     expect(interiorBoundsInto(cylinder, out)).toEqual({ maxAbsU, maxH });
     expect(interiorBoundsInto(open, out)).toEqual({ maxAbsU: Infinity, maxH: Infinity });
+    const tiny: RingSpec = { ...cylinder, radiusM: 1, widthM: 2 };
+    expect(interiorBoundsInto(tiny, out)).toEqual({ maxAbsU: 0, maxH: 0 });
   });
 
   it('cuts a step at the bound and never pulls in a view that starts beyond it', () => {
@@ -76,6 +78,30 @@ describe('closed cylinder interior bounds', () => {
       world.fly.speedLog10 = MAX_SPEED_LOG10;
       for (let i = 0; i < 60; i++) stepWorld(world, systems, input({ moveY: 1 }), consumed);
       expect(world.view.pos.u).toBeGreaterThan(open.widthM);
+    });
+
+    it(`never pulls in a view left outside the bounds with ${flags.join(' + ')}`, () => {
+      const outsideU = maxAbsU + 20;
+      const world = worldAt(cylinder, flags, outsideU, 500, [Math.PI / 2, 0]);
+      world.fly.speedLog10 = 0;
+      for (let i = 0; i < 10; i++) stepWorld(world, systems, input({ moveY: 1 }), consumed);
+      expect(world.view.pos.u).toBeCloseTo(outsideU, 9);
+      for (let i = 0; i < 30; i++) stepWorld(world, systems, input({ moveY: -1 }), consumed);
+      expect(world.view.pos.u).toBeLessThan(outsideU);
+      expect(world.view.pos.u).toBeGreaterThan(maxAbsU);
+
+      const outsideH = maxH + 1;
+      const above = worldAt(cylinder, flags, 0, outsideH, [0, 0]);
+      above.fly.speedLog10 = 0;
+      for (let i = 0; i < 10; i++) {
+        stepWorld(above, systems, input({ buttons: INPUT_BUTTONS.jump }), consumed);
+      }
+      expect(above.view.pos.h).toBeCloseTo(outsideH, 9);
+      for (let i = 0; i < 30; i++) {
+        stepWorld(above, systems, input({ buttons: INPUT_BUTTONS.crouch }), consumed);
+      }
+      expect(above.view.pos.h).toBeLessThan(outsideH);
+      expect(above.view.pos.h).toBeGreaterThan(maxH);
     });
   }
 });

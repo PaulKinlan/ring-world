@@ -267,7 +267,6 @@ export function applyDebugHopOnRun(
         return false;
       }
       const target = wrapPos({ ts0: cur.ts0, s: nextS, u: nextU, h: nextH }, ring.circumferenceM);
-      clampInside(target, bounds);
       const floorH = sampleFlyFloorH(
         getPlayerGround(world, ring),
         target,
@@ -275,6 +274,7 @@ export function applyDebugHopOnRun(
         target.h,
       );
       if (Number.isFinite(floorH) && target.h < floorH) target.h = floorH;
+      clampInside(target, bounds);
       setMode(world, 'fly');
       dryWaterState(getWaterState(world));
       teleport(world, target, look);
@@ -286,7 +286,6 @@ export function applyDebugHopOnRun(
         { ts0: cur.ts0, s: cur.s, u: cur.u, h: hop.altM },
         ring.circumferenceM,
       );
-      clampInside(target, bounds);
       const floorH = sampleFlyFloorH(
         getPlayerGround(world, ring),
         target,
@@ -294,6 +293,7 @@ export function applyDebugHopOnRun(
         target.h,
       );
       if (Number.isFinite(floorH) && target.h < floorH) target.h = floorH;
+      clampInside(target, bounds);
       setMode(world, 'fly');
       dryWaterState(getWaterState(world));
       teleport(world, target, look);
