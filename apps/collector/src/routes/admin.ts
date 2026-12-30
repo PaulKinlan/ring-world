@@ -135,7 +135,7 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
     }
   } else if (pathname === ADMIN_FABRIC_API_PATH) {
     try {
-      res = await handleAdminFabricApi(request, env);
+      res = await handleAdminFabricApi(request, env, who);
     } catch (e) {
       res = json({ error: String(e) }, 500);
     }
