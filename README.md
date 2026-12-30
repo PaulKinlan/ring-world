@@ -56,6 +56,10 @@ see `AGENTS.md`.
 | `assets/` | Concept art, palettes and models, each with its source and prompt or script. |
 | `demos/` | Small self-contained prototypes. Each has its own README saying what it proves. |
 
+## Licence
+
+Apache-2.0: see [`LICENSE`](LICENSE). Asset folders that name their own licence keep it.
+
 ## Commands
 
 ```sh

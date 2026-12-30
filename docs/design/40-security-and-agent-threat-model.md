@@ -25,6 +25,12 @@ two must agree. If they ever differ, the stricter rule wins until Paul decides.
 | The service itself | Cost (D1 writes, Worker CPU), availability, the `arcward.app` origin and its reputation. |
 | The repository and build | Public repo, many agents merging, Cloudflare deploying `main` on every merge. |
 
+Costly public reads need a per-IP limit before the expensive work, including on HEAD.
+Fabric checks before fetching source or fork assets, with a separate fork allowance for
+one full copy. It caches extracted text by snapshot version and path and reads at most
+four distinct existing files per suggestion. Preview cards charge only cache misses,
+before rendering, so cached link previews stay available.
+
 ## 2. Who might attack
 
 1. **Another player** in the same shared world, with an ordinary browser and devtools. The

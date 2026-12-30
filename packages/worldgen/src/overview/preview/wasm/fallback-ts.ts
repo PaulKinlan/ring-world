@@ -14,9 +14,24 @@ const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 export const cellRowBounds: [number, number] = [0, -1];
 
+export type OverlapTarget =
+  | OverviewInlandWater
+  | (Pick<OverviewInlandWater, 'width' | 'height' | 'texelS' | 'texelU'> & {
+      emit(index: number, area: number, level: number): void;
+    });
+
+function overlap(w: OverlapTarget, t: number, area: number, level: number): void {
+  if ('emit' in w) {
+    w.emit(t, area, level);
+    return;
+  }
+  w.coverM2[t] = (w.coverM2[t] as number) + area;
+  if (Number.isFinite(level) && level < (w.levelM[t] as number)) w.levelM[t] = level;
+}
+
 /** Accumulates one water-network cell's overlap against overview texels with 0-ULP parity. */
 export function accumulateCellOverlap(
-  w: OverviewInlandWater,
+  w: OverlapTarget,
   half: number,
   invTexelS: number,
   cellA: number,
@@ -40,8 +55,6 @@ export function accumulateCellOverlap(
   const texelS = w.texelS;
   const texelU = w.texelU;
   const width = w.width;
-  const coverM2 = w.coverM2;
-  const levelM = w.levelM;
   if (ya === yb && xa === xb) {
     const ty0 = ya * texelU - half;
     const du = Math.min(ub, ty0 + texelU) - Math.max(ua, ty0);
@@ -51,8 +64,7 @@ export function accumulateCellOverlap(
     if (ds <= 0) return false;
     const x = xa >= 0 && xa < width ? xa : floorMod(xa, width);
     const t = ya * width + x;
-    coverM2[t] = (coverM2[t] as number) + (areaM2 * ds * du) / cellA;
-    if (Number.isFinite(level) && level < (levelM[t] as number)) levelM[t] = level;
+    overlap(w, t, (areaM2 * ds * du) / cellA, level);
     cellRowBounds[0] = ya;
     cellRowBounds[1] = ya + 1;
     return true;
@@ -70,8 +82,7 @@ export function accumulateCellOverlap(
       if (ds <= 0) continue;
       const x = xu >= 0 && xu < width ? xu : floorMod(xu, width);
       const t = rowBase + x;
-      coverM2[t] = (coverM2[t] as number) + (areaM2 * ds * du) / cellA;
-      if (Number.isFinite(level) && level < (levelM[t] as number)) levelM[t] = level;
+      overlap(w, t, (areaM2 * ds * du) / cellA, level);
       if (y < r0) r0 = y;
       if (y + 1 > r1) r1 = y + 1;
     }

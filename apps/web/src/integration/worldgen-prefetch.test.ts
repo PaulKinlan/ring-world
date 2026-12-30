@@ -80,6 +80,12 @@ function fakeWorldgen(provinceCount = 2): {
       added: new Set<number>(),
     }),
     overviewStartColumn: () => 0,
+    overviewWaterJob: (ringKey: string, provinceId: number) => ({
+      kind: 'genWaterNetwork',
+      ringKey,
+      provinceId,
+      overview: true,
+    }),
     overviewProvinceAt: (_s: RingSpec, _col: number, row: number) => row,
     applyInlandWater: () => false,
     needsWorldGeneratorLoad: () => false,

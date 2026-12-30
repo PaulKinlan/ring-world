@@ -48,10 +48,11 @@ const DEFAULT_WORLD_BOOT_RE = new RegExp(
  * Modules already statically reachable from `index.html` (`main.ts` -> `app.ts` -> `wire.ts` ->
  * `flag-manifest.ts`). Consolidating them into one `boot-shell` chunk eliminates ~30 tiny
  * preloaded fragments without pulling any lazy flag or opt-in module onto the initial preload
- * graph (`#5607`, preserving `#5560` lazy flag splitting).
+ * graph (`#5607`, preserving `#5560` lazy flag splitting). Leave the daily address generator
+ * and pool to the shared chunks used by Ring of the Day.
  */
 const MAIN_BOOT_SHELL_RE =
-  /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|boot-gate|chunk-reload|default-flags|explicit-flag|flag-helpers|flag-manifest|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|trusted-types|wire|worldgen-pool-spawn)\.ts$|flags[\\/](?:(?:input-touch-and-drag-look|keyboard-look|lighter-graphics-offer|mobile-quality-tier|ui-onboarding-and-privacy|walking-skeleton)\.ts$|ui-onboarding-and-privacy[\\/](?:mount|navigation)\.ts$)|workers[\\/](?:render|sim|worldgen)\.ts\?|(?:app|base-path|world|quality|lazy-input|url-sync)\.ts$|ring-real-time[\\/]sim-ring\.ts$|gpu-help[\\/]classify\.ts$|mobile[\\/](?:coarse-pointer|quality[\\/](?:classify-fatal|configure))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$)|packages[\\/](?:content[\\/]src[\\/](?:(?:folder|rings)\.ts$|(?:ring-classes|star-classes)[\\/].+\.json$)|core[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|breadcrumbs|browser-sources|consent|hist|hub|recorder|resource-errors|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|daily[\\/](?:daily|pool)|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|cylinder|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|gamepad)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
+  /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|boot-gate|chunk-reload|default-flags|explicit-flag|flag-helpers|flag-manifest|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|trusted-types|wire|worldgen-pool-spawn)\.ts$|flags[\\/](?:(?:input-touch-and-drag-look|keyboard-look|lighter-graphics-offer|mobile-quality-tier|ui-onboarding-and-privacy|walking-skeleton)\.ts$|ui-onboarding-and-privacy[\\/](?:mount|navigation)\.ts$)|workers[\\/](?:render|sim|worldgen)\.ts\?|(?:app|base-path|world|quality|lazy-input|url-sync)\.ts$|ring-real-time[\\/]sim-ring\.ts$|gpu-help[\\/]classify\.ts$|mobile[\\/](?:coarse-pointer|quality[\\/](?:classify-fatal|configure))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$)|packages[\\/](?:content[\\/]src[\\/](?:(?:folder|rings)\.ts$|(?:ring-classes|star-classes)[\\/].+\.json$)|core[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|breadcrumbs|browser-sources|consent|hist|hub|recorder|resource-errors|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|cylinder|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|gamepad)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
 
 /** `main.ts` fetches this alone, before the game starts, for a player with something to come home to. */
 const DAY_HOME_GROUP = {
@@ -393,8 +394,9 @@ const SIM_OPTIN_SHARED_GROUP = {
  */
 const WORKER_WORLDGEN_CORE_SHARED_GROUP = {
   name: 'worldgen-core-shared',
-  // The arch flight's landing search runs in this worker and uses these page helpers.
-  test: /(?:apps[\\/]web[\\/]src[\\/](?:quick-jump[\\/]geometry|world)\.ts$|packages[\\/]worldgen[\\/]src[\\/](?:(?:climate|context|terrain)[\\/]|water[\\/]water-at\.ts$|overview[\\/](?:overview\.ts$|wasm[\\/])|generators[\\/](?:(?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|(?:overview-wasm|wasm)[\\/])))/,
+  // The arch flight's landing search uses these page helpers. Render and generation
+  // workers share the inland overlap math and codec, not the render-side Wasm bytes.
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:quick-jump[\\/]geometry|world)\.ts$|packages[\\/]worldgen[\\/]src[\\/](?:(?:climate|context|terrain)[\\/]|water[\\/]water-at\.ts$|overview[\\/](?:(?:overview|overview-water-job|visit-water-overlaps|water-overlaps|preview[\\/]wasm[\\/]fallback-ts)\.ts$|wasm[\\/])|generators[\\/](?:(?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|(?:overview-wasm|wasm)[\\/])))/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,

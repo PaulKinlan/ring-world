@@ -18,6 +18,7 @@ export {
   overviewTexelCoords,
   splitOverviewRows,
 } from './overview.ts';
+export { overviewWaterJob } from './overview-water-job.ts';
 export {
   DEFAULT_OVERVIEW_OPTION_B_BAND_PAIRS,
   GENERATOR_OVERVIEW_PROFILES,

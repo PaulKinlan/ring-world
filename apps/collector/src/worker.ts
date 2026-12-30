@@ -2,6 +2,7 @@
 // Durable Object classes, so the package's public API lives in index.ts instead.
 import { handleInboundEmail } from './email/inbound.ts';
 import type { Env } from './env.ts';
+import { purgeFabric } from './fabric/store.ts';
 import { withHeaders } from './headers.ts';
 import { json } from './lib/body.ts';
 import { telemetryDb, worldDb } from './lib/d1.ts';
@@ -87,6 +88,16 @@ export default {
             if (/no such table: sidekick_build_daily/i.test(String(e))) return;
             console.error(JSON.stringify({ arcward: 'build-retention-error', error: String(e) }));
           }),
+      );
+    }
+    for (const db of new Set([world, env.OBS_DB_PREVIEW])) {
+      if (!db) continue;
+      ctx.waitUntil(
+        purgeFabric(db, nowMs).catch((e) => {
+          // A preview database may not have this migration yet.
+          if (/no such table: fabric_/i.test(String(e))) return;
+          console.error(JSON.stringify({ arcward: 'fabric-retention-error', error: String(e) }));
+        }),
       );
     }
     const logRetentionError = (e: unknown) => {

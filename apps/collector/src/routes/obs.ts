@@ -28,7 +28,10 @@ import {
 } from '../lib/rate-limit.ts';
 import { checkBatch, MAX_ANALYTICS_RECORDS } from '../lib/validate.ts';
 import { createAssetsMapStore, resolveStack, type SourceMapStore } from '../sourcemaps/index.ts';
+import { gpuClass, platformClass, ringClass } from './obs-classes.ts';
 import { insertStatement, type ObsSqlRow } from './obs-sql.ts';
+
+export { gpuClass, ringClass } from './obs-classes.ts';
 
 export { insertStatement };
 
@@ -157,6 +160,7 @@ export interface BatchPlan {
 
 export interface PlanBatchOptions {
   readonly automated?: boolean;
+  readonly userAgent?: string;
   /** Index of the histogram to retain for tokenless production reads (#7119). */
   readonly d1HistIndex?: number;
 }
@@ -219,7 +223,7 @@ function overlapsSlowWindow(t0: number, t1: number, windows: readonly [number, n
 
 /**
  * Decides where each record of a batch goes. In `prod`, `hist`, `count`, and `span` go to
- * Analytics Engine (blobs: kind, name, thread, build, gpu class, ring class) up to its
+ * Analytics Engine (histograms append quality and coarse platform after ring class) up to its
  * 250 data points per invocation (`hist`/`count` prioritized first); past 250, `hist`/`count`
  * spill to D1 while `span` rows only write to D1 for non-automated sessions on slow spans,
  * slow-frame overlap windows, or 1-in-20 sampled sessions (#6165).
@@ -236,6 +240,7 @@ export async function planBatch(
   const ring = ringClass(ctx.address);
   const gpuBucket = gpuClass(ctx.gpu);
   const session = ctx.session;
+  const platform = platformClass(opts.userAgent ?? '');
   const build = ctx.build;
   const rows: Row[] = [];
   const analytics: AnalyticsPoint[] = [];
@@ -266,7 +271,7 @@ export async function planBatch(
       case 'hist':
         if (isProd && analytics.length < MAX_ANALYTICS_RECORDS) {
           analytics.push({
-            blobs: ['hist', r.n, r.th, build, gpuBucket, ring],
+            blobs: ['hist', r.n, r.th, build, gpuBucket, ring, ctx.quality, platform],
             doubles: [r.p50, r.p95, r.p99, r.max, r.count],
             indexes: [isShortAsciiIndex(r.n) ? r.n : await analyticsIndex(r.n)],
           });
@@ -289,6 +294,7 @@ export async function planBatch(
             p95: r.p95,
             p99: r.p99,
             max: r.max,
+            quality: ctx.quality,
           },
         });
         break;
@@ -462,28 +468,6 @@ export async function analyticsIndex(name: string): Promise<string> {
   return `#${await shortHash(safe, 32)}`;
 }
 
-/** GPU description reduced to vendor-level class for Analytics Engine blobs. */
-export function gpuClass(gpu: string): string {
-  if (typeof gpu !== 'string') return 'unknown';
-  return (
-    gpu
-      .split(/[\s/:]/)[0]
-      ?.toLowerCase()
-      .slice(0, 32) || 'unknown'
-  );
-}
-
-/**
- * Ring class for Analytics Engine. The obs context does not carry it yet (core
- * `ObsContext` has no ring class), so this reads a `class=` parameter from the address
- * if present and is otherwise empty.
- */
-export function ringClass(address: string): string {
-  if (typeof address !== 'string') return '';
-  const m = /[?&;]class=([a-z0-9-]{1,32})/i.exec(address);
-  return m?.[1] ?? '';
-}
-
 const ACCEPTED_OBS_TYPES = new Set<string>(['', 'application/json', 'text/plain']);
 
 function scrubBoundedDataJsonSync(data: unknown, maxBytes: number, isLoaf = false): string | null {
@@ -572,7 +556,11 @@ export async function handleObs(
   if (automated) {
     rememberAutomatedSession(sessionKey);
   }
-  const plan = await planBatch(batch, env.ENV, now, mapStore, { automated, d1HistIndex });
+  const plan = await planBatch(batch, env.ENV, now, mapStore, {
+    automated,
+    d1HistIndex,
+    userAgent: request.headers.get('user-agent') ?? '',
+  });
   if (plan.rows.length > 0) {
     const db = telemetryDb(env);
     const stmts = new Array<D1PreparedStatement>(plan.rows.length);

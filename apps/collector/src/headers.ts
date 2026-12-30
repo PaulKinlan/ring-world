@@ -1,6 +1,7 @@
 import { REPORTS_ENDPOINT } from '@arcward/core';
 import { isDayAtlasPath } from './day-atlas/path.ts';
 import type { Env } from './env.ts';
+import { FABRIC_LINK, isFabricPath } from './fabric/path.ts';
 import { OG_CARD_ENDPOINT } from './og/route.ts';
 import { isRingRepairsPath } from './ring-repairs/path.ts';
 import { isSignalFiresPath } from './signal-fires/validate.ts';
@@ -343,6 +344,7 @@ function isHtmlDocumentPath(pathname: string): boolean {
     pathname === '/mcp' ||
     pathname.startsWith('/mcp/') ||
     pathname === '/health' ||
+    isFabricPath(pathname) ||
     pathname === '/admin/api' ||
     pathname.startsWith('/admin/api/') ||
     pathname.startsWith('/assets/') ||
@@ -457,6 +459,8 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
     else out.headers.set(name, value);
   }
   if (isHtml) {
+    // Discovery for the Fabric protocol (docs/ops/fabric.md).
+    out.headers.append('Link', FABRIC_LINK);
     out.headers.set('X-Content-Type-Options', 'nosniff');
     // Vite workbenches, Vite dev HMR (blob SharedWorker), and the local collector fixture run report-only.
     const reportOnly =

@@ -130,6 +130,15 @@ describe('configureOffer', () => {
     expect(c.quality).toBe('high');
   });
 
+  it('does not report a remembered Low start over a different saved preset', () => {
+    const storage = memStore(JSON.stringify({ choice: 'low', at: Date.now() }));
+    storage.setItem('arcward.quality-preset.v1', 'high');
+    const opts = bootOpts();
+    expect(configureOffer(opts, env({ storage })).startedLow).toBe(false);
+    expect(opts.quality).toBeUndefined();
+    expect(opts.rememberedLow).toBeUndefined();
+  });
+
   it('rules the offer out for ?q=, ?scale=fixed and ?bench=', () => {
     for (const search of ['?q=high', '?scale=fixed', '?bench=great-noon-walk']) {
       expect(configureOffer(bootOpts(), env({ search })).mayOffer).toBe(false);

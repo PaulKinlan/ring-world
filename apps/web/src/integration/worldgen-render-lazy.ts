@@ -17,7 +17,9 @@ export {
   overviewProvinceAt,
   overviewProvinceCount,
   overviewStartColumn,
+  overviewWaterJob,
   ringContext,
   TREE_OF_LIFE_FLAG,
   unpackNetwork,
 } from '@arcward/worldgen';
+export { encodeInland, restoreInland } from './worldgen-link/inland-checkpoint.ts';

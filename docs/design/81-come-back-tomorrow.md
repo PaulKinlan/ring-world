@@ -1,6 +1,6 @@
 # Come back tomorrow
 
-How a visit to Arcward leads to the next one. Follows [signal fires](52-signal-fires.md), [seed carrying](56-seed-carrying.md), [ring of the day](51-ring-of-the-day.md) and the calm rule of `2026-12-12-quiet-wonder-discovery-loop`.
+How a visit to Arcward leads to the next one. Follows [signal fires](52-signal-fires-on-the-arch.md), [seed carrying](56-seed-carrying.md), [ring of the day](51-ring-of-the-day.md) and the calm rule of `2026-12-12-quiet-wonder-discovery-loop`.
 
 ## The problem
 

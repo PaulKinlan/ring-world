@@ -188,9 +188,14 @@ function writeLearned(
 }
 
 /** Updates the output DPR of a remembered Low start. Its age is kept, so it still expires. */
-export function updateLearnedDpr(dpr: number, storage?: QualityPresetStorageLike | null): void {
+export function updateLearnedDpr(
+  dpr: number,
+  storage?: QualityPresetStorageLike | null,
+  choseLow = false,
+): void {
   const learned = learnedStart(storage);
   if (learned?.preset === 'low') writeLearned('low', dpr, learned.at, storage);
+  else if (choseLow) writeLearned('low', dpr, Date.now(), storage);
 }
 
 /**
@@ -200,8 +205,12 @@ export function updateLearnedDpr(dpr: number, storage?: QualityPresetStorageLike
  * holds is kept and nothing is remembered. Trying ends at the first failure, so a visit has at
  * most one failed try.
  */
-export function createQualityTrial(app: object, storage?: QualityPresetStorageLike | null) {
-  let start: QualityPreset | undefined;
+export function createQualityTrial(
+  app: object,
+  storage?: QualityPresetStorageLike | null,
+  recoveryTarget?: QualityPreset,
+) {
+  let start = recoveryTarget;
   let trying:
     | { readonly from: QualityPreset; readonly output: GovernedOutput | undefined }
     | undefined;

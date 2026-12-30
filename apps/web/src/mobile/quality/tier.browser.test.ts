@@ -281,6 +281,13 @@ describe('applyTier', () => {
       },
     };
   }
+  const stageReady: ObsRecord = {
+    k: 'event',
+    th: 'render',
+    n: 'render.stage1_init',
+    t: 0,
+    d: { stage: 'stage1b' },
+  };
   const hist = (t: number, p95: number, count = 150): ObsRecord => ({
     k: 'hist',
     n: FRAME_INTERVAL_METRIC,
@@ -302,7 +309,7 @@ describe('applyTier', () => {
     expect(sinks).toHaveLength(1);
     const sink = sinks[0] as Sink;
     // The first window only starts the clock (boot stalls are not the frame rate).
-    sink.write([hist(0, 250)], {} as never);
+    sink.write([stageReady, hist(0, 250)], {} as never);
     expect(sent).toHaveLength(0);
     for (let i = 1; i <= 4; i++) {
       now = i * 5000;
@@ -355,7 +362,7 @@ describe('applyTier', () => {
     const { app, sinks, sent } = fakeApp();
     const off = applyTier(app, state);
     const sink = sinks[0] as Sink;
-    sink.write([hist(0, 33.3)], {} as never);
+    sink.write([stageReady, hist(0, 33.3)], {} as never);
     // Mid-session device loss triggers unsupported; subsequent histograms must not emit resizes.
     fake.dispatchEvent(
       new MessageEvent('message', {
@@ -386,7 +393,7 @@ describe('applyTier', () => {
     const sink = sinks[0] as Sink;
 
     // Seed clock at t=0, then feed NaN timestamp — must NOT poison lastT!
-    sink.write([hist(0, 33.3)], {} as never);
+    sink.write([stageReady, hist(0, 33.3)], {} as never);
     sink.write([hist(Number.NaN, 33.3)], {} as never);
     now = 5000;
     sink.write([hist(now, 33.3)], {} as never);
@@ -508,7 +515,7 @@ describe('applyTier', () => {
     const off = applyTier(app, state as NonNullable<typeof state>);
     const sink = sinks[0] as Sink;
 
-    sink.write([hist(0, 16.7)], {} as never);
+    sink.write([stageReady, hist(0, 16.7)], {} as never);
     // render.dynres shows DynamicResolution actively scaling internally (0.75 -> 0.70, not yet at floor).
     sink.write(
       [
