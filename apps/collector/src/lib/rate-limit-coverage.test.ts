@@ -14,6 +14,7 @@ import type { Env } from '../env.ts';
 import { issueAgentToken } from '../identity/agent.ts';
 import { testSession } from '../identity/fixtures.ts';
 import { handleMcp, MCP_WRITE_TOOL_NAMES } from '../mcp/handler.ts';
+import * as renderer from '../og/render-png.ts';
 import { handlePush } from '../push/route.ts';
 import { repairMembers, testCoordinator } from '../ring-repairs/members.test-helper.ts';
 import { handleRingRepairs } from '../ring-repairs/route.ts';
@@ -1206,6 +1207,39 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
     );
     expect(repRes.status).toBe(429);
     expect(batchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('costly public reads', () => {
+  it('rejects by IP before fetching assets or rendering, but serves cached cards', async () => {
+    const ip = '203.0.113.78';
+    const { env, rlMcpReadIp } = makeSpyEnv({} as D1Database, { denyMcpReadIp: ip });
+    const assets = vi.spyOn(env.ASSETS, 'fetch');
+    const render = vi.spyOn(renderer, 'renderOgCardPng');
+    const card = '/_/og/card.png';
+    const get = (path: string, method = 'GET') =>
+      route(
+        new Request(`https://arcward.app${path}`, {
+          method,
+          headers: { 'CF-Connecting-IP': ip },
+        }),
+        env,
+      );
+    try {
+      for (const path of ['/_fabric/source/live/README.md', '/_fabric/fork/bundle/0', card]) {
+        for (const method of ['GET', 'HEAD']) {
+          expect((await get(path, method)).status, path).toBe(429);
+        }
+      }
+      expect(assets).not.toHaveBeenCalled();
+      expect(render).not.toHaveBeenCalled();
+      vi.stubGlobal('caches', { default: { match: async () => new Response('cached') } });
+      expect(await (await get(card)).text()).toBe('cached');
+      expect(rlMcpReadIp.calls).toHaveLength(6);
+    } finally {
+      render.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });
 
