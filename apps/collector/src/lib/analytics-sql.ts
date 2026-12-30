@@ -97,9 +97,14 @@ export interface AnalyticsBaseFilter {
 
 export interface AnalyticsFramesFilter extends AnalyticsBaseFilter {
   budget: number;
+  lowBudget?: number | undefined;
+  highBudget?: number | undefined;
 }
 
 export interface AnalyticsFrameRow {
+  quality: string;
+  platform: string;
+  budget: number;
   thread: string;
   name: string;
   windows: number;
@@ -268,19 +273,26 @@ function buildWhere(kind: 'hist' | 'count', filter: AnalyticsBaseFilter): string
 export function buildFramesSql(filter: AnalyticsFramesFilter): string {
   if (!isRecordRow(filter)) throw new AnalyticsSqlError('missing query filter');
   const dataset = resolveDataset(filter.dataset);
-  const budget = assertFiniteNonNegative('budget', filter.budget);
+  const base = assertFiniteNonNegative('budget', filter.budget);
+  const low = assertFiniteNonNegative('lowBudget', filter.lowBudget ?? base);
+  const high = assertFiniteNonNegative('highBudget', filter.highBudget ?? base);
+  const budget =
+    low === base && high === base
+      ? base
+      : `if(blob7 = 'low', ${low}, if(blob7 = 'high', ${high}, ${base}))`;
   const limit = clampLimit(filter.limit);
   const where = buildWhere('hist', filter);
   return [
     'SELECT',
-    '  blob3 AS thread, blob2 AS name,',
+    '  blob3 AS thread, blob2 AS name, blob7 AS quality, blob8 AS platform,',
+    `  ${budget} AS budget,`,
     '  sum(_sample_interval) AS windows, sum(double5 * _sample_interval) AS samples,',
     '  sum(double1 * double5 * _sample_interval) / if(sum(double5 * _sample_interval) > 1, sum(double5 * _sample_interval), 1) AS p50,',
     '  max(double2) AS p95, max(double3) AS p99, max(double4) AS max,',
     `  sum(if(double2 > ${budget}, _sample_interval, 0)) AS overBudget`,
     `FROM ${dataset}`,
     `WHERE ${where}`,
-    'GROUP BY thread, name ORDER BY p95 DESC',
+    'GROUP BY thread, name, quality, platform ORDER BY p95 DESC',
     `LIMIT ${limit}`,
     'FORMAT JSON',
   ].join('\n');
@@ -504,8 +516,8 @@ export function queryAnalyticsFrames(
     config,
     filter,
     buildFramesSql,
-    ['thread', 'name'],
-    ['windows', 'samples', 'p50', 'p95', 'p99', 'max', 'overBudget'],
+    ['thread', 'name', 'quality', 'platform'],
+    ['budget', 'windows', 'samples', 'p50', 'p95', 'p99', 'max', 'overBudget'],
     fetchFn,
   );
 }

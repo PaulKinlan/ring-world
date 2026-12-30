@@ -3,6 +3,7 @@
 // proxying collector routes (`/_/*`, `/admin/*`, `/mcp`, `/api/*`, `/r/*/fires`, `/r/*/repairs`,
 // `/day/*/atlas`) to the local collector Worker (`apps/collector`, `#5695`).
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { defineConfig, type InlineConfig, type Plugin, build as viteBuild } from 'vite';
 import { benchmarksDataPlugin } from './dev/benchmarks.ts';
@@ -210,8 +211,14 @@ export default defineConfig(({ command }) => {
       },
     },
     server: {
-      // Workbenches live in packages/*/workbench.
-      fs: { allow: [repo] },
+      // Workbenches live in the repo. pnpm can link QuickJS outside it, so allow
+      // the worker's Wasm file by real path, not its enclosing store directory.
+      fs: {
+        allow: [
+          repo,
+          createRequire(import.meta.url).resolve('@jitl/quickjs-wasmfile-release-sync/wasm'),
+        ],
+      },
     },
     // The build is plain static files in dist/; the collector Worker serves them in
     // production (apps/collector/wrangler.jsonc, task deploy-pipeline).

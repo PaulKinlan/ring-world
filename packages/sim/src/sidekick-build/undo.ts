@@ -55,7 +55,7 @@ export function advanceDroneTowardSite(
   }
   const maxStep = Math.max(0, SIDEKICK_BUILD_FLIGHT_MPS * dt);
   if (maxStep >= dist - SIDEKICK_BUILD_ARRIVAL_M) {
-    const travel = Math.max(0, dist - SIDEKICK_BUILD_ARRIVAL_M * 0.5);
+    const travel = Math.min(maxStep, dist - SIDEKICK_BUILD_ARRIVAL_M * 0.5);
     const frac = dist > 0 ? travel / dist : 1;
     drone.pos = normalisePos(
       {

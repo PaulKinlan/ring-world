@@ -227,10 +227,13 @@ describe('startPrebundledBenchServer (#11886)', () => {
       {} as never,
       'virtual:arcward-flag-hub-catalog',
       undefined,
-      { attributes: {}, isEntry: false },
+      { attributes: {}, isEntry: false, importerRawId: undefined, importerAttributes: {} },
     );
     expect(resolved).toBe('\0virtual:arcward-flag-hub-catalog');
-    const source = await load?.call({} as never, String(resolved));
+    const source = await load?.call({} as never, String(resolved), {
+      rawId: String(resolved),
+      attributes: {},
+    });
     expect(typeof source).toBe('string');
     expect(source).toContain('export const FLAG_HUB_CATALOG = [');
   });

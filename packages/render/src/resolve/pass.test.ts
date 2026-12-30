@@ -313,12 +313,12 @@ describe('frame hooks', () => {
     expect(p.frameHooks.internalScale('hero', 16.7)).toBe(hero.internalScaleMax);
     expect(p.dynamicResolution?.budgetMs).toBe(FRAME_BUDGET_MS.gpuHero);
 
-    // Far over the hero budget: down to the tier's floor, one step per 30 frames.
+    // Moderately over the hero budget: down to the tier's floor, one step per 30 frames.
     const seen = new Set<number>();
     let last = hero.internalScaleMax;
     let lastChange = -100;
     for (let f = 0; f < 600; f++) {
-      if (f % 4 === 0) p.frameHooks.gpuSample(FRAME_BUDGET_MS.gpuHero * 2);
+      if (f % 4 === 0) p.frameHooks.gpuSample(FRAME_BUDGET_MS.gpuHero * 1.5);
       const s = p.frameHooks.internalScale('hero', 16.7);
       if (s !== last) {
         expect(f - lastChange).toBeGreaterThanOrEqual(30);
@@ -1291,6 +1291,35 @@ describe('frame hooks', () => {
     pass.destroy();
     expect(pass.lastUploadedBytes).toBe(0);
     expect(pass.lastUsedF16).toBe(false);
+  });
+
+  it('skips mobile floor no-ops and uses paced intervals with actual target sizes', async () => {
+    const { resolveInternalSize } = await import('../frame/hifi-hooks.ts');
+    const size = new Int32Array(2);
+    for (const [width, fps, down, up] of [
+      [798, 60, 0, 0],
+      [1600, 60, 1, 1],
+      [1600, 120, 3, 0],
+    ] as const) {
+      const p = new ResolvePass();
+      p.setGpuBudgetMs(8, fps);
+      const reports: number[] = [];
+      p.setOnTierHeavy((info) => reports.push(info.streak));
+      for (let i = 0; i < 150; i++) {
+        p.frameHooks.gpuSample(8.2);
+        resolveInternalSize(
+          width,
+          width === 798 ? 358 : 900,
+          'laptop',
+          p.frameHooks,
+          16.7,
+          8192,
+          size,
+        );
+      }
+      expect(p.dynamicResolution?.steps).toEqual([down, up]);
+      expect(reports).toEqual(fps === 120 ? [1] : []);
+    }
   });
 
   it('supports pacing GPU budget overrides via setGpuBudgetMs and forwards GPU samples cleanly (#4574)', () => {

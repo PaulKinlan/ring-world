@@ -47,11 +47,13 @@ describe('planBatch', () => {
       }
     }
     const prodBatch = { ...records, ctx: { ...records.ctx, session: unsampledSession } };
-    const plan = await planBatch(prodBatch, 'prod', 1000);
+    const plan = await planBatch(prodBatch, 'prod', 1000, undefined, {
+      userAgent: 'Linux; Android 15',
+    });
     expect(plan.rows.map((r) => r.table)).toEqual(['events', 'errors']);
     expect(plan.analytics).toEqual([
       {
-        blobs: ['hist', 'frame', 'render', 'b1', 'apple', ''],
+        blobs: ['hist', 'frame', 'render', 'b1', 'apple', '', 'high', 'Android'],
         doubles: [8, 12, 20, 31, 300],
         indexes: ['frame'],
       },

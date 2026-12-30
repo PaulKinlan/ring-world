@@ -169,6 +169,9 @@ function applyDocumentAccessibilityTokens(doc: Document | undefined, prefs: A11y
   if (typeof prefs.captionScale === 'number' && Number.isFinite(prefs.captionScale)) {
     safeCall(() => rootEl.style?.setProperty?.('--aw-caption-scale', String(prefs.captionScale)));
   }
+  if (typeof prefs.uiScale === 'number' && Number.isFinite(prefs.uiScale)) {
+    safeCall(() => rootEl.style?.setProperty?.('--aw-ui-scale', String(prefs.uiScale)));
+  }
   if (prefs.softenFlashes) {
     safeCall(() => rootEl.setAttribute?.('data-aw-soften-flashes', 'true'));
   } else {
@@ -207,6 +210,7 @@ function clearDocumentAccessibilityTokens(doc: Document | undefined): void {
   safeCall(() => rootEl.removeAttribute?.('data-aw-survey-assist'));
   safeCall(() => rootEl.removeAttribute?.('data-aw-one-handed'));
   safeCall(() => rootEl.style?.removeProperty?.('--aw-caption-scale'));
+  safeCall(() => rootEl.style?.removeProperty?.('--aw-ui-scale'));
 }
 
 export function attachA11ySettings(

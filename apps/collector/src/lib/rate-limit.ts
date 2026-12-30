@@ -1,3 +1,4 @@
+import { networkPrefix } from './client-network.ts';
 import { stripControlChars } from './privacy.ts';
 
 const ONE_HOUR_MS = 3_600_000;
@@ -19,14 +20,17 @@ export function sanitizeRateLimitKey(raw: string, fallback = 'anonymous'): strin
 export function extractClientIp(request: Request): string | null {
   const raw = request.headers?.get('CF-Connecting-IP');
   if (typeof raw !== 'string') return null;
-  const cleaned = stripControlChars(raw).trim().slice(0, MAX_CLIENT_IP_LEN);
-  return cleaned.length > 0 ? cleaned : null;
+  if (raw.length > MAX_CLIENT_IP_LEN) return null;
+  // Trim boundary controls without joining digits across malformed interior bytes.
+  const ip = raw.replace(/^[\s\x7f]+|[\s\x7f]+$/g, '');
+  return ip || null;
 }
 
-/** Normalized per-IP bucket key (`ip:<addr>` or `ip:anonymous`). */
+/** One bucket per IPv4 address or IPv6 /48, with a shared anonymous fallback. */
 export function clientIpRateKey(request: Request): string {
   const ip = extractClientIp(request);
-  return ip ? `ip:${ip}` : 'ip:anonymous';
+  const prefix = ip && networkPrefix(ip, 32);
+  return prefix ? `ip:${prefix}` : 'ip:anonymous';
 }
 
 /** Evicts the least-recently-used key(s) from a Map until `map.size < maxKeys`. */

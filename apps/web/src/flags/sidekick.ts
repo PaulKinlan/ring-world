@@ -3,18 +3,53 @@
 // render SK4 drone, HUD panel, and SK6 WebMCP capabilities behind a lazy dynamic import so bare `/`
 // pays zero sidekick implementation bytes.
 import { obs } from '@arcward/obs';
-import { defaultWorkers } from '../app.ts';
+import type { App } from '../app.ts';
 import type { SidekickController } from '../sidekick/boot.ts';
+import { flagsOn, getBootHostMeta } from '../skeleton/flag-helpers.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+
+import sidekickBuild from './sidekick-build.ts';
 
 export const SIDEKICK_FLAG = 'sidekick';
 
-interface CapturedSimWorker {
-  worker: Worker | null;
-  claimed: boolean;
+export interface ActiveSidekick {
+  readonly controller: SidekickController;
+  readonly simWorker: Worker | null;
 }
 
-const capturedWorkers: CapturedSimWorker[] = [];
+type Listener = (session: ActiveSidekick | null) => void;
+const sessions = new WeakMap<App, ActiveSidekick>();
+const listeners = new WeakMap<App, Set<Listener>>();
+
+/** Replay an active session synchronously; send null before the base flag stops it. */
+export function subscribeSidekick(app: App, listener: Listener): () => void {
+  const group = listeners.get(app) ?? new Set<Listener>();
+  listeners.set(app, group);
+  const notify: Listener = (session) => {
+    try {
+      listener(session);
+    } catch (err) {
+      obs.error(err, { source: 'sidekick-subscriber' });
+    }
+  };
+  group.add(notify);
+  const current = sessions.get(app);
+  if (current) notify(current);
+  return () => {
+    group.delete(notify);
+  };
+}
+
+function publish(app: App, session: ActiveSidekick | null): void {
+  if (session) sessions.set(app, session);
+  else sessions.delete(app);
+  const group = listeners.get(app);
+  if (!group) return;
+  for (const notify of [...group]) {
+    if (sessions.get(app) !== (session ?? undefined)) break;
+    if (group.has(notify)) notify(session);
+  }
+}
 
 const flag: FeatureFlag = {
   name: SIDEKICK_FLAG,
@@ -28,41 +63,21 @@ const flag: FeatureFlag = {
   },
   turnsOn:
     'On-device AI sidekick drone with voice/text commands, terraforming, HUD panel, and WebMCP tools',
-  configure(boot) {
-    const baseWorkers = boot.workers ?? defaultWorkers;
-    const entry: CapturedSimWorker = { worker: null, claimed: false };
-    capturedWorkers.push(entry);
-
-    boot.workers = (kind, index) => {
-      const worker = baseWorkers(kind, index);
-      if (kind === 'sim' && !entry.worker) {
-        entry.worker = worker;
-      }
-      return worker;
-    };
-
-    return () => {
-      const idx = capturedWorkers.indexOf(entry);
-      if (idx >= 0) capturedWorkers.splice(idx, 1);
-      entry.worker = null;
-    };
-  },
   apply(app) {
-    if (!app.spec) return undefined;
-    const captured = capturedWorkers.shift();
-    let simWorker: Worker | null = null;
-    if (captured) {
-      captured.claimed = true;
-      simWorker = captured.worker;
-    }
-
-    let stopped = false;
+    if (!app.spec || app.address?.shared) return undefined;
+    const simWorker = getBootHostMeta(app)?.getSimWorker?.() ?? null;
+    const lookup = new AbortController();
     let controller: SidekickController | undefined;
 
     void import('../sidekick/boot.ts').then(
-      ({ attachSidekick }) => {
-        if (stopped) return;
-        controller = attachSidekick(app, { simWorker });
+      async (boot) => {
+        if (lookup.signal.aborted || app.address?.shared) return;
+        const ownerId = flagsOn(app.flags, [sidekickBuild]).length
+          ? await boot.buildOwner(lookup.signal)
+          : undefined;
+        if (lookup.signal.aborted || app.address?.shared) return;
+        controller = boot.attachSidekick(app, ownerId ? { simWorker, ownerId } : { simWorker });
+        if (controller.active) publish(app, { controller, simWorker });
       },
       (err: unknown) => {
         obs.error(err, { source: 'sidekick-flag' });
@@ -70,7 +85,9 @@ const flag: FeatureFlag = {
     );
 
     return () => {
-      stopped = true;
+      if (lookup.signal.aborted) return;
+      lookup.abort();
+      if (controller && sessions.get(app)?.controller === controller) publish(app, null);
       controller?.stop();
       controller = undefined;
     };

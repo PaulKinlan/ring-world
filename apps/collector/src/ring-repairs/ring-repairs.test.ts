@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../env.ts';
 import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
 import { repairMembers, testCoordinator } from './members.test-helper.ts';
@@ -466,6 +466,96 @@ describe('collector-ring-repairs (#4937)', () => {
     ac1.abort();
     ac2.abort();
     expect(room(catalog.ringKey).subscriberCount).toBe(0);
+  });
+
+  it('bounds concurrent subscriptions before snapshot reads and frees cancelled slots', async () => {
+    const { db, close } = makeSqliteD1();
+    openDbs.push(close);
+    const catalog = resolveRingFaultCatalog('amber-hollow', '?class=small');
+    if (!catalog) throw new Error('missing fixture ring');
+    const coordinator = testCoordinator(makeEnv(db)).room(catalog.ringKey);
+    const { name, ringKey, faults, spec } = catalog;
+    const body = JSON.stringify({
+      catalog: {
+        name,
+        ringKey,
+        faults,
+        spec: { condition: spec.condition, light: { kind: spec.light.kind } },
+      },
+      since: 0,
+      once: false,
+    });
+    const connect = () =>
+      coordinator.fetch(new Request('https://repairs.internal/events', { method: 'POST', body }));
+    const streams = await Promise.all(Array.from({ length: 128 }, connect));
+    try {
+      expect(streams.every((res) => res.ok)).toBe(true);
+      const prepare = vi.spyOn(db, 'prepare');
+      const busy = await connect();
+      expect(busy.status).toBe(503);
+      expect(Number(busy.headers.get('Retry-After'))).toBeGreaterThan(0);
+      expect(prepare).not.toHaveBeenCalled();
+      await streams.pop()?.body?.cancel();
+      streams.push(await connect());
+      expect(coordinator.subscriberCount).toBe(128);
+    } finally {
+      await Promise.all(streams.map((res) => res.body?.cancel()));
+    }
+    expect(coordinator.subscriberCount).toBe(0);
+  });
+
+  it('expires live streams at five minutes and replays only completions after Last-Event-ID', async () => {
+    const { db, close } = makeSqliteD1();
+    openDbs.push(close);
+    const { env, room } = await grantedEnv(db);
+    const catalog = resolveRingFaultCatalog('amber-hollow', '?class=small');
+    if (!catalog) throw new Error('missing fixture ring');
+    const complete = async (index: number) => {
+      const fault = catalog.faults[index];
+      if (!fault) throw new Error('missing fault');
+      const result = await recordRingRepairWork(
+        db,
+        catalog.ringKey,
+        fault,
+        `player-${index}`,
+        fault.workNeeded,
+        BASE_TIME_MS,
+        fault.workNeeded,
+        `op-${index}`,
+      );
+      if (!result.ok || !result.notice) throw new Error('missing notice');
+      return result.notice.seq;
+    };
+    const url = 'https://arcward.app/r/amber-hollow/repairs/events?class=small';
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const ac = new AbortController();
+      const aborted = await handleRingRepairs(new Request(url, { signal: ac.signal }), env);
+      ac.abort();
+      expect(await aborted.text()).toContain('event: snapshot');
+      expect(vi.getTimerCount()).toBe(0);
+      const cancelled = await handleRingRepairs(new Request(url), env);
+      await cancelled.body?.cancel();
+      expect(vi.getTimerCount()).toBe(0);
+      const first = await complete(0);
+      const live = await handleRingRepairs(new Request(url), env);
+      vi.advanceTimersByTime(299_999);
+      expect(room(catalog.ringKey).subscriberCount).toBe(1);
+      vi.advanceTimersByTime(1);
+      expect(room(catalog.ringKey).subscriberCount).toBe(0);
+      expect(await live.text()).toContain(`id: ${first}\nevent: repairComplete`);
+      const second = await complete(1);
+      const replay = await handleRingRepairs(
+        new Request(`${url}&once=1`, { headers: { 'Last-Event-ID': String(first) } }),
+        env,
+      );
+      const text = await replay.text();
+      expect(text).not.toContain(`id: ${first}\nevent: repairComplete`);
+      expect(text).toContain(`id: ${second}\nevent: repairComplete`);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('never loses a completion notice published while the SSE handshake is reading D1', async () => {

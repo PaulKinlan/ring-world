@@ -76,7 +76,7 @@ export interface FramePacingRafStep {
 export interface FramePacingOptions {
   /** Base tier GPU budget for 60 fps (`FRAME_BUDGET_MS.gpu` or `.gpuHero`). Default `8`. */
   tierGpuBudgetMs?: number;
-  /** Valid rAF deltas used to compute median display refresh. Default `30`. */
+  /** Valid rAF deltas in the display refresh window. Default `30`. */
   refreshProbeFrames?: number;
   minRefreshDeltaMs?: number;
   maxRefreshDeltaMs?: number;
@@ -125,10 +125,23 @@ function insertionSort(dst: Float64Array, src: Float64Array, count: number): voi
   }
 }
 
-function medianSorted(sorted: Float64Array, count: number): number {
-  const mid = count >>> 1;
+function medianSorted(sorted: Float64Array, count: number, start = 0): number {
+  const mid = start + (count >>> 1);
   if ((count & 1) === 1) return sorted[mid] as number;
   return ((sorted[mid - 1] as number) + (sorted[mid] as number)) * 0.5;
+}
+
+// Missed vsyncs lengthen gaps. Prefer the fastest repeatable interval, not
+// an isolated short callback or the most common multiple of the interval.
+function fastestCluster(sorted: Float64Array, count: number, limit = Infinity): number | undefined {
+  for (let start = 0; start + 4 <= count; start++) {
+    const upper = (sorted[start] as number) * 1.1;
+    let end = start;
+    while (end < count && (sorted[end] as number) <= upper && (sorted[end] as number) < limit)
+      end++;
+    if (end - start >= 4) return medianSorted(sorted, end - start, start);
+  }
+  return undefined;
 }
 
 function percentileSorted(sorted: Float64Array, count: number, p: number): number {
@@ -164,7 +177,9 @@ export class FramePacingController {
 
   #tierGpuBudgetMs: number;
   #probeCount = 0;
+  #probeNext = 0;
   #driftCount = 0;
+  #driftFirst = 0;
   #prevRafMs = Number.NaN;
   #refreshMs: number | undefined = undefined;
   #isHighRefresh = false;
@@ -255,7 +270,7 @@ export class FramePacingController {
 
   /** Number of valid rAF deltas collected toward learning display refresh. */
   get refreshSampleCount(): number {
-    return this.#probeCount;
+    return this.#refreshMs === undefined ? this.#probeCount : this.#probeTarget;
   }
 
   /** True once a display refresh interval strictly below `highRefreshThresholdMs` (12 ms) is learned. */
@@ -357,24 +372,40 @@ export class FramePacingController {
 
   #observeRefresh(dt: number): FramePacingChange | null {
     const refresh = this.#refreshMs;
+    this.#probeBuf[this.#probeNext] = dt;
+    this.#probeNext = (this.#probeNext + 1) % this.#probeTarget;
+    if (this.#probeCount < this.#probeTarget) this.#probeCount++;
+
     if (refresh === undefined) {
-      this.#probeBuf[this.#probeCount++] = dt;
       if (this.#probeCount < this.#probeTarget) return null;
+      insertionSort(this.#probeSorted, this.#probeBuf, this.#probeCount);
+      this.#refreshMs =
+        fastestCluster(this.#probeSorted, this.#probeCount) ??
+        medianSorted(this.#probeSorted, this.#probeCount);
+    } else if (dt < refresh * 0.8) {
+      // Faster ticks can be scattered among missed frames in the rolling window.
+      this.#driftCount = 0;
+      insertionSort(this.#probeSorted, this.#probeBuf, this.#probeCount);
+      const faster = fastestCluster(this.#probeSorted, this.#probeCount, refresh * 0.8);
+      if (faster === undefined) return null;
+      this.#refreshMs = faster;
     } else {
-      // Observe every callback (including skipped draws). Require a full window
-      // at a consistent new cadence, not a burst of irregular missed vsyncs.
-      if (Math.abs(dt - refresh) <= refresh * 0.2) {
+      // Only a full, consistent run distinguishes a slower clock from missed frames.
+      if (dt <= refresh * 1.2) {
         this.#driftCount = 0;
         return null;
       }
-      const first = this.#probeBuf[0] ?? dt;
-      if (Math.abs(dt - first) > first * 0.1) this.#driftCount = 0;
-      this.#probeBuf[this.#driftCount++] = dt;
-      if (this.#driftCount < this.#probeTarget) return null;
-      this.#driftCount = 0;
+      if (!this.#driftCount || Math.abs(dt - this.#driftFirst) > this.#driftFirst * 0.1) {
+        this.#driftFirst = dt;
+        this.#driftCount = 0;
+      }
+      if (++this.#driftCount < this.#probeTarget) return null;
+      insertionSort(this.#probeSorted, this.#probeBuf, this.#probeCount);
+      this.#refreshMs = medianSorted(this.#probeSorted, this.#probeCount);
     }
-    insertionSort(this.#probeSorted, this.#probeBuf, this.#probeTarget);
-    this.#refreshMs = medianSorted(this.#probeSorted, this.#probeTarget);
+    this.#probeCount = 0;
+    this.#probeNext = 0;
+    this.#driftCount = 0;
     this.#isHighRefresh = this.#refreshMs < this.#highRefreshMs;
     if (!this.#isHighRefresh) {
       this.#divider = 1;
@@ -515,6 +546,7 @@ export class FramePacingController {
   resetRefresh(): FramePacingChange | null {
     const wasHalved = this.#divider === 2;
     this.#probeCount = 0;
+    this.#probeNext = 0;
     this.#driftCount = 0;
     this.#prevRafMs = Number.NaN;
     this.#refreshMs = undefined;

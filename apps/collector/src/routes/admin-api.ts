@@ -62,6 +62,8 @@ export interface Query {
   q?: string;
   tag?: { key: string; value?: string };
   budget: number;
+  lowBudget?: number | undefined;
+  highBudget?: number | undefined;
   minDur?: number;
   automation?: 'human' | 'agent';
   players?: boolean; // `players=1` (#5921)
@@ -177,6 +179,8 @@ export function parseQuery(params: URLSearchParams, now: number): Query {
     q: str('q'),
     tag: parseTagFilter(str('tag')),
     budget: num('budget', safeParams.get('budget')) ?? DEFAULT_BUDGET_MS,
+    lowBudget: num('lowBudget', safeParams.get('lowBudget')),
+    highBudget: num('highBudget', safeParams.get('highBudget')),
     minDur: num('min_dur', safeParams.get('min_dur')),
     ...(parsePlayers(safeParams.get('players'), BadRequest) ? { players: true } : {}),
   };
@@ -416,7 +420,7 @@ async function counts(db: D1Database, q: Query, env: Env, fetchFn: typeof fetch)
   );
 }
 
-/** Histograms summarised per thread and name, slowest p95 first (`pnpm logs frames`). */
+/** Histograms summarised per device cohort, quality, thread and name, slowest p95 first (`pnpm logs frames`). */
 async function frames(db: D1Database, q: Query, env: Env, fetchFn: typeof fetch) {
   return queryWithAnalyticsFallback(
     'frames',
@@ -430,6 +434,8 @@ async function frames(db: D1Database, q: Query, env: Env, fetchFn: typeof fetch)
           ...(q.before !== undefined ? { beforeT: q.before.t } : {}),
           ...(q.build !== undefined ? { build: q.build } : {}),
           budget: q.budget,
+          lowBudget: q.lowBudget,
+          highBudget: q.highBudget,
           limit: q.limit,
         },
         fetchFn,
@@ -446,11 +452,13 @@ async function frames(db: D1Database, q: Query, env: Env, fetchFn: typeof fetch)
       const w = where(q, 'received_at', { build: true });
       const rows = await all(
         db,
-        'SELECT thread, name, count(*) AS windows, sum(count) AS samples,' +
+        'SELECT thread, name, platform, hardwareConcurrency, quality, budget, count(*) AS windows, sum(count) AS samples,' +
           ' sum(p50 * count) / max(sum(count), 1) AS p50, max(p95) AS p95, max(p99) AS p99,' +
-          ` max(max) AS max, sum(p95 > ?) AS overBudget FROM hists${w.sql}` +
-          ' GROUP BY thread, name ORDER BY p95 DESC LIMIT ?',
-        [q.budget, ...w.params, q.limit],
+          ' max(max) AS max, sum(p95 > budget) AS overBudget' +
+          " FROM (SELECT *, CASE quality WHEN 'low' THEN ? WHEN 'high' THEN ? ELSE ? END AS budget FROM hists)" +
+          ` LEFT JOIN session_clients USING(session)${w.sql}` +
+          ' GROUP BY thread, name, platform, hardwareConcurrency, quality ORDER BY p95 DESC LIMIT ?',
+        [q.lowBudget ?? q.budget, q.highBudget ?? q.budget, q.budget, ...w.params, q.limit],
       );
       return { db: q.db, source: 'd1' as const, budget: q.budget, count: rows.length, rows };
     },

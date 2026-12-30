@@ -420,6 +420,27 @@ describe('hardening guards across body, privacy, and validation', () => {
     expect(hourly.allow('hot', 'human', 30_000)).toBe(false);
   });
 
+  it('keys public limits by canonical IPv4 address or IPv6 /48', () => {
+    const key = (ip: string) =>
+      clientIpRateKey(new Request('https://arcward.app', { headers: { 'CF-Connecting-IP': ip } }));
+    const v4 = key('192.0.2.1');
+    expect(v4).toBe('ip:192.0.2.1');
+    expect(key('192.000.002.001')).toBe(v4);
+    expect(key('::ffff:192.0.2.1')).toBe(v4);
+    expect(key('::FFFF:c000:201')).toBe(v4);
+    expect(key('::ffff:192.0.2.2')).not.toBe(v4);
+    expect(key('192.0.2.2')).not.toBe(v4);
+
+    const v6 = key('2001:db8::1');
+    expect(v6).not.toBe('ip:anonymous');
+    expect(key('2001:0DB8:0000:0:0:0:0:1')).toBe(v6);
+    expect(key('2001:db8:0:ffff::2')).toBe(v6);
+    expect(key('2001:db8:1::1')).not.toBe(v6);
+    for (const bad of ['', '999.1.2.3', '1::2::3', 'bad::ip', '192.0.2.1\t2']) {
+      expect(key(bad)).toBe('ip:anonymous');
+    }
+  });
+
   it('extracts CF-Connecting-IP strictly without trusting X-Forwarded-For and guards parseRequestUrl (#4763)', async () => {
     const spoofed = new Request('https://arcward.app/_/obs', {
       headers: {

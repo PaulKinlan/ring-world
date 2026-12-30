@@ -324,6 +324,10 @@ describe('sharedWorkers build plugin (#6545)', () => {
       '/repo/packages/worldgen/src/context/ring.ts',
       '/repo/packages/worldgen/src/water/water-at.ts',
       '/repo/packages/worldgen/src/overview/overview.ts',
+      '/repo/packages/worldgen/src/overview/overview-water-job.ts',
+      '/repo/packages/worldgen/src/overview/visit-water-overlaps.ts',
+      '/repo/packages/worldgen/src/overview/water-overlaps.ts',
+      '/repo/packages/worldgen/src/overview/preview/wasm/fallback-ts.ts',
       '/repo/packages/worldgen/src/generators/dispatch.ts',
     ]) {
       expect(test.test(included), `expected core match: ${included}`).toBe(true);
@@ -331,6 +335,7 @@ describe('sharedWorkers build plugin (#6545)', () => {
     for (const excluded of [
       '/repo/packages/worldgen/src/generators/alpine-fjord-v1.ts',
       '/repo/packages/worldgen/src/overview/plants/index.ts',
+      '/repo/packages/worldgen/src/overview/preview/wasm/bytes.ts',
       '/repo/packages/worldgen/src/ecology/grid.ts',
       '/repo/packages/worldgen/src/features/sites.ts',
       '/repo/packages/worldgen/src/life/tree-of-life/index.ts',

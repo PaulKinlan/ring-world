@@ -69,7 +69,7 @@ the next page. Rows have the same fields as `pnpm logs --json`.
 | `/admin/api/spans` | sampled spans | `name`, `thread`, `build`, `min_dur` (ms) |
 | `/admin/api/perf` | histogram windows (p50, p95, p99, max) | `name`, `thread`, `build` |
 | `/admin/api/counts` | counters | `name`, `thread`, `build` |
-| `/admin/api/frames` | histograms per thread and name (`pnpm logs frames`) | `budget` (ms) |
+| `/admin/api/frames` | histograms per device cohort, quality, thread and name (`pnpm logs frames`) | `budget`, `lowBudget`, `highBudget` (ms) |
 | `/admin/api/slow` | frames and long animation frames over budget, with spans (`pnpm logs slow`) | `automation`, `budget` (ms) |
 | `/admin/api/sessions` | one row per session with record counts (default last 24 h) | |
 | `/admin/api/sessions/<id>` | everything one session sent, oldest first, up to 2000 rows per table; `truncated` and `next.offset` say when there is more | `limit`, `offset` |
@@ -94,7 +94,7 @@ pnpm -s logs errors --remote --since 24h --automation agent --json
 
 These rows (including slow histograms) carry `automation` plus `browser` (family/major),
 `platform`, `webdriver` (1/0) and `hardwareConcurrency` from the first `obs.start`.
-Any retained automated boot, Android probe or software GPU marker (as for `players=1` below) makes
+Any retained automated boot, probe or software GPU marker (as for `players=1` below) makes
 the session `agent`, even without a boot or with `webdriver: 0`. Otherwise `human`
 requires an explicit negative automation flag at first boot, **not proof of a person**.
 Unknown sessions appear only in `all`. Older markers may lack browser details. New clients split
@@ -106,10 +106,12 @@ check the session's GPU as well. `gpu: "unknown"` is not evidence of a player
 budget breach or proof of automation. An empty digest is not a pass.
 
 **Real players only (`players=1`).** Agents test against production in headless
-Chromium, so their sessions land in the same tables as players'. `players=1` leaves out
+Chromium. Point production harnesses at `?telemetry=off` or send `Sec-GPC: 1`
+to avoid recording test traffic. `players=1` leaves out
 sessions that ran under automation (`obs.start` carries `automated: true` when
-`navigator.webdriver` is set), likely probes (`obs.start` reports `platform: "Android"`
-and numeric `hardwareConcurrency >= 64` even with WebDriver off), or sessions
+`navigator.webdriver` is set), likely probes (`obs.start` reports numeric `hardwareConcurrency`
+of at least 64 on Android or at least 32 with missing or empty `platform`, or a
+`navigation` reports 0–5 ms TTFB, 0–80 ms DCL and a positive transfer below 5000 bytes), or sessions
 on a software GPU (`isSoftware` on `gpu` or
 `perf.device`, `perf.device` arch SwiftShader or llvmpipe, or `render.adapter`
 `isFallbackAdapter`); the software-GPU rule also catches
@@ -134,6 +136,23 @@ in D1. This samples windows, not sessions or individual frames. Small batches ha
 higher per-window sampling rate; use it for spotting regressions, not fleet-wide totals.
 Counts remain overflow-only. Check `/admin/api/summary` for `analyticsEngine` (credentials
 configured) and `/admin/api/frames` for `source` (actual read path).
+
+**Compare frame budgets within a cohort.** Match platform, hardware concurrency (when
+available), quality, thread and metric before comparing days. A change from Linux/high
+traffic to Android/low is not evidence of a laptop regression. D1 joins `obs.start`
+by session for `platform` and `hardwareConcurrency`. Analytics Engine has no session
+join: it stores only a coarse platform from the request user agent and omits hardware
+concurrency. Both paths use the batch's `low` or `high` quality at flush, not a guess
+from the platform or a fixed startup tier. Missing markers and older windows stay
+in the results with unknown dimensions (`null`, empty or `?`); don't assign them to a tier.
+
+For example, `pnpm -s logs frames --remote --since 24h --budget high:16.6 --budget low:33`
+counts windows whose p95 exceeds each row's `budget` in ms (`overBudget`). These are
+example frame-interval thresholds, not GPU pass budgets. `laptop:` aliases `high:`;
+it doesn't detect laptops. A plain `--budget 20` sets the default for all tiers without
+an override, including unknown quality (otherwise 16.6 ms). The API equivalents are
+`?budget=20&highBudget=16.6&lowBudget=33`. Raise `--limit` to see more cohorts; rows
+are ordered by worst p95 across cohorts.
 
 **Daily check:** `pnpm -s logs frames --remote --since 24h --json | jq length` must be
 non-zero with active traffic. Zero means the field budget check is blind, not passing.

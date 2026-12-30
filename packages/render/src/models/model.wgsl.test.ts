@@ -29,6 +29,12 @@ function toBinary16(value: number, ftz = false): number {
 }
 
 describe('model.wgsl optimization invariants (#736, #1116)', () => {
+  it('keeps model dither coefficients constant through Naga override specialization', () => {
+    for (const shader of [MODEL_SHADER_WGSL, MODEL_SHADER_F16_WGSL]) {
+      expect(shader).toMatch(/fn modelDitherNoise[^}]*const magic = vec3<f32>/);
+    }
+  });
+
   it('deduplicates vertex yaw and ring curvature basis across position, normal, and up', () => {
     expect(MODEL_SHADER_WGSL).toContain('fn modelRingBasis(');
     expect(MODEL_SHADER_WGSL).toContain('fn modelToLocalBasis(');

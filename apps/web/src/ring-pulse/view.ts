@@ -1,5 +1,5 @@
 // The ring pulse on screen (design 82): one line of caption with no box round it, and a button
-// that offers the pulse until it has been used once.
+// that offers the pulse until it has been sent once.
 
 const STYLE_ID = 'aw-ring-pulse-style';
 const CSS = `
@@ -23,6 +23,9 @@ const CSS = `
 .aw-ring-pulse kbd { font: inherit; opacity: 0.75; margin-left: 8px; }
 .aw-ring-pulse button[hidden], html.aw-clean .aw-ring-pulse, body.aw-clean .aw-ring-pulse,
 .aw-clean .aw-ring-pulse, body:has(.aw-ui.aw-clean) .aw-ring-pulse { display: none; }
+/* The arch flight's offer and words come first. */
+body:has(.aw-af-offer:not([hidden])) .aw-ring-pulse button,
+body:has(.aw-af-line[data-shown='true']) .aw-ring-pulse { display: none; }
 /* On a narrow page the lower corners are full, so the words sit above them. */
 @media (max-width: 1279px) { .aw-ring-pulse { bottom: auto; top: 50dvh; max-width: min(430px, calc(100dvw - 32px)); } }
 @media (prefers-reduced-motion: reduce) { .aw-ring-pulse p { transition: none; } }
@@ -37,6 +40,8 @@ interface RingPulseView {
   /** Shows a line, or fades the current one out. */
   say(text: string | null): void;
   offer(shown: boolean): void;
+  /** The button has the keyboard focus, so hiding it would lose the player's place. */
+  readonly offerFocused: boolean;
   remove(): void;
 }
 
@@ -69,8 +74,11 @@ export function mountRingPulseView(doc: Document, onSend: () => void): RingPulse
       line.textContent = text;
       line.setAttribute('data-on', '');
     },
+    get offerFocused() {
+      return !button.hidden && doc.activeElement === button;
+    },
     offer(shown) {
-      button.hidden = !shown;
+      if (button.hidden === shown) button.hidden = !shown;
     },
     remove() {
       host.remove();

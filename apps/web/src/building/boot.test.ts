@@ -14,6 +14,7 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_A11Y_SETTINGS_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import { registerSharedEditsHost } from '../shared-edits/player-tools.ts';
 import { SHARED_EDITS_DELTA_EVENT } from '../shared-edits/types.ts';
+import { linkBootPortsToApp } from '../skeleton/flag-helpers.ts';
 import {
   computeBuildingAcoustics,
   computeBuildingPartPan,
@@ -729,6 +730,84 @@ describe('building/boot (#1382)', () => {
     ctrl3.stop();
 
     ctrl.stop();
+  });
+
+  it('composes trusted committed parts with manual placements and drops them on undo and ring switch', async () => {
+    const { app, swapRing } = makeFakeApp('amber-reach');
+    Object.assign(app, { flags: ['building', 'sidekick', 'sidekick-build'] });
+    const simWorker = new EventTarget();
+    const controller = { ownerId: 'alice', sidekick: 'alice:1' };
+    const unsubscribe = vi.spyOn(simWorker, 'removeEventListener');
+    linkBootPortsToApp(
+      {} as Parameters<typeof linkBootPortsToApp>[0],
+      app,
+      '',
+      () => simWorker as Worker,
+    );
+    const env = makeStubEnv();
+    const channel = new MessageChannel();
+    const batches: import('./render-bridge.ts').BuildingRenderBatchPayload[] = [];
+    channel.port2.onmessage = ({ data }) => {
+      if (data.batch) batches.push(data.batch);
+    };
+    const ctrl = attachBuildingBridge(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      enableAudio: false,
+      storage: null,
+      renderPort: channel.port1,
+    });
+    try {
+      ctrl.placePartAt('stone-wall', { ts0: 0, s: 10, u: 0, h: 10 }, 0);
+      const part = {
+        id: 1,
+        author: 'agent:sidekick:alice:tower',
+        authorKind: 'agent',
+        kind: 'roof-slate',
+        pos: { ts0: 0, s: 20, u: 4, h: 14 },
+        yawRad: 1.25,
+        mat: 1,
+        scaleX: 2,
+        scaleY: 1,
+        scaleZ: 1,
+        patina: 0,
+        seed: 3,
+      };
+      const data = {
+        v: 1,
+        type: '__arcwardSidekickParts',
+        ...controller,
+        ringKey: ctrl.getState().ringKey,
+        parts: [part],
+      };
+      const send = (payload: unknown) =>
+        simWorker.dispatchEvent(new MessageEvent('message', { data: payload }));
+      send({ ...data, ownerId: 'bob' });
+      send({ ...data, ringKey: 'elsewhere' });
+      send(data);
+      await vi.waitFor(() => expect(batches.at(-1)?.count).toBe(2));
+      expect(batches.filter((b) => b.count === 2)).toHaveLength(1);
+      expect(Array.from(batches.at(-1)?.s ?? [])).toEqual([10, 20]);
+      expect(batches.at(-1)?.yawRad[1]).toBe(1.25);
+      expect(batches.at(-1)?.scaleX[1]).toBe(2);
+      send({ ...data, parts: [] });
+      await vi.waitFor(() => expect(batches.at(-1)?.count).toBe(1));
+      expect(batches.at(-1)?.s[0]).toBe(10);
+      send({
+        ...data,
+        parts: Array.from({ length: BUILDING_MAX_PARTS }, (_, i) => ({ ...part, id: i + 1 })),
+      });
+      await vi.waitFor(() => expect(batches.at(-1)?.count).toBe(BUILDING_MAX_PARTS));
+      expect(batches.at(-1)?.s[0]).toBe(10);
+      expect(batches.at(-1)?.s[BUILDING_MAX_PARTS - 1]).toBe(20);
+      swapRing('verdant-halo');
+      send(data);
+      expect(ctrl.packNow().count).toBe(0);
+    } finally {
+      ctrl.stop();
+      channel.port2.close();
+    }
+    expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
   it('streams placed shelter batches from attachBuildingBridge over renderPort into attachBuildingRenderBridge and clears on stop()', async () => {

@@ -134,10 +134,10 @@ export function formatSlow(r: SlowReport): string {
 
 export function formatFrames(rows: HistSummary[], budget: number): string {
   if (!Array.isArray(rows) || rows.length === 0) return 'No histograms.';
-  const head = `${'thread'.padEnd(8)} ${'name'.padEnd(20)} ${'windows'.padStart(7)} ${'samples'.padStart(8)} ${'p50'.padStart(7)} ${'p95'.padStart(7)} ${'p99'.padStart(7)} ${'max'.padStart(7)}  over ${budget}`;
+  const head = `${'thread'.padEnd(8)} ${'name'.padEnd(20)} ${'windows'.padStart(7)} ${'samples'.padStart(8)} ${'p50'.padStart(7)} ${'p95'.padStart(7)} ${'p99'.padStart(7)} ${'max'.padStart(7)}  over  budget  platform  hc  quality`;
   const lines = rows.map(
     (h) =>
-      `${(h.thread ?? '?').padEnd(8)} ${(h.name ?? '?').padEnd(20)} ${String(h.windows).padStart(7)} ${String(h.samples).padStart(8)} ${n1(h.p50).padStart(7)} ${n1(h.p95).padStart(7)} ${n1(h.p99).padStart(7)} ${n1(h.max).padStart(7)}  ${h.overBudget}`,
+      `${(h.thread ?? '?').padEnd(8)} ${(h.name ?? '?').padEnd(20)} ${String(h.windows).padStart(7)} ${String(h.samples).padStart(8)} ${n1(h.p50).padStart(7)} ${n1(h.p95).padStart(7)} ${n1(h.p99).padStart(7)} ${n1(h.max).padStart(7)}  ${h.overBudget}  ${h.budget ?? budget}  ${h.platform || '?'}  ${h.hardwareConcurrency ?? '?'}  ${h.quality || '?'}`,
   );
   return [head, ...lines].join('\n');
 }

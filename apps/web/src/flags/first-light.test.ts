@@ -1,6 +1,7 @@
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
+import { trackPlay } from '../lazy-input.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import firstLightFlag, { FIRST_LIGHT_FLAG } from './first-light.ts';
@@ -70,9 +71,11 @@ describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
   } as unknown as Event;
 
   it.each([
-    ['cancels the pending arrival teleport on a key press', new Event('keydown'), false],
-    ['keeps the pending arrival teleport on the phone start tap', startTap, true],
-  ])('%s before sim emits its first grounded view (#6641)', async (_name, input, teleports) => {
+    ['cancels on a key press', new Event('keydown'), false, false],
+    ['keeps framing on the phone start tap', startTap, true, false],
+    ['keeps framing on an early phone start tap', startTap, true, true],
+    ['cancels on an early phone gesture', new Event('pointerdown'), false, true],
+  ])('%s before the first grounded view', async (_name, input, teleports, early) => {
     const winListeners = new Map<string, Set<(e: Event) => void>>();
     const prevWindow = globalThis.window;
     Object.defineProperty(globalThis, 'window', {
@@ -99,7 +102,9 @@ describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
       const ringReady = new Promise<void>((r) => {
         resolveRing = r;
       });
+      const play = early ? trackPlay() : undefined;
       const app = {
+        play,
         spec: ringSpecFromName('amber-reach').spec,
         address: { ring: 'amber-reach', overrides: {}, flags: [FIRST_LIGHT_FLAG] },
         flags: [FIRST_LIGHT_FLAG],
@@ -122,6 +127,12 @@ describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
         }),
       } as unknown as App;
 
+      if (early) {
+        if (input !== startTap) {
+          for (const fn of [...(winListeners.get('pointerdown') ?? [])]) fn(startTap);
+        }
+        for (const fn of [...(winListeners.get(input.type) ?? [])]) fn(input);
+      }
       const stop = firstLightFlag.apply?.(app);
       resolveRing();
       await import('../first-light/boot.ts');
@@ -130,8 +141,9 @@ describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
       // Before sim publishes a grounded view, no h=0 teleport was sent.
       expect(sent.some((m) => m.type === 'teleport')).toBe(false);
 
-      // The input comes before the first grounded sim 'view' arrives.
-      for (const fn of [...(winListeners.get(input.type) ?? [])]) fn(input);
+      if (!early) {
+        for (const fn of [...(winListeners.get(input.type) ?? [])]) fn(input);
+      }
       (viewListener as ((msg: unknown) => void) | null)?.({
         pos: { ts0: 0, s: 120, u: 40, h: 38 },
         look: [0, 0],
@@ -139,7 +151,9 @@ describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
       });
       expect(sent.some((m) => m.type === 'teleport')).toBe(teleports);
       stop?.();
+      play?.stop();
       expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
+      expect(winListeners.get('pointerdown')?.size ?? 0).toBe(0);
       // Let any budgeted mountLazyFlag slice-reset timer settle before exiting shared Node worker.
       await new Promise((r) => setTimeout(r, 10));
     } finally {

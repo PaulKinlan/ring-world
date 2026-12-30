@@ -31,6 +31,8 @@ import {
 import { type CardInput, createContextCardBuilder } from './context/index.ts';
 import { mountSidekickUi } from './ui-mount.ts';
 
+export { buildOwner } from './viewer.ts';
+
 interface SimWorkerLike {
   postMessage(message: unknown): void;
 }

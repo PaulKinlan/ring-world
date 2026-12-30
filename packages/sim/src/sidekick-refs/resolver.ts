@@ -192,7 +192,43 @@ export function createRefResolver(
   const selection = options.selection ?? new BuildSelection();
   const getBuilds = options.builds ?? liveBuildsForWorld;
 
-  function handle(world: World, message: Request): Reply | null {
+  function surveyReticle(world: World, ring: RingSpec) {
+    return surveyViewWithHit(
+      sharedRingContext(ring),
+      world.view,
+      waterEnabled(world) ? activeWater(world) : null,
+      getActiveDigVolume(world)?.store,
+      { timeS: world.clock.timeS, repairedMask: getArtificialRepairedMask(world) },
+    );
+  }
+
+  function resolveSelected(
+    world: World,
+    ring: RingSpec,
+    hit: ReturnType<typeof surveyViewWithHit>,
+  ) {
+    const visibleM =
+      hit.hitDistM !== undefined && Number.isFinite(hit.hitDistM)
+        ? Math.max(0, hit.hitDistM)
+        : groundSurveyRangeM(ring);
+    return selection.resolve(world, getBuilds(world), visibleM);
+  }
+
+  function selectReticle(world: World) {
+    const { ring, view } = world;
+    if (!ring || !isFullRingSpec(ring) || !isValidPos(view.pos)) return;
+    if (!Number.isFinite(view.yaw) || !Number.isFinite(view.pitch)) return;
+    // Resolve only the reticle fallback. A miss leaves the old pin cleared.
+    selection.select(world, null);
+    const hit = resolveSelected(world, ring, surveyReticle(world, ring));
+    if (hit) selection.select(world, hit.instanceId);
+  }
+
+  function resolve(
+    world: World,
+    message: Request,
+  ): { reply: Reply; selectedId: number | null } | null {
+    let selectedId: number | null = null;
     const { ring, view } = world;
     // Match the context card's six slots and bound geometry work before any queries.
     if (
@@ -218,14 +254,7 @@ export function createRefResolver(
     let candidates: readonly Feature[] | undefined;
     const nearby = () => (candidates ??= source.featuresNear(ring, view.pos, SEARCH_M));
     let surveyHit: ReturnType<typeof surveyViewWithHit> | undefined;
-    const survey = () =>
-      (surveyHit ??= surveyViewWithHit(
-        ctx,
-        view,
-        waterEnabled(world) ? activeWater(world) : null,
-        getActiveDigVolume(world)?.store,
-        { timeS: world.clock.timeS, repairedMask: getArtificialRepairedMask(world) },
-      ));
+    const survey = () => (surveyHit ??= surveyReticle(world, ring));
     const refs: ResolvedSidekickRef[] = [];
     for (const ref of new Set<SidekickRef>(message.refs)) {
       if (typeof ref !== 'string' || ref.length > 64) continue;
@@ -240,15 +269,10 @@ export function createRefResolver(
         material = hit.result.material;
       } else if (ref === '@selected') {
         if (!world.flags.has(SIDEKICK_BUILD_FLAG)) continue;
-        const hit = survey();
-        const visibleM =
-          hit.hitDistM !== undefined && Number.isFinite(hit.hitDistM)
-            ? Math.max(0, hit.hitDistM)
-            : groundSurveyRangeM(ring);
-        const projected = extractSelectedSummary(
-          selection.resolve(world, getBuilds(world), visibleM),
-        );
-        if (!projected) continue;
+        const hit = resolveSelected(world, ring, survey());
+        const projected = extractSelectedSummary(hit);
+        if (!projected || !hit) continue;
+        selectedId = hit.instanceId;
         pos = projected.pos;
         selected = projected.selected;
       } else if (ref.startsWith('@place:')) pos = places.lookup(ringKey(ring), ref.slice(7));
@@ -271,7 +295,25 @@ export function createRefResolver(
       if (selected) binding.selected = selected;
       refs.push(binding);
     }
-    return { v: 1, type: 'refsResolved', ownerId, sidekick, id: message.id, refs };
+    return {
+      reply: { v: 1, type: 'refsResolved', ownerId, sidekick, id: message.id, refs },
+      selectedId,
+    };
   }
-  return { places, selection, handle };
+  function handle(world: World, message: Request): Reply | null {
+    return resolve(world, message)?.reply ?? null;
+  }
+  // Instance handles stay inside the worker; only the projected summary crosses the channel.
+  function resolveSelectedId(world: World): number | null {
+    const result = resolve(world, {
+      v: 1,
+      type: 'resolveRefs',
+      ownerId,
+      sidekick,
+      id: 0,
+      refs: ['@selected'],
+    });
+    return result?.reply.refs[0]?.selected ? result.selectedId : null;
+  }
+  return { places, selection, selectReticle, handle, resolveSelected: resolveSelectedId };
 }

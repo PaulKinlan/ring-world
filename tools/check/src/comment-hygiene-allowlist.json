@@ -3,10 +3,8 @@
   "apps/collector/src/test/worker.ts": 1,
   "apps/web/dev/serve.test.ts": 1,
   "apps/web/src/bench/settle.ts": 1,
-  "apps/web/src/flags/instant-class-switch.browser.test.ts": 2,
   "apps/web/src/glass-hud/glass-hud.browser.test.ts": 1,
   "apps/web/src/live-presence/net-worker.browser.test.ts": 1,
-  "apps/web/src/mobile/integration.browser.test.ts": 1,
   "apps/web/src/perf-offer/offer.ts": 1,
   "apps/web/src/ring-atlas/journey-planner.test.ts": 1,
   "apps/web/vitest.config.ts": 1,
@@ -28,6 +26,6 @@
   "packages/worldgen/src/water/network/wasm/wasm.test.ts": 1,
   "tools/bench/visual/runner.ts": 2,
   "tools/bench/visual/settled-shot.ts": 1,
-  "tools/check/src/test-hygiene.ts": 3,
+  "tools/check/src/test-hygiene.ts": 1,
   "tools/logs/src/test/fixture.ts": 1
 }

@@ -50,8 +50,8 @@ it filed (label `audit`) and the report comment it left last time.
 
 Container notes: set `ARCWARD_CHROMIUM=/opt/pw-browsers/chromium-1243/chrome-linux64/chrome`
 (or whatever `ls /opt/pw-browsers` shows) for bench and browser tests. For Playwright
-preview checks, use `webgpuLaunchOptions()` from `@arcward/testkit` (or `browserLaunchOptions()`
-/ `headlessGpuArgs()` from `tools/bench/src/headless-gpu.ts`). On macOS without
+preview checks, use `webgpuLaunchOptions()` from `@arcward/testkit` or `browserLaunchOptions(true)`
+from `tools/bench/src/runner.ts` (which calls `headlessGpuArgs()` from `tools/bench/src/headless-gpu.ts`). On macOS without
 `ARCWARD_CHROMIUM`, pass `channel: 'chromium'` alongside `headlessGpuArgs()` — Playwright's
 default `chromium_headless_shell` drops the WebGPU device (`A valid external Instance reference
 no longer exists`). On Linux without a hardware GPU or Vulkan driver override, `headlessGpuArgs()`
@@ -81,6 +81,94 @@ renderer stop rather than a panel bug. Check for actual scenery in the screensho
 or successful `requestDevice()`. See the [bare launch](../log/2026-12-15-gh-6659.md),
 [explicit ANGLE comparison](../log/2026-12-14-gh-6118.md), and [sidekick preview check](../log/2026-12-19-fix-7221-sidekick-preview-device-loss.md);
 don't assume every `destroyed` loss has this cause.
+
+### Mobile preview smoke check
+
+On Linux, pinning `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` to SwiftShader selects a
+Vulkan driver, **not** the ANGLE backend. Remove `--use-angle=swiftshader` even with a
+pinned ICD. Use the bench launcher below from the repo root with `PREVIEW` exported
+as the preview origin. It enables Vulkan and selects `--use-angle=vulkan` on Linux.
+
+```sh
+node --input-type=module <<'JS'
+import { chromium } from 'playwright';
+import { browserLaunchOptions } from './tools/bench/src/runner.ts';
+const browser = await chromium.launch(browserLaunchOptions(true));
+try {
+  const page = await browser.newPage({ viewport: { width: 844, height: 390 },
+    deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  const losses = [];
+  page.on('console', msg => {
+    if (/GPU device los|external Instance reference/i.test(msg.text())) losses.push(msg.text());
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 2 });
+  await page.goto(new URL('/?flags=mobile-quality-tier', process.env.PREVIEW).href,
+    { waitUntil: 'domcontentloaded' });
+  await page.getByText('Tap to start', { exact: false }).first().waitFor();
+  await page.waitForTimeout(12_000);
+  if (losses.length) throw new Error(losses.join('\n'));
+  if ((await page.locator('body').innerText()).includes('renderer stopped')) {
+    throw new Error('Mobile renderer stopped');
+  }
+  console.log(await page.locator('canvas').first().evaluate(c => [c.width, c.height]));
+  if (process.env.MOBILE_PNG) {
+    const { once } = await import('node:events');
+    const { writeFile } = await import('node:fs/promises');
+    const [[{ data }]] = await Promise.all([
+      once(cdp, 'Page.screencastFrame', { signal: AbortSignal.timeout(30_000) }),
+      cdp.send('Page.startScreencast', { format: 'png' }),
+    ]);
+    await writeFile(process.env.MOBILE_PNG, Buffer.from(data, 'base64'));
+  }
+} finally {
+  await browser.close();
+}
+JS
+```
+
+The wait covers the reported 10.5 s failure, not a performance budget. The prompt
+and a 1266×585 canvas were present even on the broken path. To check presentation,
+repeat with `export MOBILE_PNG=/tmp/mobile-boot.png` and inspect the new PNG for
+terrain behind the controls. Only use the file if the command succeeded. After the
+loss checks, this takes one Chromium screencast frame and closes the browser. It
+avoids a full DPR 3 screenshot (844×390 output here instead of 2532×1170), so use
+it for scenery checks, not pixel comparisons. A capture timeout alone does not
+diagnose device loss. [Launch comparison](../log/2026-12-27-gh-7592.md) ·
+[Capture measurements](../log/2026-12-27-gh-7594.md).
+
+### Fresh sidekick preview smoke check
+
+On Linux, even `--enable-unsafe-webgpu --use-vulkan=swiftshader --enable-unsafe-swiftshader`
+can fail before any benchmark interaction. Selecting a Vulkan driver does not enable Vulkan
+and select it for ANGLE. Use the bench launcher from the repo root instead. Set `PREVIEW` to
+the preview origin, then run:
+
+```sh
+node --input-type=module <<'JS'
+import { chromium } from 'playwright';
+import { browserLaunchOptions } from './tools/bench/src/runner.ts';
+const browser = await chromium.launch(browserLaunchOptions(true));
+try {
+  const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
+  const losses = [];
+  page.on('console', msg => {
+    if (/GPU device los|external Instance reference/i.test(msg.text())) losses.push(msg.text());
+  });
+  await page.goto(new URL('/?flags=sidekick,sidekick-build', process.env.PREVIEW).href,
+    { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(10_000);
+  if (losses.length) throw new Error(losses.join('\n'));
+  await page.waitForSelector('dialog.aw-sidekick', { state: 'attached' });
+  await page.screenshot({ path: '/tmp/sidekick-boot.png' });
+} finally {
+  await browser.close();
+}
+JS
+```
+
+Inspect `/tmp/sidekick-boot.png` for scenery behind the HUD before collecting benchmark data.
+[Launch comparison and Chromium stderr](../log/2026-12-22-gh-7500.md).
 
 ## Performance audit
 

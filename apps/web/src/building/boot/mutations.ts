@@ -116,6 +116,7 @@ export function createBuildingMutationActions(
   function loadForRing(spec: RingSpec | undefined): void {
     aimRender.clearPlacedPulse();
     state.currentSpec = spec;
+    state.sidekickParts = [];
     state.statusMessage = '';
     try {
       audioBridge.onRingSwap(spec);

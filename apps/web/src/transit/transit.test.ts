@@ -252,6 +252,27 @@ describe('transit/boot end-to-end controller (#1355)', () => {
     }
   });
 
+  it('publishes once a second at rest but detects movement at the normal polling cadence', () => {
+    const pos = { ts0: 0, s: 0, u: 0, h: 12 };
+    const harness = createMockApp(ringSpecFromName('amber-arc').spec, pos);
+    const doc = createFakeDoc();
+    const win = createFakeWin();
+    vi.useFakeTimers();
+    try {
+      const boot = attachTransitBoot(harness.app, { doc, win });
+      const publish = vi.fn();
+      doc.addEventListener(TRANSIT_RIDE_EVENT, publish);
+      vi.advanceTimersByTime(1000);
+      expect(publish).toHaveBeenCalledTimes(1);
+      harness.setPos({ ...pos, s: 100 });
+      vi.advanceTimersByTime(100);
+      expect(publish).toHaveBeenCalledTimes(2);
+      boot.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('discovers stations by strict proximity, replays on ready, and toggles selector via KeyZ', () => {
     const spec = ringSpecFromName('amber-arc').spec;
     const ctx = ringContext(spec);

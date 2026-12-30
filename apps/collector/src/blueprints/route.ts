@@ -135,13 +135,21 @@ export async function handleBlueprints(
       await bucket.delete(deleted.object_key);
       return noContent();
     }
-    const row = await db
+    const lookup = db
       .prepare('SELECT object_key FROM blueprints WHERE owner = ? AND id = ?')
-      .bind(owner, id)
-      .first<FileRow>();
+      .bind(owner, id);
+    const row = await lookup.first<FileRow>();
     if (!row) return missing();
-    const object = await bucket.get(row.object_key);
-    if (!object) return unavailable();
+    let object = await bucket.get(row.object_key);
+    if (!object) {
+      // Another device may have replaced or deleted this version after lookup.
+      // Follow a changed pointer once, always under the same owner and id.
+      const current = await lookup.first<FileRow>();
+      if (!current) return missing();
+      if (current.object_key === row.object_key) return unavailable();
+      object = await bucket.get(current.object_key);
+      if (!object) return unavailable();
+    }
     return new Response(await object.arrayBuffer(), {
       headers: {
         'Content-Type': 'application/json; charset=utf-8',

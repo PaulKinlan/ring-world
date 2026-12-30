@@ -76,9 +76,11 @@ const HELP =
   'Add an entry for each name (see the README in that folder).';
 
 describe('everything the running game stores is registered', () => {
-  it('boots the default page and checks what it wrote', async () => {
+  it('boots the game with default stores and checks what it wrote', async () => {
     const before = new Set((await observeBrowserStorage()).map((o) => `${o.area}\n${o.name}`));
-    const page = boot(state, []);
+    // Keep the default page stores and real workers. The PLUMBING preset also
+    // disables storage features such as app-atlas-store.
+    const page = boot(state, ['no-render-hifi', 'no-render-terrain', 'no-render-atmosphere']);
     // The first sim view and the lazy store opens can arrive in either order.
     await until(
       () => page.views.length > 0 && (used.length > 0 || opfsCalls.length > 0),

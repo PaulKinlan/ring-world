@@ -114,6 +114,7 @@ export interface BuildingBridgeState {
   currentSpec: RingSpec | undefined;
   currentKey: string;
   parts: BuildingPartRecord[];
+  sidekickParts: readonly BuildingPartRecord[];
   nextPartId: number;
   shelter: EnclosedShelterStatus;
   wasSheltered: boolean;

@@ -1,7 +1,7 @@
 // Build-only WGSL size trim (#6534). Shader sources reach the bundles as `*.wgsl?raw` string
 // literals. At build time this plugin:
 // - drops whole-line `//` comments and blank lines (about a fifth of the render WGSL source),
-//   keeping every code line byte-identical so runtime string anchors on code still match, and
+//   preserving indentation for runtime anchors except in three indentation-independent bodies, and
 // - exports each shader as a non-inlinable string, so the bundler stops copying a whole shader
 //   into every `if (!shader.includes(anchor))` check.
 // Together they take the Frame-1 `default-passes` chunk from ~277 to ~172 KiB gzip. Dev,
@@ -95,6 +95,18 @@ export function stripWgslSource(src: string): string {
   return src.endsWith('\n') ? `${body}\n` : body;
 }
 
+/** These bodies use only top-level precision aliases or no string substitutions at all. */
+const COMPACT_BODY =
+  /(?:^|\/)packages\/render\/src\/(?:sky\/sky|atmosphere-hifi\/hifi-sky|water\/water)\.wgsl$/;
+
+export function shippedWgslSource(file: string, src: string): string {
+  if (!stripsWgslFile(file)) return src;
+  const stripped = stripWgslSource(src);
+  if (!COMPACT_BODY.test(file.replaceAll('\\', '/'))) return stripped;
+  // Preserve attribute anchors (e.g. @builtin), comment markers and line breaks.
+  return stripped.replace(/^[ \t]+(?=[^ \t/@])/gm, '');
+}
+
 /** True for module ids `wgslStrip` loads (`/abs/path/x.wgsl?raw`). */
 export function isWgslRawId(id: string): boolean {
   return WGSL_RAW_RE.test(id);
@@ -107,7 +119,7 @@ export function isWgslRawId(id: string): boolean {
  * check, which shipped `terrain/terrain.wgsl` six times in `default-passes` (#6534).
  */
 export function wgslModuleCode(file: string, src: string): string {
-  const text = stripsWgslFile(file) ? stripWgslSource(src) : src;
+  const text = shippedWgslSource(file, src);
   return `export default String(${JSON.stringify(text)});`;
 }
 

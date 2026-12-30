@@ -32,6 +32,16 @@ export function isEditable(t: EventTarget | null | undefined): boolean {
 export const isMetaEvent = (e: KeyboardEvent): boolean =>
   e.key === 'Meta' || e.code === 'MetaLeft' || e.code === 'MetaRight';
 
+/**
+ * Shift makes a page shortcut of the survey and fly keys, unless a one-handed layout has claimed the
+ * key and its run key is held: then the player is running and surveying (#7565).
+ */
+export const isShiftChord = (
+  e: KeyboardEvent,
+  claimed: boolean | undefined,
+  running: boolean,
+): boolean => e.shiftKey && !(claimed && running);
+
 /** Native chords bypass bindings, including repeats. Observe a bare modifier's
  * binding (temporary unlock or crouch) without cancelling browser defaults. */
 export function keyPolicy(e: KeyboardEvent): 'native' | 'observe' | 'bind' {

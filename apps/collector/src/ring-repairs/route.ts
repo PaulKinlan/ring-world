@@ -11,6 +11,8 @@ import {
   clientIpRateKey,
   HourlyQuotaLimiter,
   hourlyQuota,
+  RateLimiter,
+  tokenBucketQuota,
 } from '../lib/rate-limit.ts';
 import type { StreamArgs, WorkArgs } from './notices.ts';
 import { parseRingRepairsPath } from './path.ts';
@@ -27,6 +29,9 @@ import {
 /** Isolate-scoped hourly HTTP request quotas (`120/hr` per identity, `360/hr` per IP). */
 const defaultWorkIdLimiter = new HourlyQuotaLimiter(120, 60);
 const defaultWorkIpLimiter = new HourlyQuotaLimiter(360, 360);
+
+// Match presence upgrades: 60 connections in a burst, then two per second.
+const eventsIpLimiter = new RateLimiter(60, 2);
 
 function canWork(grants: string | undefined, identityHash: string): boolean {
   if (!grants) return false;
@@ -104,6 +109,12 @@ async function handleRepairsEvents(
   if (request.method !== 'GET') {
     return methodNotAllowed('GET');
   }
+  const key = `repair-events:${clientIpRateKey(request)}`;
+  const verdict = await checkDualRateLimit({
+    ipMemory: tokenBucketQuota(eventsIpLimiter, key, Date.now()),
+    ipBinding: { binding: env.RL_WORLD_WRITE_IP, key },
+  });
+  if (!verdict.allowed) return noStoreJson({ ok: false, code: 'rate_limited' }, 429);
   const catalog = requestCatalog(rawRing, parsedUrl, request);
   if (!catalog) {
     return noStoreJson({ ok: false, code: 'invalid_ring', error: 'invalid ring address' }, 400);

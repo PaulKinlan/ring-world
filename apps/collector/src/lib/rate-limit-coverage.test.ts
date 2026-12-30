@@ -14,6 +14,7 @@ import type { Env } from '../env.ts';
 import { issueAgentToken } from '../identity/agent.ts';
 import { testSession } from '../identity/fixtures.ts';
 import { handleMcp, MCP_WRITE_TOOL_NAMES } from '../mcp/handler.ts';
+import * as renderer from '../og/render-png.ts';
 import { handlePush } from '../push/route.ts';
 import { repairMembers, testCoordinator } from '../ring-repairs/members.test-helper.ts';
 import { handleRingRepairs } from '../ring-repairs/route.ts';
@@ -217,6 +218,30 @@ function makeOgg(): Uint8Array<ArrayBuffer> {
 }
 
 describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4862)', () => {
+  it('denies repair event connections by IP before catalogue, DO or D1 access', async () => {
+    const { db, close } = makeFullSqliteD1();
+    try {
+      const { env, rlWorldIp } = makeSpyEnv(db, { denyWorldIp: 'repair-events:' });
+      env.RING_REPAIRS_DO = testCoordinator(env).namespace;
+      const lookup = vi.spyOn(env.RING_REPAIRS_DO, 'idFromName');
+      const prepare = vi.spyOn(db, 'prepare');
+      for (const ring of ['amber-hollow', 'invalid!']) {
+        const response = await handleRingRepairs(
+          new Request(`https://arcward.app/r/${ring}/repairs/events?class=small`, {
+            headers: { 'CF-Connecting-IP': '203.0.113.97' },
+          }),
+          env,
+        );
+        expect(response.status).toBe(429);
+      }
+      expect(rlWorldIp.calls).toEqual(Array(2).fill('repair-events:ip:203.0.113.97'));
+      expect(lookup).not.toHaveBeenCalled();
+      expect(prepare).not.toHaveBeenCalled();
+    } finally {
+      close();
+    }
+  });
+
   it('declares matching production and preview ratelimits bindings with valid period/limit and disjoint namespace_ids', () => {
     const raw = readFileSync(join(collectorRoot, 'wrangler.jsonc'), 'utf8');
     const parsed = JSON.parse(stripJsonComments(raw)) as WranglerConfigShape;
@@ -240,6 +265,8 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
       expect(pv).toBeDefined();
       if (!pv) continue;
       expect(p.simple.limit).toBeGreaterThan(0);
+      // A cold fork includes instructions, script, manifest and every bundle.
+      if (p.name === 'RL_MCP_READ_IP') expect(p.simple.limit).toBeGreaterThanOrEqual(67);
       expect([10, 60]).toContain(p.simple.period);
       expect(pv.simple).toEqual(p.simple);
       expect(p.namespace_id).toMatch(/^[1-9]\d*$/);
@@ -397,6 +424,26 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
           blockedIp.env,
         );
         expect(bRes.status).toBe(429);
+
+        // Both sessions hit the same denied /48 even across different IPv6 subnets.
+        const network = makeSpyEnv(db, { denyTelIp: 'obs:ip:ip:2001:db8:7' });
+        for (const [session, ip] of [
+          ['sess-a', '2001:db8:7::1'],
+          ['sess-b', '2001:db8:7:2::3'],
+        ] as const) {
+          const response = await handleObs(
+            new Request('https://arcward.app/_/obs', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+              body: JSON.stringify(
+                batch([{ k: 'count', n: 'c', th: 'main', t: 1, v: 1 }], session),
+              ),
+            }),
+            network.env,
+          );
+          expect(response.status).toBe(429);
+        }
+        expect(network.rlTelIp.calls).toEqual(['obs:ip:ip:2001:db8:7', 'obs:ip:ip:2001:db8:7']);
 
         // Blocked identity returns 429
         const blockedId = makeSpyEnv(db, { denyTelId: 'obs:id:noisy-sess' });
@@ -1182,6 +1229,70 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
     );
     expect(repRes.status).toBe(429);
     expect(batchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('costly public reads', () => {
+  it('rejects by IP before fetching assets or rendering, but serves cached cards', async () => {
+    const ip = '203.0.113.78';
+    const { env, rlMcpReadIp } = makeSpyEnv({} as D1Database, { denyMcpReadIp: ip });
+    const assets = vi.spyOn(env.ASSETS, 'fetch');
+    const render = vi.spyOn(renderer, 'renderOgCardPng');
+    const card = '/_/og/card.png';
+    const get = (path: string, method = 'GET') =>
+      route(
+        new Request(`https://arcward.app${path}`, {
+          method,
+          headers: { 'CF-Connecting-IP': ip },
+        }),
+        env,
+      );
+    try {
+      for (const path of ['/_fabric/source/live/README.md', '/_fabric/fork/bundle/0', card]) {
+        for (const method of ['GET', 'HEAD']) {
+          expect((await get(path, method)).status, path).toBe(429);
+        }
+      }
+      expect(assets).not.toHaveBeenCalled();
+      expect(render).not.toHaveBeenCalled();
+      vi.stubGlobal('caches', { default: { match: async () => new Response('cached') } });
+      expect(await (await get(card)).text()).toBe('cached');
+      expect(rlMcpReadIp.calls).toHaveLength(6);
+    } finally {
+      render.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('Fabric write routes consult both bindings', () => {
+  const code = '00000000-0000-4000-8000-000000000000';
+  it.each([
+    ['/_fabric/pull-requests', 'fabric:new:ip:203.0.113.61'],
+    ['/_fabric/inbox', 'fabric:new:ip:203.0.113.61'],
+    [`/_fabric/inbox/${code}`, `fabric:thread:${code}`],
+  ])('POST %s stops before D1 when either binding denies', async (path, identity) => {
+    const { db, close } = makeFullSqliteD1();
+    try {
+      const prepare = vi.spyOn(db, 'prepare');
+      for (const deny of [{ denyWorldId: 'fabric:' }, { denyWorldIp: 'fabric:' }]) {
+        const { env, rlWorldId, rlWorldIp } = makeSpyEnv(db, deny);
+        const response = await route(
+          new Request(`https://arcward.app${path}`, {
+            method: 'POST',
+            headers: { 'CF-Connecting-IP': '203.0.113.61' },
+            body: 'hello',
+          }),
+          env,
+        );
+        expect(response.status).toBe(429);
+        expect(rlWorldId.calls).toEqual([identity]);
+        expect(rlWorldIp.calls).toEqual(['fabric:ip:203.0.113.61']);
+        expect(prepare).not.toHaveBeenCalled();
+      }
+    } finally {
+      close();
+    }
   });
 });
 

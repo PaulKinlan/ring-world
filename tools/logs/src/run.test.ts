@@ -32,6 +32,37 @@ describe('runOnce', () => {
     expect(run('frames')).toMatch(/main\s+frame\.ms\s+2\s+600/);
   });
 
+  it('keeps device and quality cohorts separate and budgets each window', () => {
+    const g = fixture();
+    try {
+      g.db.exec(`UPDATE hists SET quality='high' WHERE id='h2';
+        UPDATE hists SET quality='low', session='phone' WHERE id='h1';
+        INSERT INTO hists (id,received_at,session,thread,name,t,count,p50,p95,p99,max,quality)
+        VALUES ('h4',1,'phone','main','frame.ms',1,10,8,15,16,17,'high');
+        INSERT INTO events (id,received_at,session,thread,name,t,data_json)
+        VALUES ('boot',1,'phone','main','obs.start',1,'{"platform":"Android","hardwareConcurrency":8}');`);
+      const args = parseArgs(['frames', '--budget', 'low:33', '--budget', 'high:10'], {}, T);
+      const output = runOnce(g.db, args);
+      expect(output).toContain('Android');
+      expect(output).toContain('low');
+      expect(JSON.parse(runOnce(g.db, { ...args, json: true }))).toMatchObject([
+        { quality: null, budget: 16.6 },
+        {
+          quality: 'low',
+          platform: 'Android',
+          hardwareConcurrency: 8,
+          windows: 1,
+          budget: 33,
+          overBudget: 0,
+        },
+        { quality: 'high', platform: 'Android', windows: 1, budget: 10, overBudget: 1 },
+        { quality: 'high', platform: null, windows: 1, budget: 10, overBudget: 1 },
+      ]);
+    } finally {
+      g.dispose();
+    }
+  });
+
   it('says so when there is nothing', () => {
     expect(run('errors', '--session', 'nobody')).toBe('No errors.');
     expect(run('slow', '--session', 'nobody')).toBe('No frames over 16.6 ms.');

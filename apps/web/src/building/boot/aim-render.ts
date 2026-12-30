@@ -83,7 +83,9 @@ export function createBuildingAimRenderHelpers(
   const { app, opts, doc, win, audioBridge, state, ui, onPresetClick, onUndoClick } = ctx;
 
   function packNow(): BuildingPartInstanceBuffer {
-    const count = Math.min(BUILDING_MAX_PARTS, state.parts.length);
+    // Keep hand placements first; worker IDs are independent of the stored part IDs.
+    const manual = state.parts.length;
+    const count = Math.min(BUILDING_MAX_PARTS, manual + state.sidekickParts.length);
     state.buffer.count = count;
     if (state.renderSender && state.sharedSync) {
       state.packedViewer = verifiedSharedAuthor(doc, state.currentKey);
@@ -91,7 +93,7 @@ export function createBuildingAimRenderHelpers(
     }
     const encFlag = state.shelter.sheltered ? 1 : 0;
     for (let i = 0; i < count; i++) {
-      const rec = state.parts[i];
+      const rec = i < manual ? state.parts[i] : state.sidekickParts[i - manual];
       if (!rec) continue;
       state.buffer.ts0[i] = rec.pos.ts0;
       state.buffer.s[i] = rec.pos.s;
@@ -103,11 +105,14 @@ export function createBuildingAimRenderHelpers(
       state.buffer.scaleX[i] = rec.scaleX;
       state.buffer.scaleY[i] = rec.scaleY;
       state.buffer.scaleZ[i] = rec.scaleZ;
-      state.buffer.enclosed[i] = encFlag;
+      state.buffer.enclosed[i] = i < manual ? encFlag : Number(rec.enclosed);
+      if (i >= manual) state.ownership[i] = 1;
       state.buffer.patina[i] = rec.patina;
       state.buffer.seed[i] = rec.seed;
       state.previewBuffer[i] =
-        rec.id === state.pulsedPartId ? BUILDING_PREVIEW_PLACED : BUILDING_PREVIEW_NONE;
+        i < manual && rec.id === state.pulsedPartId
+          ? BUILDING_PREVIEW_PLACED
+          : BUILDING_PREVIEW_NONE;
     }
     return state.buffer;
   }
@@ -157,7 +162,7 @@ export function createBuildingAimRenderHelpers(
     return {
       active: Boolean(state.currentSpec),
       ringKey: state.currentKey,
-      count: state.parts.length,
+      count: state.buffer.count,
       enclosedShelter: state.shelter,
       parts: state.buffer,
     };
@@ -170,7 +175,7 @@ export function createBuildingAimRenderHelpers(
    */
   function buildRenderSnapshot(): BuildingStateSnapshot {
     const baseState = buildState();
-    const n = Math.min(BUILDING_MAX_PARTS, state.parts.length);
+    const n = state.buffer.count;
     if (!state.panelOpen || !showsBuildPreview(state.lastAim) || n >= BUILDING_MAX_PARTS) {
       return {
         ...baseState,

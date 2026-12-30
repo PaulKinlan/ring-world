@@ -1,4 +1,7 @@
+import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { expect, it, vi } from 'vitest';
+import type { App } from '../../app.ts';
+import sidekick, { type ActiveSidekick, subscribeSidekick } from '../../flags/sidekick.ts';
 import { createSaveRegistry, defineStorageSave } from '../../save-registry/index.ts';
 import { mountBlueprintLibrary } from './index.ts';
 
@@ -46,6 +49,43 @@ function setup() {
   const save = () => host.querySelector('button')?.click();
   return { host, storage, place, lastJob, mount, input, save };
 }
+
+it('restores private builds for the active controller across solo boots', async () => {
+  const { mount, host, save } = setup();
+  const { spec } = ringSpecFromName('delvor-furraszen', presets.small);
+  const ownerId = `p_${'b'.repeat(32)}`;
+  const fetch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => Response.json({ ownerId }));
+  try {
+    for (const reload of [false, true]) {
+      const app = {
+        flags: ['sidekick', 'sidekick-build'],
+        address: { shared: false },
+        spec,
+      } as unknown as App;
+      const ready = new Promise<ActiveSidekick>((resolve) => {
+        subscribeSidekick(app, (session) => {
+          if (session) resolve(session);
+        });
+      });
+      const stop = sidekick.apply?.(app);
+      try {
+        const { controller } = await ready;
+        expect(controller.ownerId).toBe(ownerId);
+        expect(controller.sidekick).toBe(`${ownerId}:1`);
+        const unmount = mount(controller.ownerId ?? '');
+        if (!reload) save();
+        expect(host.querySelectorAll('li')).toHaveLength(1);
+        unmount();
+      } finally {
+        stop?.();
+      }
+    }
+  } finally {
+    fetch.mockRestore();
+  }
+});
 
 it('keeps the library out of world exports', () => {
   const registry = libraryRegistry();

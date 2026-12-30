@@ -5,7 +5,7 @@
 // Divided by one lap (2*pi*R/c) that is the fraction below. Two things fall out of it: the two
 // fronts meet overhead not at half time but at 0.82, and the second half seems to rush home.
 
-/** How long light needs to go once round, seconds. */
+/** Metres per second, in a vacuum. */
 export const SPEED_OF_LIGHT_MPS = 299_792_458;
 /** The shortest and longest a trip is shown for. Between them it runs at its true speed. */
 export const RING_PULSE_MIN_PLAY_S = 30;

@@ -94,6 +94,10 @@ export type SidekickBuildJobMessage = {
   type: 'sidekickBuildJob';
   job: Pick<BuildJob, 'id' | 'taskId' | 'ownerId' | 'sidekick'>;
   step: Extract<BuildStep, { kind: 'place' | 'modify' }>;
+  /** Solo modify only. The page echoes the original build id and current live receipt ids
+   * under the same task, with a fresh command id. Sim must match the committed instance
+   * or refuse; never resolve @selected for this command. Not a model-supplied step field. */
+  readonly refineOf?: { readonly jobId: string; readonly partIds: readonly number[] };
 };
 
 /** Design 77 §7. One sim commit delta, with the same identity as its enclosing state.
@@ -232,8 +236,17 @@ export function isBuildStep(value: unknown): value is BuildStep {
       switch (value.op) {
         case 'taller':
         case 'shorter':
+          return (
+            count(value.cells) &&
+            value.cells > 0 &&
+            value.cells * BLUEPRINT_STEP_H_M <= BLUEPRINT_MAX_HEIGHT_M
+          );
         case 'wider':
-          return count(value.cells) && value.cells > 0;
+          return (
+            count(value.cells) &&
+            value.cells > 0 &&
+            value.cells * BLUEPRINT_GRID_M <= BLUEPRINT_MAX_FOOTPRINT_M
+          );
         case 'rotate':
           return count(value.turns) && value.turns > 0 && value.turns <= 3;
         case 'swap_material':

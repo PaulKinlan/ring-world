@@ -334,6 +334,13 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'ring-pulse',
+    `${WEB}/ring-pulse`,
+    'That this browser has sent the ring of light (the button is offered until then)',
+    [local('arcward.ring-pulse.v1')],
+  ),
+  entry(
+    'progress',
     'arrived',
     `${WEB}/ring-real-time`,
     'That this browser has opened a ring before (only the first arrival opens on first light)',
@@ -488,12 +495,15 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [local('arcward.blueprints.v1')],
     { holdsText: true },
   ),
+  entry('device', 'quality-preset', `${WEB}`, 'Graphics level chosen on this machine', [
+    local('arcward.quality-preset.v1'),
+  ]),
   entry(
     'device',
-    'quality-preset',
+    'quality-learned',
     `${WEB}`,
-    'Graphics level chosen or stepped down to on this machine',
-    [local('arcward.quality-preset.v1')],
+    'Automatic graphics level, output scale and time learned on this machine',
+    [local('arcward.quality-learned.v1')],
   ),
   entry(
     'device',

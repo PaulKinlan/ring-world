@@ -28,6 +28,7 @@ import {
   snapBuildingPos,
 } from './boot/helpers.ts';
 import { createBuildingMutationActions } from './boot/mutations.ts';
+import { attachSidekickParts } from './boot/sidekick.ts';
 import {
   acquireBuildingV3Styles,
   BUILD_PLACED_FLASH_MS,
@@ -129,6 +130,7 @@ export function attachBuildingBridge(
     currentSpec,
     currentKey: '',
     parts: [],
+    sidekickParts: [],
     nextPartId: 1,
     shelter,
     wasSheltered: false,
@@ -204,6 +206,13 @@ export function attachBuildingBridge(
   });
 
   actions.loadForRing(app.spec);
+  const detachSidekick =
+    expanded && renderSender
+      ? attachSidekickParts(app, state, () => {
+          aimRender.packNow();
+          aimRender.sendRender();
+        })
+      : undefined;
 
   return {
     get panelOpen() {
@@ -233,6 +242,7 @@ export function attachBuildingBridge(
       if (state.stopped) return;
       actions.cancelMove();
       state.stopped = true;
+      detachSidekick?.();
       state.aimRaf?.dispose();
       state.aimRaf = null;
       if (state.flashTimer !== null) clearTimeout(state.flashTimer);

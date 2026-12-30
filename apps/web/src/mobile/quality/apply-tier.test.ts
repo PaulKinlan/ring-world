@@ -1,4 +1,9 @@
-import { FRAME_INTERVAL_METRIC, type MainToRender, type ObsRecord } from '@arcward/core';
+import {
+  FRAME_INTERVAL_METRIC,
+  GPU_FRAME_METRIC,
+  type MainToRender,
+  type ObsRecord,
+} from '@arcward/core';
 import { obs, type Sink } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../../app.ts';
@@ -72,9 +77,8 @@ function makeFakeApp(flags?: readonly string[]): {
         if (idx >= 0) sinks.splice(idx, 1);
       },
     },
-    render: {
-      send: (m: MainToRender) => sent.push(m),
-    },
+    resizeBacking: (width: number, height: number, dpr: number) =>
+      sent.push({ v: 1, type: 'resize', width, height, dpr }),
   } as unknown as App;
   return { app, sinks, sent };
 }
@@ -216,6 +220,177 @@ describe('desktop Low GPU headroom (#7366)', () => {
   });
 });
 
+const stageReady: ObsRecord = {
+  k: 'event',
+  th: 'render',
+  n: 'render.stage1_init',
+  t: 0,
+  d: { stage: 'stage1b' },
+};
+
+describe('mobile startup and paced resolution recovery', () => {
+  function setup() {
+    const clock = { now: 0 };
+    const boot: AppOptions = {
+      canvas: { getBoundingClientRect: () => ({ width: 844, height: 390 }) } as HTMLCanvasElement,
+      message: {} as HTMLElement,
+    };
+    const state = configureTier(boot, makeFakeEnv(makeDoc().doc, clock));
+    const { app, sinks, sent } = makeFakeApp(['render-hifi']);
+    const stop = applyTier(app, state as NonNullable<typeof state>);
+    const write = (...records: ObsRecord[]) => sinks[0]?.write(records, {} as never);
+    function frame(t: number, ms: number, gpuMs?: number) {
+      clock.now = t;
+      const hist = histRecord(t, ms);
+      if (gpuMs === undefined) write(hist);
+      else write(hist, { ...histRecord(t, gpuMs), n: GPU_FRAME_METRIC });
+    }
+    function pace(refreshMs: number, divider: number, gpuBudgetMs = 8) {
+      write({
+        k: 'event',
+        th: 'render',
+        n: 'render.pacing',
+        t: clock.now,
+        d: { refreshMs, divider, gpuBudgetMs },
+      });
+    }
+    function preset(qualityPreset: 'low' | 'medium' | 'high') {
+      Object.assign(app, { qualityPreset, quality: qualityPreset === 'high' ? 'high' : 'low' });
+    }
+    return { frame, write, pace, preset, sent, boot, stop };
+  }
+
+  it.each([
+    [8.34, 2, 16.7],
+    [16.7, 1, 16.7],
+    [8.34, 1, 8.4],
+  ] as const)('recovers at %d ms refresh with divider %d', (refresh, divider, interval) => {
+    const { write, pace, frame, boot, stop } = setup();
+    pace(refresh, divider);
+    write(stageReady);
+    frame(0, 30);
+    frame(5000, 30);
+    frame(10000, 30);
+    expect(boot.dpr).toBe(1);
+    for (let i = 1; i <= 7; i++) frame(10000 + i * 5000, interval);
+    expect(boot.dpr).toBe(1.5);
+    stop?.();
+  });
+
+  it.each([
+    ['low', 8, 'high', 7.5, 1.1],
+    ['high', 12, 'low', 7.5, 1],
+    ['low', 8, 'medium', 6, 1.1],
+  ] as const)(
+    'uses the current GPU budget after %s (%d ms) changes to %s without a pacing event',
+    (from, budget, to, gpuMs, expected) => {
+      const { write, pace, preset, frame, boot, stop } = setup();
+      write(stageReady);
+      frame(0, 30);
+      frame(5000, 30);
+      frame(10000, 30);
+      expect(boot.dpr).toBe(1);
+      preset(from);
+      pace(16.7, 1, budget);
+      preset(to);
+      frame(15000, 16.7, gpuMs);
+      expect(boot.dpr).toBe(expected);
+      stop?.();
+    },
+  );
+
+  it('keeps the full-rate GPU cap across a preset change until pacing resets', () => {
+    const { write, pace, preset, frame, boot, stop } = setup();
+    write(stageReady);
+    pace(8.34, 1, 6.5);
+    frame(0, 30);
+    frame(5000, 30);
+    preset('high');
+    frame(10000, 8.4, 7.5);
+    expect(boot.dpr).toBe(1.2);
+    write({
+      k: 'event',
+      th: 'render',
+      n: 'render.pacing',
+      t: 11000,
+      d: { reason: 'reset', divider: 1, refreshMs: 0 },
+    });
+    frame(15000, 8.4, 7.5);
+    expect(boot.dpr).toBe(1.3);
+    stop?.();
+  });
+
+  it('requires GPU headroom and stops crediting 60 fps on a return to full rate', () => {
+    const { write, pace, frame, boot, stop } = setup();
+    write(stageReady);
+    pace(8.34, 2);
+    frame(0, 30);
+    frame(5000, 30);
+    frame(10000, 16.7, 7);
+    expect(boot.dpr).toBe(1.2);
+    frame(15000, 16.7, 4);
+    expect(boot.dpr).toBe(1.3);
+    pace(8.34, 1);
+    frame(20000, 16.7, 4);
+    expect(boot.dpr).toBe(1.3);
+    stop?.();
+  });
+
+  it('clears half-rate pacing on a renderer reset before refresh is learned again', () => {
+    const { write, pace, frame, boot, stop } = setup();
+    write(stageReady);
+    pace(8.34, 2);
+    frame(0, 30);
+    frame(5000, 30);
+    write({
+      k: 'event',
+      th: 'render',
+      n: 'render.pacing',
+      t: 6000,
+      d: { reason: 'reset', divider: 1, refreshMs: 0 },
+    });
+    frame(10000, 16.7);
+    expect(boot.dpr).toBe(1.2);
+    stop?.();
+  });
+
+  it('preserves the failed-probe hold across pacing changes', () => {
+    const { write, pace, frame, boot, stop } = setup();
+    write(stageReady);
+    pace(8.34, 1);
+    frame(0, 30);
+    frame(5000, 30);
+    frame(10000, 8.4);
+    expect(boot.dpr).toBe(1.3);
+    frame(15000, 30);
+    const afterFailure = boot.dpr;
+    pace(8.34, 2);
+    frame(20000, 16.7);
+    expect(boot.dpr).toBe(afterFailure);
+    stop?.();
+  });
+
+  it('discards compilation through the window containing stage 1b', () => {
+    const { write, frame, sent, stop } = setup();
+    frame(6500, 30);
+    frame(11700, 30);
+    write({ ...stageReady, t: 14600, d: { stage: 'stage1a' } });
+    write({ ...stageReady, t: 17200 });
+    frame(17200, 30);
+    expect(sent).toHaveLength(0);
+    frame(22200, 30);
+    expect(sent).toHaveLength(1);
+    stop?.();
+  });
+
+  it('still governs when no stage event arrives', () => {
+    const { frame, sent, stop } = setup();
+    for (let i = 0; i <= 5; i++) frame(i * 5000, 30);
+    expect(sent).toHaveLength(1);
+    stop?.();
+  });
+});
+
 describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -233,7 +408,7 @@ describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424
     const off = applyTier(app, state as NonNullable<typeof state>);
     const sink = sinks[0] as Sink;
 
-    sink.write([histRecord(0, 16.7)], {} as never);
+    sink.write([stageReady, histRecord(0, 16.7)], {} as never);
     for (let i = 1; i <= 5; i++) {
       nowRef.now = i * 5000;
       sink.write([histRecord(nowRef.now, 150)], {} as never);
@@ -262,7 +437,7 @@ describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424
     const off = applyTier(app, state as NonNullable<typeof state>);
     const sink = sinks[0] as Sink;
 
-    sink.write([histRecord(0, 250)], {} as never);
+    sink.write([stageReady, histRecord(0, 250)], {} as never);
     for (let i = 1; i <= 4; i++) {
       nowRef.now = i * 5000;
       sink.write([histRecord(nowRef.now, 33.3)], {} as never);
@@ -343,7 +518,7 @@ describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424
       expect(pending.size).toBe(0);
 
       // Slow spike drops DPR from 1.5 -> 0.8.
-      sink.write([histRecord(0, 16.7)], {} as never);
+      sink.write([stageReady, histRecord(0, 16.7)], {} as never);
       nowRef.now = 5000;
       sink.write([histRecord(nowRef.now, 150)], {} as never);
       expect(boot.dpr).toBe(0.8);
@@ -402,7 +577,7 @@ describe('applyTier double-downscale floor and ProMotion refresh re-probe (#6424
     const off = applyTier(app, state as NonNullable<typeof state>);
     const sink = sinks[0] as Sink;
 
-    sink.write([histRecord(0, 250)], {} as never);
+    sink.write([stageReady, histRecord(0, 250)], {} as never);
     for (let i = 1; i <= 4; i++) {
       nowRef.now = i * 5000;
       sink.write([histRecord(nowRef.now, 33.3)], {} as never);
