@@ -1268,8 +1268,8 @@ describe('costly public reads', () => {
 describe('Fabric write routes consult both bindings', () => {
   const code = '00000000-0000-4000-8000-000000000000';
   it.each([
-    ['/_fabric/pull-requests', 'fabric:new'],
-    ['/_fabric/inbox', 'fabric:new'],
+    ['/_fabric/pull-requests', 'fabric:new:ip:203.0.113.61'],
+    ['/_fabric/inbox', 'fabric:new:ip:203.0.113.61'],
     [`/_fabric/inbox/${code}`, `fabric:thread:${code}`],
   ])('POST %s stops before D1 when either binding denies', async (path, identity) => {
     const { db, close } = makeFullSqliteD1();

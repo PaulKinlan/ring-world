@@ -4,6 +4,7 @@
 // Source comes from the snapshot made at deploy time (source.ts), never from GitHub.
 // Replies are JSON or plain text, never HTML, so text from strangers is not rendered as markup.
 // Nothing sent here runs. Paul reads and answers it in /admin/fabric.
+import { signReportNetwork } from '../day-atlas/identity.ts';
 import type { Env } from '../env.ts';
 import { methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
 import { worldDb } from '../lib/d1.ts';
@@ -26,23 +27,23 @@ import {
   fabricManifest,
 } from './source.ts';
 import {
-  addFabricMessage,
+  addFabricReply,
   createFabricThread,
-  FABRIC_MAX_THREAD_MESSAGES,
+  FABRIC_PER_NETWORK_HOUR,
   FABRIC_RETENTION_DAYS,
+  FABRIC_UNANSWERED_DAYS,
   type FabricKind,
   type FabricThreadWithMessages,
-  fabricIsFull,
   fabricThreadByCode,
   fabricThreadById,
   publicSuggestions,
+  reserveFabricAttempt,
 } from './store.ts';
 
 const FABRIC_PROTOCOL_URL = 'https://fabric.stevekrouse.com/protocol';
 export const FABRIC_MAX_BODY_BYTES = 8 * 1024;
 const MAX_CHANGES_BYTES = 64 * 1024;
-const PER_IP_HOUR = 20;
-const NEW_THREADS_PER_HOUR = 200;
+const PER_IP_HOUR = FABRIC_PER_NETWORK_HOUR;
 const CODE_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const CORS = {
@@ -53,7 +54,6 @@ const CORS = {
 interface FabricLimits {
   readonly ip: HourlyQuotaLimiter;
   readonly thread: HourlyQuotaLimiter;
-  readonly newThreads: HourlyQuotaLimiter;
   readonly reads: RateLimiter;
   readonly forks: RateLimiter;
 }
@@ -62,7 +62,6 @@ export function makeFabricLimits(): FabricLimits {
   return {
     ip: new HourlyQuotaLimiter(PER_IP_HOUR, PER_IP_HOUR),
     thread: new HourlyQuotaLimiter(PER_IP_HOUR, PER_IP_HOUR),
-    newThreads: new HourlyQuotaLimiter(NEW_THREADS_PER_HOUR, NEW_THREADS_PER_HOUR),
     reads: new RateLimiter(60, 1),
     // One copy fetches instructions, script, manifest and 64 bundles.
     forks: new RateLimiter(80, 1),
@@ -154,7 +153,8 @@ function describe(origin: string, version: string | null, hasSource: boolean) {
       `  ${origin}/changelog.json lists what changed.`,
       '',
       `Suggestions and questions are deleted ${FABRIC_RETENTION_DAYS} days after their last activity.`,
-      'Your network address is not stored with them.',
+      `Unanswered threads close after ${FABRIC_UNANSWERED_DAYS} days of inactivity.`,
+      'We rate-limit separately using a daily keyed hash of your network, not your address.',
     ].join('\n'),
   };
 }
@@ -167,14 +167,21 @@ async function limited(
   now: number,
 ): Promise<boolean> {
   const ipKey = clientIpRateKey(request);
-  const identity = code ? `fabric:thread:${code}` : 'fabric:new';
+  const identity = code ? `fabric:thread:${code}` : `fabric:new:${ipKey}`;
   const outcome = await checkDualRateLimit({
-    identityMemory: hourlyQuota(code ? limits.thread : limits.newThreads, identity, 'human', now),
+    identityMemory: hourlyQuota(limits.thread, identity, 'human', now),
     ipMemory: hourlyQuota(limits.ip, ipKey, 'human', now),
     identityBinding: { binding: env.RL_WORLD_WRITE_ID, key: identity },
     ipBinding: { binding: env.RL_WORLD_WRITE_IP, key: `fabric:${ipKey}` },
   });
-  return !outcome.allowed;
+  if (!outcome.allowed) return true;
+  const day = Math.floor(now / 86_400_000);
+  const networkHash = (date: number) =>
+    signReportNetwork(env, JSON.stringify(['fabric', date, ipKey]));
+  const hash = await networkHash(day);
+  const previous = now % 86_400_000 < 3_600_000 ? await networkHash(day - 1) : hash;
+  if (!hash || !previous) return true;
+  return !(await reserveFabricAttempt(worldDb(env), now, hash, previous));
 }
 
 async function readLimitReached(
@@ -290,8 +297,9 @@ function suggestionView(origin: string, thread: FabricThreadWithMessages) {
 
 /** The conversation as plain text, or as JSON when asked. The ETag changes with each message. */
 function conversation(request: Request, thread: FabricThreadWithMessages): Response {
-  const waiting = thread.messages.at(-1)?.role !== 'owner';
-  const etag = `"${thread.messages.length}${wantsJson(request) ? '-json' : ''}"`;
+  const closed = thread.status !== 'open';
+  const waiting = !closed && thread.messages.at(-1)?.role !== 'owner';
+  const etag = `"${thread.messages.length}${closed ? '-closed' : ''}${wantsJson(request) ? '-json' : ''}"`;
   const headers = { ETag: etag, ...(waiting ? { 'Retry-After': '3600' } : {}) };
   if (request.headers.get('If-None-Match')?.replace(/^W\//, '') === etag) {
     return new Response(null, { status: 304, headers: { ...CORS, ...headers, Vary: 'Accept' } });
@@ -303,9 +311,13 @@ function conversation(request: Request, thread: FabricThreadWithMessages): Respo
   }));
   const status = waiting ? 202 : 200;
   return wantsJson(request)
-    ? reply({ status: waiting ? 'waiting' : 'answered', messages }, status, headers)
+    ? reply(
+        { status: closed ? 'closed' : waiting ? 'waiting' : 'answered', messages },
+        status,
+        headers,
+      )
     : respond(
-        `${messages.map((m) => `${m.from}, ${m.at}\n${m.text}`).join('\n\n')}\n`,
+        `${messages.map((m) => `${m.from}, ${m.at}\n${m.text}`).join('\n\n')}\n${closed ? 'Conversation closed.\n' : ''}`,
         status,
         'text/plain',
         headers,
@@ -330,7 +342,6 @@ async function handleSuggestions(ctx: Context, rest: string[]): Promise<Response
     if (await limited(request, env, limits, null, now)) return tooMany();
     const words = await readWords(request, 'suggestion');
     if (!words.ok) return words.response;
-    if (await fabricIsFull(db, now, true)) return tooMany();
     const changes = words.changes.length ? await checkChanges(ctx, words.base, words.changes) : [];
     if (changes instanceof Response) return changes;
     const { commit: version } = await resolveBuildMetadata(request, env);
@@ -341,6 +352,7 @@ async function handleSuggestions(ctx: Context, rest: string[]): Promise<Response
       changes,
       now,
     });
+    if (!made) return tooMany();
     const url = `${origin}${FABRIC_PREFIX}/pull-requests/${made.id}`;
     const statusUrl = `${origin}${FABRIC_PREFIX}/pull-requests/status/${made.code}`;
     return reply({ id: made.id, status: made.status, url, statusUrl }, 201, {
@@ -375,13 +387,13 @@ async function handleInbox(ctx: Context, rest: string[]): Promise<Response> {
     if (await limited(request, env, limits, null, now)) return tooMany();
     const words = await readWords(request, 'question');
     if (!words.ok) return words.response;
-    if (await fabricIsFull(db, now, true)) return tooMany();
     const made = await createFabricThread(db, {
       kind: 'question',
       body: words.words,
       version: null,
       now,
     });
+    if (!made) return tooMany();
     const url = `${origin}${FABRIC_PREFIX}/inbox/${made.code}`;
     return received(request, url);
   }
@@ -393,12 +405,7 @@ async function handleInbox(ctx: Context, rest: string[]): Promise<Response> {
     const thread = await fabricThreadByCode(db, 'question', code);
     if (!thread) return notFound();
     if (thread.status !== 'open') return fail(409, 'This conversation is closed');
-    if (
-      thread.messages.length >= FABRIC_MAX_THREAD_MESSAGES ||
-      (await fabricIsFull(db, now, false))
-    )
-      return tooMany();
-    await addFabricMessage(db, thread.id, 'sender', words.words, now);
+    if (!(await addFabricReply(db, thread.id, words.words, now))) return tooMany();
     return received(request, `${origin}${FABRIC_PREFIX}/inbox/${code}`);
   }
   if (await readLimitReached(request, env, limits, now)) return tooMany();
