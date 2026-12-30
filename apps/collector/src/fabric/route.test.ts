@@ -392,7 +392,10 @@ describe('admin', () => {
     ]) {
       expect((await admin({ id, ...change }, agent)).status).toBe(403);
     }
-    for (const who of [{ ...agent, email: person.email }, { ...person, email: '' }]) {
+    for (const who of [
+      { ...agent, email: person.email },
+      { ...person, email: '' },
+    ]) {
       expect((await admin({ id, answer: 'Reply' }, who)).status).toBe(403);
     }
     expect(await (await call(statusUrl)).json()).toEqual(before);
