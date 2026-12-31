@@ -347,6 +347,50 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     expect(Number.isFinite(infRing.circumferenceM) && infRing.circumferenceM > 0).toBe(true);
   });
 
+  it('builds one hi-fi sky mip chain per replay, including partial draws and intervening patches', async () => {
+    const ring = debugRing();
+    const { device } = makeMockDevice(false);
+    const prep = createAtmosphereHifiPass();
+    await prep.init(device, ring);
+    const sky = new HifiSkyPass(prep);
+    await sky.init(device, ring);
+    const ctx = makeFakeFrameCtx(device, ring);
+    const writes: number[] = [];
+    const tips: number[] = [];
+    device.queue.writeTexture = (dest, data) => {
+      writes.push(data.byteLength);
+      if (dest.mipLevel === 12) tips.push((data as Uint8Array)[0] ?? -1);
+    };
+    const band = (start: number, value: number) =>
+      sky.uploadOverview({
+        ringKey: 'replay',
+        width: 4096,
+        height: 64,
+        rows: [start, start + 16],
+        albedo: new Uint8Array(4096 * 16 * 4).fill(value),
+        heights: new Float32Array(4096 * 16),
+      });
+
+    for (const start of [48, 16, 0, 32]) band(start, start);
+    sky.encode(ctx);
+    sky.encode(ctx);
+    expect(writes).toHaveLength(20);
+    expect(writes.reduce((sum, n) => sum + n, 0)).toBe(1_922_556);
+    expect(tips).toEqual([24]);
+
+    band(0, 64);
+    sky.encode(ctx);
+    expect(tips).toEqual([24, 40]);
+    band(16, 80);
+    expect(sky.patchOverview([{ x: 0, y: 16, rgb: [255, 0, 0] }])).toBe(true);
+    expect(tips[2]).toBe(56);
+    const afterPatch = writes.length;
+    sky.encode(ctx);
+    expect(writes).toHaveLength(afterPatch);
+    sky.destroy();
+    prep.destroy();
+  });
+
   it('refreshes HifiSkyPass stand-in overview on setRing after uploadOverview, avoids leaks on init/texture failure, rebuilds bindGroups on sampler/buffer swap, and guards NaN (#765)', async () => {
     const ringA = debugRing();
     const ringB = { ...ringA, seed: ringA.seed + 99n };
