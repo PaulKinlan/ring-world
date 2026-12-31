@@ -151,6 +151,48 @@ describe('linkWorldgen', () => {
     expect(f.sent).toEqual([]);
   });
 
+  it('wires only additions on staged mounts, but refreshes dependencies and ring state', async () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(1));
+    link.onRing?.(spec);
+    const setGroundSampler = vi.fn();
+    const setHeightSampler = vi.fn();
+    const setJobPool = vi.fn();
+    const setSurfaceProvince = vi.fn();
+    const setSuppressFlatWaterBeforeM = vi.fn();
+    const terrain = {
+      name: 'terrain',
+      setGroundSampler,
+      setHeightSampler,
+      setJobPool,
+      setSurfaceProvince,
+      setSuppressFlatWaterBeforeM,
+    } as unknown as RenderPass;
+    const first: OverviewData[] = [];
+    const next: OverviewData[] = [];
+    const original = sky(first);
+    link.onPasses?.([terrain, original], spec);
+    for (const s of f.sent) s.resolve(band(s.job));
+    await Promise.resolve();
+    await Promise.resolve();
+    const late = sky(next);
+    const water = { name: 'water', upsertTile: vi.fn() } as unknown as RenderPass;
+    link.onPasses?.([late, terrain, original, water], spec);
+    expect(first).toHaveLength(1);
+    expect(next).toEqual(first);
+    expect(setGroundSampler).toHaveBeenCalledTimes(1);
+    expect(setHeightSampler).toHaveBeenCalledTimes(1);
+    expect(setJobPool).toHaveBeenCalledTimes(1);
+    expect(setSurfaceProvince).toHaveBeenCalledTimes(1);
+    expect(setSuppressFlatWaterBeforeM).toHaveBeenLastCalledWith(WATER_SUPPRESS_FLAT_BEFORE_M);
+    const other = ringSpecFromName('other', presets.small).spec;
+    link.onRing?.(other);
+    link.onPasses?.([late, terrain, original, water, sky()], other);
+    expect(setGroundSampler).toHaveBeenCalledTimes(2);
+    expect(setJobPool).toHaveBeenCalledTimes(2);
+  });
+
   it('hands the pool to passes that take one and the overview to the sky, again after recovery', async () => {
     const f = fakePool();
     const link = linkWorldgen({ makePool: () => f.pool });
@@ -765,6 +807,8 @@ describe('linkWorldgen', () => {
     expect(upserted).toEqual([{ level: 1, ts: 0, tu: 0, ringKey: rKey }]);
     expect(removed).toEqual([]);
 
+    // An unrelated deferred mount must not lose the resident parent.
+    link.onPasses?.([terrain, water, { name: 'post' } as RenderPass], spec);
     // Deliver all 4 level-0 children of (1, 0, 0) (2 wet, 2 dry) -> parent is evicted via removeTile.
     await Promise.all([
       submitTile({ level: 0, ts: 0, tu: 0 }, rKey, true),
@@ -918,8 +962,21 @@ describe('linkWorldgen', () => {
       }
     }
 
-    // 3. Device recovery (onPasses with fresh pass instances) replays cached nearby provinces immediately.
     const beforeRecovery = upserted.length;
+    const upsertProvinceFeatures = vi.fn();
+    const connectWaterPass = vi.fn();
+    const late = {
+      name: 'late',
+      upsertProvinceFeatures,
+      connectWaterPass,
+    } as unknown as RenderPass;
+    link.onPasses?.([terrainPass, waterPass, waterfallsPass, late], smallSpec);
+    expect(connectedWater).toEqual([waterPass]);
+    expect(upserted).toHaveLength(beforeRecovery);
+    expect(connectWaterPass).toHaveBeenCalledWith(waterPass);
+    expect(upsertProvinceFeatures).toHaveBeenCalledTimes(beforeRecovery);
+
+    // 3. Recovery replays cached nearby provinces immediately.
     link.onPasses?.([terrainPass, waterPass, waterfallsPass], smallSpec);
     expect(upserted.length).toBe(beforeRecovery * 2);
 
@@ -1132,6 +1189,10 @@ describe('linkWorldgen', () => {
     // If TerrainPass is absent, GroundCoverPass receives null (clean fallback) without throwing.
     link.onPasses?.([groundCover], spec);
     expect(receivedSources).toEqual([sharedSource, null]);
+    // A deferred provider changes the dependency of an already mounted consumer.
+    link.onPasses?.([groundCover, terrain], spec);
+    link.onPasses?.([groundCover, terrain, water], spec);
+    expect(receivedSources).toEqual([sharedSource, null, sharedSource]);
   });
 
   it('keeps overview-plants inert by default, tints non-destructively when enabled, and falls back on tinter errors (#1181)', async () => {

@@ -65,8 +65,8 @@ export function createOverviewUploader(host: OverviewUploadHost) {
     }
   };
 
-  const uploadRaw = (band: OverviewData): void => {
-    for (const t of host.getOverviewTakers()) {
+  const uploadRaw = (band: OverviewData, takers = host.getOverviewTakers()): void => {
+    for (const t of takers) {
       try {
         t.uploadOverview(band);
       } catch (e) {
@@ -74,8 +74,6 @@ export function createOverviewUploader(host: OverviewUploadHost) {
       }
     }
   };
-
-  const safeUploadOverview = (band: OverviewData): void => uploadRaw(archGroves(band));
 
   const safePatchOverview = (patches: readonly OverviewTexelPatch[]): boolean => {
     const takers = host.getOverviewTakers();
@@ -161,7 +159,9 @@ export function createOverviewUploader(host: OverviewUploadHost) {
   const uploadOverviewBand = (
     baseBand: OverviewData,
     dirtyRows?: readonly [number, number],
+    takers = host.getOverviewTakers(),
   ): void => {
+    const safeUploadOverview = (band: OverviewData): void => uploadRaw(archGroves(band), takers);
     const spec = host.getSpec();
     if (!host.isOverviewPlantsEnabled() || !spec) {
       safeUploadOverview(baseBand);
@@ -198,11 +198,11 @@ export function createOverviewUploader(host: OverviewUploadHost) {
     safePatchOverview,
     reuploadPlainBands(): void {
       if (host.getOverviewTakers().length === 0) return;
-      for (const b of host.getBands()) safeUploadOverview(b);
+      for (const b of host.getBands()) uploadRaw(archGroves(b));
     },
-    reuploadTintedBands(): void {
-      if (host.getOverviewTakers().length === 0 || !host.getSpec()) return;
-      for (const b of host.getBands()) uploadOverviewBand(b);
+    reuploadTintedBands(takers = host.getOverviewTakers()): void {
+      if (takers.length === 0 || !host.getSpec()) return;
+      for (const b of host.getBands()) uploadOverviewBand(b, undefined, takers);
     },
   };
 }

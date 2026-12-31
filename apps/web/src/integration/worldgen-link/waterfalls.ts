@@ -116,7 +116,7 @@ interface WaterfallsStreamer {
   syncFocus(): void;
   cancelJobs(): void;
   stop(clearTakers: boolean): void;
-  replayToTakers(spec: RingSpec): void;
+  replayToTakers(spec: RingSpec, takers: readonly WaterfallsFeatureTaker[]): void;
 }
 
 /** Streams nearby province water networks to `WaterfallsPass` takers around camera focus. */
@@ -296,8 +296,7 @@ export function createWaterfallsStreamer(host: WaterfallsStreamerHost): Waterfal
     syncFocus,
     cancelJobs,
     stop,
-    replayToTakers(targetSpec: RingSpec): void {
-      const takers = host.getTakers();
+    replayToTakers(targetSpec, takers): void {
       for (const entry of waterfallsLoaded.values()) {
         pushWaterfallProvinceToTakers(targetSpec, entry, takers);
       }
