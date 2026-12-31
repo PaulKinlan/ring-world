@@ -17,7 +17,9 @@ import type { LazyPassEntry } from './pass-filter.ts';
 import { discoverLazyPasses, enabledLazyPasses } from './passes-lazy.ts';
 import { Renderer } from './renderer.ts';
 
-function makeFrameGpu(opts: { onDeviceLost?: (trigger: () => void) => void } = {}) {
+function makeFrameGpu(
+  opts: { onDeviceLost?: (trigger: () => void) => void; description?: string } = {},
+) {
   const devices: Array<{ device: GPUDevice; triggerLost: () => void }> = [];
   let submits = 0;
 
@@ -98,7 +100,12 @@ function makeFrameGpu(opts: { onDeviceLost?: (trigger: () => void) => void } = {
   const adapter = {
     features: new Set<string>(),
     limits: { maxTextureDimension2D: 4096 },
-    info: { vendor: 'test', architecture: 'test', device: 'test', description: 'test' },
+    info: {
+      vendor: 'test',
+      architecture: 'test',
+      device: 'test',
+      description: opts.description ?? 'test',
+    },
     requestDevice: () => Promise.resolve(createDevice()),
   } as unknown as GPUAdapter;
 
@@ -253,6 +260,81 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
     expect(partitionStage1Slots(stage1, false).stage1b).toEqual([]);
     expect(partitionStage1Slots([{ id: 'resolve' }], true).stage1b).toEqual([]);
   });
+
+  it.each([
+    { description: 'hardware', workers: 2, publications: [1, 3, 11, 12] },
+    { description: 'SwiftShader', workers: 4, publications: [1, 3, 12] },
+  ])(
+    'mounts vegetation first and limits the $description tail to $workers workers',
+    async ({ description, workers, publications }) => {
+      const started: string[] = [];
+      const ids = [
+        'terrain',
+        'clouds',
+        'trees',
+        'shadows',
+        'groundcover',
+        'weather',
+        'fauna',
+        'models',
+        'building',
+        'waterfalls',
+        'ecology',
+        'reflections',
+      ];
+      const mounted: number[] = [];
+      let releaseVegetation!: () => void;
+      let releaseTail!: () => void;
+      const vegetation = new Promise<void>((resolve) => {
+        releaseVegetation = resolve;
+      });
+      const tail = new Promise<void>((resolve) => {
+        releaseTail = resolve;
+      });
+      const r = new Renderer({
+        size: { width: 64, height: 36 },
+        flags: new Set(),
+        quality: 'high',
+        gpu: makeFrameGpu({ description }).gpu,
+        onPasses: (passes) => mounted.push(passes.length),
+        lazyPasses: ids.map((id, order) => ({
+          id,
+          load: async () => ({
+            default: () =>
+              makePass(id, order, {
+                init: async () => {
+                  if (id === 'terrain') return;
+                  started.push(id);
+                  await (id === 'trees' || id === 'groundcover' ? vegetation : tail);
+                },
+              }),
+          }),
+        })),
+      });
+      try {
+        await r.start();
+        r.setRing(debugRing());
+        const settled = r.whenPassesSettled();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(started).toEqual(['trees', 'groundcover']);
+        releaseVegetation();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        // Shared lighting is ready no later than its consumers, even if discovered later.
+        expect(started).toEqual(
+          ['trees', 'groundcover', 'shadows', 'clouds', 'weather', 'fauna'].slice(0, workers + 2),
+        );
+        expect(r.stats.passes).toEqual(['terrain', 'trees', 'groundcover']);
+        releaseTail();
+        await settled;
+        expect(r.stats.passes).toEqual(ids);
+        expect(mounted).toEqual(publications);
+      } finally {
+        releaseVegetation();
+        releaseTail();
+        r.destroy();
+      }
+    },
+  );
 
   it('mounts Stage 1, fires onPasses, draws Frame 1 before Stage 2 resolves, then mounts Stage 2 in order with hooks', async () => {
     const fake = makeFrameGpu();
@@ -472,19 +554,25 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
         'sidekick',
         'resolve',
       ]);
-      expect(onPassesHistory).toHaveLength(3);
+      expect(onPassesHistory).toHaveLength(4);
       expect(onPassesHistory[1]).toEqual(['hifi-sky', 'terrain', 'water', 'resolve']);
-      expect(onPassesHistory[2]).toEqual(r.stats.passes);
+      expect(onPassesHistory[2]).toHaveLength(6);
+      expect(onPassesHistory[3]).toEqual(r.stats.passes);
       expect(shaderDebugMode).toBe('normals');
       expect(sidekickUpdates.length).toBeGreaterThanOrEqual(1);
 
-      // Per-pass Stage-1A and Stage-1B init telemetry emitted without core contract changes.
+      // One event per stage, including all groups of deferred passes.
       const stageInitEvents = eventSpy.mock.calls
         .filter(([name]) => name === 'render.stage1_init')
         .map(
           ([, data]) => data as { stage: string; totalMs: number; passes: Record<string, number> },
         );
-      expect(stageInitEvents.map((e) => e.stage)).toEqual(['stage1a', 'stage1b']);
+      expect(stageInitEvents.map((e) => e.stage)).toEqual(['stage1a', 'stage1b', 'stage2']);
+      expect(Object.keys(stageInitEvents[2]?.passes ?? {}).sort()).toEqual([
+        'shader-debug',
+        'sidekick',
+        'trees',
+      ]);
       expect(Object.keys(stageInitEvents[0]?.passes ?? {}).sort()).toEqual([
         'hifi-sky',
         'terrain',
