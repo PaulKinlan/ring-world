@@ -1,6 +1,6 @@
 // Pass slot discovery, two-stage concurrent init, ring reconciliation, flag/state sync, and fault guards.
 import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
-import { gpuErrorScope, obs } from '@arcward/obs';
+import { gpuClass, gpuErrorScope, obs } from '@arcward/obs';
 import { compatDepthCopyEntry, selectCompatSlots } from '../compat-level/index.ts';
 import { isDeviceLossError } from '../device/device.ts';
 import { MAX_SEGMENTS } from '../device/gpu-timer.ts';
@@ -203,6 +203,7 @@ async function initSinglePass(
 const DEFERRED_INIT_CONCURRENCY = 2;
 // Publish the first pair immediately, then amortize onPasses bridge work across larger groups.
 const STAGE2_MOUNT_GROUP_SIZE = 8;
+const SOFTWARE_TAIL_CONCURRENCY = 4;
 
 type InitializedPass = { slot: PassSlot; pass: RenderPass };
 
@@ -279,14 +280,25 @@ async function mountAdditionalPasses(
   if (!gpu || isStale()) return;
   const t0 = stageLabel ? performance.now() : 0;
   const timings: Record<string, number> | undefined = stageLabel ? {} : undefined;
+  // On software rasterizers, drawing each newly installed effect competes with
+  // compilation for the same CPU. Keep the first pair, then publish a long tail
+  // together so expensive intermediate frames don't stall the remaining passes.
+  const softwareTail =
+    stageLabel === 'stage2' &&
+    slots.length > DEFERRED_INIT_CONCURRENCY + STAGE2_MOUNT_GROUP_SIZE &&
+    gpuClass(gpu.adapter.info) === 'software';
+  const tailSize = softwareTail ? slots.length : STAGE2_MOUNT_GROUP_SIZE;
   // Preload the entire stage in parallel. Ring reconciliation keeps the default
   // worker count and publishes its complete update atomically.
   const deferred = stageLabel
-    ? { concurrency: DEFERRED_INIT_CONCURRENCY, loads: preloadPassSlots(slots) }
+    ? {
+        concurrency: softwareTail ? SOFTWARE_TAIL_CONCURRENCY : DEFERRED_INIT_CONCURRENCY,
+        loads: preloadPassSlots(slots),
+      }
     : undefined;
   let start = 0;
   while (start < slots.length) {
-    const size = start === 0 ? DEFERRED_INIT_CONCURRENCY : STAGE2_MOUNT_GROUP_SIZE;
+    const size = start === 0 ? DEFERRED_INIT_CONCURRENCY : tailSize;
     const group = stageLabel === 'stage2' ? slots.slice(start, start + size) : slots;
     start += group.length;
     const made = await initPassBatch(
