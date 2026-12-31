@@ -268,6 +268,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       });
   };
 
+  let mounted = new Set<RenderPass>();
+  let terrainSource: TerrainTileSourceLike | null = null;
   let groundTakers: GroundSamplerTaker[] = [];
   let heightTakers: HeightSamplerTaker[] = [];
   /** Hands the real-terrain sampler to the current takers once worldgen can answer (#6538). */
@@ -292,6 +294,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   };
 
   const setRing = (s: RingSpec): void => {
+    mounted.clear();
     const prevKey = key;
     spec = s;
     key = ringKey(s);
@@ -381,6 +384,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       }
     },
     onInit(init: RenderInit) {
+      mounted.clear();
       sceneryGate.onInit(init);
       const flags = Array.isArray(init.flags) ? init.flags : [];
       wantsOverviewEarly = flags.some((f) => EARLY_OVERVIEW_FLAGS.has(f));
@@ -419,7 +423,14 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       bootTile.onStop();
     },
     onPasses(passes: readonly RenderPass[]) {
-      sceneryGate.onPasses(passes);
+      // Deferred batches can reorder passes. Only a strict identity superset is a mount;
+      // replacements, removals and explicit reattachments get the full recovery replay.
+      const next = new Set(passes);
+      const incremental =
+        mounted.size > 0 && next.size > mounted.size && [...mounted].every((p) => next.has(p));
+      const added = incremental ? passes.filter((p) => !mounted.has(p)) : passes;
+      const hadWater = waterTakers.length > 0;
+      sceneryGate.onPasses(added);
       overviewTakers = [];
       waterTakers = [];
       waterfallsTakers = [];
@@ -427,7 +438,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       const preloadTakers: TilePreloadTaker[] = [];
       let nextHasTerrain = false;
       let sharedTerrainSource: TerrainTileSourceLike | null = null;
-      waterTiles.clear();
+      if (!incremental || added.some(takesWaterTiles)) waterTiles.clear();
       for (const p of passes) {
         if (takesWaterTiles(p)) waterTakers.push(p);
         if (takesOverview(p)) overviewTakers.push(p);
@@ -440,8 +451,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       if (waterfallsTakers.length === 0) waterfalls.cancelJobs();
       bootTile.onPasses(nextHasTerrain, preloadTakers);
       ringBiosphere.setPasses(passes);
-      ringBiosphere.sync();
-      for (const wt of waterTakers)
+      ringBiosphere.sync(added);
+      for (const wt of added.filter(takesWaterTiles))
         safePassInvoke(
           () => wt.setFarFade?.(WATER_SUPPRESS_FLAT_BEFORE_M, WATER_FAR_FADE_END_M),
           'render.water.farFade',
@@ -449,21 +460,28 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       const hasResidentTerrainSampler = passes.some(providesResidentHeight);
       const ground: GroundSamplerTaker[] = [];
       const height: HeightSamplerTaker[] = [];
+      const hasWater = waterTakers.length > 0;
+      const samplersPending = groundTakers.length > 0 || heightTakers.length > 0;
       for (const p of passes) {
-        if (suppressesFlatWater(p))
-          p.setSuppressFlatWaterBeforeM(waterTakers.length > 0 ? WATER_SUPPRESS_FLAT_BEFORE_M : 0);
-        if (takesGroundCoverTerrainSource(p))
+        const fresh = !incremental || !mounted.has(p);
+        if ((fresh || hadWater !== hasWater) && suppressesFlatWater(p))
+          p.setSuppressFlatWaterBeforeM(hasWater ? WATER_SUPPRESS_FLAT_BEFORE_M : 0);
+        if ((fresh || sharedTerrainSource !== terrainSource) && takesGroundCoverTerrainSource(p))
           safePassInvoke(
             () => p.setTerrainSource(sharedTerrainSource),
             'render.groundcover.terrainSource',
           );
+        if (fresh && takesPool(p)) p.setJobPool(pool);
+        // Pending samplers still need the full list when lazy worldgen lands.
+        if (!fresh && !samplersPending) continue;
         // Preserve TerrainPass.sampleResidentHeight on HeroLandmarksPass (#3205) when mounted;
         // wire all other terrain-grounded passes (38+ live passes) to real @arcward/worldgen terrain.
         if (takesGroundSampler(p) && !(hasResidentTerrainSampler && p.name === 'hero-landmarks'))
           ground.push(p);
         if (takesHeightSampler(p)) height.push(p);
-        if (takesPool(p)) p.setJobPool(pool);
       }
+      terrainSource = sharedTerrainSource;
+      mounted = next;
       // Samplers go to passes only once worldgen can answer (#6538); until then passes keep
       // their own stand-in ground, exactly as before their first `onPasses`.
       groundTakers = ground;
@@ -478,20 +496,20 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
           startWorldgenLoad();
         }, 0);
       }
+      const newWaterfalls = added.filter(takesWaterfalls);
+      const newRapids = added.filter(takesRapidsTuning);
       for (const wf of waterfallsTakers) {
-        for (const rt of rapidsTargets)
+        const targets = newWaterfalls.some((p) => p === wf) ? rapidsTargets : newRapids;
+        for (const rt of targets)
           safePassInvoke(() => wf.connectWaterPass?.(rt), 'render.waterfalls.connect');
       }
-      if (waterfallsTakers.length > 0 && spec) {
-        waterfalls.replayToTakers(spec);
-      }
-      // A new set of passes (first ring, or after a device recovery) starts with the
-      // stand-in map: give every overview consumer every band that has already arrived.
+      if (newWaterfalls.length > 0 && spec) waterfalls.replayToTakers(spec, newWaterfalls);
+      // Live updates still fan out to all takers; only new ones need the backlog.
       if (overviewTakers.length === 0) {
         if (overviewInland.hasRequestedOverview()) overviewInland.stopOverview();
         return;
       }
-      overviewInland.reuploadTintedBands();
+      overviewInland.reuploadTintedBands(added.filter(takesOverview));
       if (spec && key) overviewInland.requestOverview(spec, key);
       bootTile.flushInlandIfNoTerrain();
     },
