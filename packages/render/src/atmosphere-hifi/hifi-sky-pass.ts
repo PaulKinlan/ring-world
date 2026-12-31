@@ -35,7 +35,6 @@ import {
 import { packSkyLightBlock } from '../sky/light-compat.ts';
 import { windowBandPairCount } from '../sky/oneill.ts';
 import {
-  buildAlbedoMipLevels,
   generateStandInOverview,
   type OverviewAlbedoMipLevel,
   type OverviewTexelPatch,
@@ -55,6 +54,7 @@ import {
   selectHifiSkyStarMode,
   smoothstep,
 } from './hifi-sky-pipelines.ts';
+import { uploadOverviewMips } from './overview-mips.ts';
 import { type HifiAtmosphereSource, HifiPrepareResolver } from './prepare-lookup.ts';
 import { DeferredTextureRetirer } from './retire.ts';
 
@@ -462,18 +462,8 @@ export class HifiSkyPass implements RenderPass {
     );
   }
 
-  #uploadMips(device: GPUDevice, albedoTex: GPUTexture, shadow: Uint8Array) {
-    const mips = buildAlbedoMipLevels(shadow, this.#overviewW, this.#overviewH);
-    for (let level = 0; level < mips.length; level++) {
-      const m = mips[level];
-      if (!m) continue;
-      device.queue.writeTexture(
-        { texture: albedoTex, mipLevel: level + 1 },
-        m.data as Uint8Array<ArrayBuffer>,
-        { bytesPerRow: m.width * 4, rowsPerImage: m.height },
-        { width: m.width, height: m.height },
-      );
-    }
+  #uploadMips(device: GPUDevice, tex: GPUTexture, shadow: Uint8Array) {
+    const mips = uploadOverviewMips(device.queue, tex, shadow, this.#overviewW, this.#overviewH);
     this.#albedoMips = mips;
     return mips;
   }
