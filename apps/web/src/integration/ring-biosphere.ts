@@ -42,7 +42,7 @@ interface RingBiosphereSync {
   setFlags(flags: readonly string[] | undefined): void;
   setRing(spec: RingSpec, key: RingKey): void;
   setPasses(passes: readonly unknown[]): void;
-  sync(): void;
+  sync(passes?: readonly unknown[]): void;
 }
 
 const takesSurfaceProvince = (p: unknown): p is SurfaceProvinceTarget =>
@@ -83,9 +83,7 @@ export function createRingBiosphereSync(
   let noProvinceMutationsFlag = false;
   let spec: RingSpec | null = null;
   let key: RingKey | null = null;
-  let surfaceTargets: readonly SurfaceProvinceTarget[] = [];
-  let floraTargets: readonly FloraGrammarTarget[] = [];
-  let groundCoverTargets: readonly GroundCoverBiosphereTarget[] = [];
+  let currentPasses: readonly unknown[] = [];
 
   let loading = false;
   const resolveProfile = (wg: RenderWorldgen, s: RingSpec, k: RingKey): RingBiosphereProfile => {
@@ -121,20 +119,28 @@ export function createRingBiosphereSync(
     return entry;
   };
 
-  const applyCanonical = (): void => {
-    for (const t of floraTargets) safeApply(() => t.setFloraGrammars(null), 'render.floraGrammars');
-    for (const t of groundCoverTargets) {
-      safeApply(() => t.setBiospherePalette(null, null, undefined), 'render.groundCoverBiosphere');
-    }
-    for (const t of surfaceTargets) {
-      safeApply(
-        () => t.setSurfaceProvince(undefined, { mutation: null }),
-        'render.surfaceProvince',
-      );
-    }
-  };
+  // Deferred worldgen and ring updates target the full list, even after a partial mount.
+  const sync = (passes = currentPasses): void => {
+    const floraTargets = passes.filter(takesFloraGrammars);
+    const groundCoverTargets = passes.filter(takesGroundCoverBiosphere);
+    const surfaceTargets = passes.filter(takesSurfaceProvince);
+    const canonical = (): void => {
+      for (const t of floraTargets)
+        safeApply(() => t.setFloraGrammars(null), 'render.floraGrammars');
+      for (const t of groundCoverTargets) {
+        safeApply(
+          () => t.setBiospherePalette(null, null, undefined),
+          'render.groundCoverBiosphere',
+        );
+      }
+      for (const t of surfaceTargets) {
+        safeApply(
+          () => t.setSurfaceProvince(undefined, { mutation: null }),
+          'render.surfaceProvince',
+        );
+      }
+    };
 
-  const sync = (): void => {
     if (
       !spec ||
       !key ||
@@ -143,7 +149,7 @@ export function createRingBiosphereSync(
       return;
     }
     if (noBiosphereFlag) {
-      applyCanonical();
+      canonical();
       return;
     }
     const canonicalRing = spec.name === 'amber-hollow';
@@ -152,7 +158,7 @@ export function createRingBiosphereSync(
       // Worldgen loads lazily (#6538). The canonical ring shows the canonical look at once; a
       // non-canonical ring keeps it until worldgen lands. Either way, re-sync once it has
       // (the tree-of-life flag id lives in worldgen, so an opted-in canonical ring needs it too).
-      if (canonicalRing) applyCanonical();
+      if (canonicalRing) canonical();
       if (!loading && (!canonicalRing || flagList.length > 0)) {
         loading = true;
         source.load().then(
@@ -169,7 +175,7 @@ export function createRingBiosphereSync(
       return;
     }
     if (canonicalRing && !flagList.includes(wg.TREE_OF_LIFE_FLAG)) {
-      applyCanonical();
+      canonical();
       return;
     }
     const prof = resolveProfile(wg, spec, key);
@@ -207,17 +213,7 @@ export function createRingBiosphereSync(
       key = nextKey;
     },
     setPasses(passes) {
-      const nextSurface: SurfaceProvinceTarget[] = [];
-      const nextFlora: FloraGrammarTarget[] = [];
-      const nextGroundCover: GroundCoverBiosphereTarget[] = [];
-      for (const p of passes) {
-        if (takesSurfaceProvince(p)) nextSurface.push(p);
-        if (takesFloraGrammars(p)) nextFlora.push(p);
-        if (takesGroundCoverBiosphere(p)) nextGroundCover.push(p);
-      }
-      surfaceTargets = nextSurface;
-      floraTargets = nextFlora;
-      groundCoverTargets = nextGroundCover;
+      currentPasses = passes;
     },
     sync,
   };

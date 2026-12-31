@@ -162,7 +162,11 @@ describe('linkWorldgen', () => {
     const setSurfaceProvince = vi.fn();
     const setSuppressFlatWaterBeforeM = vi.fn();
     const terrain = {
-      name: 'terrain', setGroundSampler, setHeightSampler, setJobPool, setSurfaceProvince,
+      name: 'terrain',
+      setGroundSampler,
+      setHeightSampler,
+      setJobPool,
+      setSurfaceProvince,
       setSuppressFlatWaterBeforeM,
     } as unknown as RenderPass;
     const first: OverviewData[] = [];
@@ -1172,6 +1176,10 @@ describe('linkWorldgen', () => {
     // If TerrainPass is absent, GroundCoverPass receives null (clean fallback) without throwing.
     link.onPasses?.([groundCover], spec);
     expect(receivedSources).toEqual([sharedSource, null]);
+    // A deferred provider changes the dependency of an already mounted consumer.
+    link.onPasses?.([groundCover, terrain], spec);
+    link.onPasses?.([groundCover, terrain, water], spec);
+    expect(receivedSources).toEqual([sharedSource, null, sharedSource]);
   });
 
   it('keeps overview-plants inert by default, tints non-destructively when enabled, and falls back on tinter errors (#1181)', async () => {
