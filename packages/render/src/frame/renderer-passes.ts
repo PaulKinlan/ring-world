@@ -199,6 +199,13 @@ async function initSinglePass(
   }
 }
 
+// One pass can submit several pipelines at once. Leave room for presentation after Frame 1.
+const DEFERRED_INIT_CONCURRENCY = 2;
+// Publish the first pair immediately, then amortize onPasses bridge work across larger groups.
+const STAGE2_MOUNT_GROUP_SIZE = 8;
+
+type InitializedPass = { slot: PassSlot; pass: RenderPass };
+
 async function initPassBatch(
   state: RendererState,
   slots: readonly PassSlot[],
@@ -207,15 +214,14 @@ async function initPassBatch(
   markDeviceLost: (device: GPUDevice, info: GPUDeviceLostInfo, source: string) => void,
   isStaleBase: () => boolean,
   timings?: Record<string, number>,
-): Promise<Array<{ slot: PassSlot; pass: RenderPass }>> {
+  options?: { concurrency: number; loads: ReadonlyMap<PassSlot, Promise<PassModule>> },
+): Promise<InitializedPass[]> {
   const isStale = (): boolean => isStaleBase() || state.lostDevice === device;
   if (slots.length === 0 || state.destroyed || isStale()) return [];
-  const pendingLoads = preloadPassSlots(slots);
-  const results: Array<{ slot: PassSlot; pass: RenderPass } | null> = new Array(slots.length).fill(
-    null,
-  );
+  const pendingLoads = options?.loads ?? preloadPassSlots(slots);
+  const results: Array<InitializedPass | null> = new Array(slots.length).fill(null);
   let nextIdx = 0;
-  const workerCount = Math.min(PASS_INIT_CONCURRENCY, slots.length);
+  const workerCount = Math.min(options?.concurrency ?? PASS_INIT_CONCURRENCY, slots.length);
   const runWorker = async (): Promise<void> => {
     while (true) {
       if (state.destroyed || isStale()) return;
@@ -242,7 +248,7 @@ async function initPassBatch(
     }
   };
   await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
-  const made: Array<{ slot: PassSlot; pass: RenderPass }> = [];
+  const made: InitializedPass[] = [];
   for (let i = 0; i < results.length; i++) {
     const item = results[i];
     if (item) made.push(item);
@@ -266,27 +272,51 @@ async function mountAdditionalPasses(
 ): Promise<void> {
   const gpu = state.gpu;
   const isStale = (): boolean =>
-    setupGen !== state.setupGen || reconcileGen !== state.reconcileGen || state.destroyed;
+    setupGen !== state.setupGen ||
+    reconcileGen !== state.reconcileGen ||
+    state.destroyed ||
+    state.lostDevice === gpu?.device;
   if (!gpu || isStale()) return;
   const t0 = stageLabel ? performance.now() : 0;
   const timings: Record<string, number> | undefined = stageLabel ? {} : undefined;
-  const made = await initPassBatch(
-    state,
-    slots,
-    gpu.device,
-    ring,
-    markDeviceLost,
-    isStale,
-    timings,
-  );
-  if (isStale()) {
-    for (const item of made)
-      guardRendererPass(state, item.pass, () => item.pass.destroy(), 'destroy');
-    return;
+  // Preload the entire stage in parallel. Ring reconciliation keeps the default
+  // worker count and publishes its complete update atomically.
+  const deferred = stageLabel
+    ? { concurrency: DEFERRED_INIT_CONCURRENCY, loads: preloadPassSlots(slots) }
+    : undefined;
+  let start = 0;
+  while (start < slots.length) {
+    const size = start === 0 ? DEFERRED_INIT_CONCURRENCY : STAGE2_MOUNT_GROUP_SIZE;
+    const group = stageLabel === 'stage2' ? slots.slice(start, start + size) : slots;
+    start += group.length;
+    const made = await initPassBatch(
+      state,
+      group,
+      gpu.device,
+      ring,
+      markDeviceLost,
+      isStale,
+      timings,
+      deferred,
+    );
+    if (isStale() || !state.ring) {
+      for (const item of made)
+        guardRendererPass(state, item.pass, () => item.pass.destroy(), 'destroy');
+      return;
+    }
+    if (made.length) mountPassGroup(state, made, ring, state.ring);
+    // onPasses can replace the ring or tear down this renderer.
+    if (isStale()) return;
   }
   if (stageLabel && timings) emitStageInitTelemetry(stageLabel, performance.now() - t0, timings);
-  const activeRing = state.ring;
-  if (!activeRing || made.length === 0) return;
+}
+
+function mountPassGroup(
+  state: RendererState,
+  made: readonly InitializedPass[],
+  ring: RingSpec,
+  activeRing: RingSpec,
+): void {
   const activeSet = new Set(candidateRendererSlots(state, activeRing));
   const alreadyMounted = new Set(state.mountedSlots.values());
   let added = false;
@@ -388,7 +418,7 @@ export function startInitRendererPasses(
     const ring = state.ring;
     if (!gpu || !ring) return;
     state.initPassesInFlight = true;
-    let made: Array<{ slot: PassSlot; pass: RenderPass }> = [];
+    let made: InitializedPass[] = [];
     let stage1b: PassSlot[] = [];
     let stage2: PassSlot[] = [];
     const t0 = performance.now();

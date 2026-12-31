@@ -39,7 +39,7 @@ export const STAGE1_BOOT_PASS_IDS: ReadonlySet<string> = new Set([
 export const STAGE1B_DEFERRED_PASS_IDS: ReadonlySet<string> = new Set(['resolve']);
 
 /** Stage identifier recorded on `render.stage1_init` telemetry events. */
-export type StageInitLabel = 'stage1' | 'stage1a' | 'stage1b';
+export type StageInitLabel = 'stage1' | 'stage1a' | 'stage1b' | 'stage2';
 
 /** Emits a single per-stage `render.stage1_init` event with per-pass compile/init durations (ms). */
 export function emitStageInitTelemetry(
@@ -103,7 +103,7 @@ interface PendingStage2Boot {
   readonly ring: RingSpec;
   readonly setupGen: number;
   readonly reconcileGen: number;
-  readonly stageLabel?: StageInitLabel;
+  readonly stageLabel: 'stage1b' | 'stage2';
   readonly onKick: (entry: PendingStage2Boot) => void;
 }
 
@@ -191,7 +191,10 @@ export class Stage2BootScheduler {
       });
     }
     if (stage2.length > 0) {
-      this.#queue.push({ slots: stage2, ring, setupGen, reconcileGen, onKick });
+      // Start nearby scenery first; the remaining passes keep discovery order.
+      const vegetation = (slot: PassSlot) => slot.id === 'trees' || slot.id === 'groundcover';
+      const slots = [...stage2.filter(vegetation), ...stage2.filter((s) => !vegetation(s))];
+      this.#queue.push({ slots, ring, setupGen, reconcileGen, stageLabel: 'stage2', onKick });
     }
     if (this.#queue.length === 0) return;
     this.#timer = setTimeout(() => {

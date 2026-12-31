@@ -269,19 +269,21 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
       flags: new Set(),
       quality: 'high',
       gpu: makeFrameGpu().gpu,
-      lazyPasses: ['terrain', 'clouds', 'trees', 'shadows', 'groundcover'].map((id, order) => ({
-        id,
-        load: async () => ({
-          default: () =>
-            makePass(id, order, {
-              init: async () => {
-                if (id === 'terrain') return;
-                started.push(id);
-                await (id === 'trees' || id === 'groundcover' ? vegetation : tail);
-              },
-            }),
+      lazyPasses: ['terrain', 'clouds', 'trees', 'shadows', 'groundcover', 'weather'].map(
+        (id, order) => ({
+          id,
+          load: async () => ({
+            default: () =>
+              makePass(id, order, {
+                init: async () => {
+                  if (id === 'terrain') return;
+                  started.push(id);
+                  await (id === 'trees' || id === 'groundcover' ? vegetation : tail);
+                },
+              }),
+          }),
         }),
-      })),
+      ),
     });
     try {
       await r.start();
@@ -291,11 +293,18 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
       expect(started).toEqual(['trees', 'groundcover']);
       releaseVegetation();
       await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(started).toHaveLength(4);
+      expect(started).toEqual(['trees', 'groundcover', 'clouds', 'shadows']);
       expect(r.stats.passes).toEqual(['terrain', 'trees', 'groundcover']);
       releaseTail();
       await settled;
-      expect(r.stats.passes).toEqual(['terrain', 'clouds', 'trees', 'shadows', 'groundcover']);
+      expect(r.stats.passes).toEqual([
+        'terrain',
+        'clouds',
+        'trees',
+        'shadows',
+        'groundcover',
+        'weather',
+      ]);
     } finally {
       releaseVegetation();
       releaseTail();
