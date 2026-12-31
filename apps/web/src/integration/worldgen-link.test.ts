@@ -962,8 +962,21 @@ describe('linkWorldgen', () => {
       }
     }
 
-    // 3. Device recovery (onPasses with fresh pass instances) replays cached nearby provinces immediately.
     const beforeRecovery = upserted.length;
+    const upsertProvinceFeatures = vi.fn();
+    const connectWaterPass = vi.fn();
+    const late = {
+      name: 'late',
+      upsertProvinceFeatures,
+      connectWaterPass,
+    } as unknown as RenderPass;
+    link.onPasses?.([terrainPass, waterPass, waterfallsPass, late], smallSpec);
+    expect(connectedWater).toEqual([waterPass]);
+    expect(upserted).toHaveLength(beforeRecovery);
+    expect(connectWaterPass).toHaveBeenCalledWith(waterPass);
+    expect(upsertProvinceFeatures).toHaveBeenCalledTimes(beforeRecovery);
+
+    // 3. Recovery replays cached nearby provinces immediately.
     link.onPasses?.([terrainPass, waterPass, waterfallsPass], smallSpec);
     expect(upserted.length).toBe(beforeRecovery * 2);
 
