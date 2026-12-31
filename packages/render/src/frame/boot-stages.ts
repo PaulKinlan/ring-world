@@ -5,6 +5,7 @@
 // Stage-1B (`resolve`), while deferring secondary passes to Stage 2.
 import type { RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { COMPAT_DEPTH_COPY_ID } from '../compat-level/index.ts';
 import type { PassMeta, PassModule } from './pass-filter.ts';
 
 /** Fallback delay before kicking the next deferred boot stage if no `frame()` arrives first (ms). */
@@ -96,6 +97,14 @@ export function loadPassSlot(slot: PassSlot): Promise<PassModule> {
   promise.catch(() => {});
   slot.loadPromise = promise;
   return promise;
+}
+
+/** Start nearby scenery first, then the shared inputs for depth and lighting effects. */
+function stage2Priority({ id }: PassSlot): number {
+  if (id === 'trees' || id === 'groundcover') return 0;
+  if (id === 'prepass' || id === COMPAT_DEPTH_COPY_ID) return 1;
+  if (id === 'scene-copy' || id === 'shadows') return 2;
+  return 3;
 }
 
 interface PendingStage2Boot {
@@ -191,9 +200,7 @@ export class Stage2BootScheduler {
       });
     }
     if (stage2.length > 0) {
-      // Start nearby scenery first; the remaining passes keep discovery order.
-      const vegetation = (slot: PassSlot) => slot.id === 'trees' || slot.id === 'groundcover';
-      const slots = [...stage2.filter(vegetation), ...stage2.filter((s) => !vegetation(s))];
+      const slots = stage2.slice().sort((a, b) => stage2Priority(a) - stage2Priority(b));
       this.#queue.push({ slots, ring, setupGen, reconcileGen, stageLabel: 'stage2', onKick });
     }
     if (this.#queue.length === 0) return;

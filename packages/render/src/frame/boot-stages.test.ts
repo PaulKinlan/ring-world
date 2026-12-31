@@ -293,7 +293,8 @@ describe('Renderer two-stage boot pass splitting (#6353)', () => {
       expect(started).toEqual(['trees', 'groundcover']);
       releaseVegetation();
       await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(started).toEqual(['trees', 'groundcover', 'clouds', 'shadows']);
+      // Shared lighting is ready no later than its consumers, even if discovered later.
+      expect(started).toEqual(['trees', 'groundcover', 'shadows', 'clouds']);
       expect(r.stats.passes).toEqual(['terrain', 'trees', 'groundcover']);
       releaseTail();
       await settled;

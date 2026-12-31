@@ -304,11 +304,17 @@ async function mountAdditionalPasses(
         guardRendererPass(state, item.pass, () => item.pass.destroy(), 'destroy');
       return;
     }
+    // Keep the Stage-1b series comparable: it ends before synchronous bridge callbacks.
+    if (stageLabel === 'stage1b' && timings) {
+      emitStageInitTelemetry(stageLabel, performance.now() - t0, timings);
+    }
     if (made.length) mountPassGroup(state, made, ring, state.ring);
     // onPasses can replace the ring or tear down this renderer.
     if (isStale()) return;
   }
-  if (stageLabel && timings) emitStageInitTelemetry(stageLabel, performance.now() - t0, timings);
+  if (stageLabel === 'stage2' && timings) {
+    emitStageInitTelemetry(stageLabel, performance.now() - t0, timings);
+  }
 }
 
 function mountPassGroup(
