@@ -129,7 +129,8 @@ export class HifiSkyPass implements RenderPass {
   #overviewMaxMip = 0;
   #sourceOverviewW = 0;
   #albedoShadow: Uint8Array | null = null;
-  #albedoMips: readonly OverviewAlbedoMipLevel[] = [];
+  // null means streamed rows have changed since the last mip upload.
+  #albedoMips: readonly OverviewAlbedoMipLevel[] | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #boundSkyView: GPUTextureView | null = null;
@@ -365,15 +366,12 @@ export class HifiSkyPass implements RenderPass {
       return false;
     }
     if (patches.length === 0) return true;
-    const expectedMips = overviewMipCount(this.#overviewW, this.#overviewH) - 1;
-    if (this.#albedoMips.length !== expectedMips) {
-      this.#albedoMips = buildAlbedoMipLevels(shadow, this.#overviewW, this.#overviewH);
-    }
+    const mips = this.#albedoMips ?? this.#uploadMips(device, albedoTex, shadow);
     writeOverviewTexelPatches(
       device.queue,
       albedoTex,
       shadow,
-      this.#albedoMips,
+      mips,
       this.#overviewW,
       this.#overviewH,
       patches,
@@ -451,9 +449,21 @@ export class HifiSkyPass implements RenderPass {
     );
     shadow.set(band.albedo, band.rowStart * width * 4);
 
-    const mips = buildAlbedoMipLevels(shadow, width, height);
-    this.#albedoMips = mips;
     this.#sourceOverviewW = Number.isFinite(data.width) ? Math.floor(data.width) : width;
+    this.#albedoMips = null;
+    // Whole maps (including stand-ins) are ready immediately. Streamed bands
+    // share one rebuild at the next draw or sparse patch, in any row order.
+    if (band.rowCount === height) this.#uploadMips(device, albedoTex, shadow);
+    device.queue.writeTexture(
+      { texture: heightsTex, origin: { x: 0, y: band.rowStart } },
+      band.heightsF16 as Uint16Array<ArrayBuffer>,
+      { bytesPerRow: width * 2, rowsPerImage: band.rowCount },
+      { width, height: band.rowCount },
+    );
+  }
+
+  #uploadMips(device: GPUDevice, albedoTex: GPUTexture, shadow: Uint8Array) {
+    const mips = buildAlbedoMipLevels(shadow, this.#overviewW, this.#overviewH);
     for (let level = 0; level < mips.length; level++) {
       const m = mips[level];
       if (!m) continue;
@@ -464,12 +474,8 @@ export class HifiSkyPass implements RenderPass {
         { width: m.width, height: m.height },
       );
     }
-    device.queue.writeTexture(
-      { texture: heightsTex, origin: { x: 0, y: band.rowStart } },
-      band.heightsF16 as Uint16Array<ArrayBuffer>,
-      { bytesPerRow: width * 2, rowsPerImage: band.rowCount },
-      { width, height: band.rowCount },
-    );
+    this.#albedoMips = mips;
+    return mips;
   }
 
   setRing(ring: RingSpec): void {
@@ -498,6 +504,10 @@ export class HifiSkyPass implements RenderPass {
       !res
     ) {
       return;
+    }
+
+    if (!this.#albedoMips && this.#albedoTex && this.#albedoShadow) {
+      this.#uploadMips(device, this.#albedoTex, this.#albedoShadow);
     }
 
     if (
@@ -819,7 +829,7 @@ export class HifiSkyPass implements RenderPass {
     this.#albedoView = null;
     this.#heightsView = null;
     this.#albedoShadow = null;
-    this.#albedoMips = [];
+    this.#albedoMips = null;
     this.#overviewW = 1024;
     this.#overviewH = 32;
     this.#overviewMaxMip = 0;
