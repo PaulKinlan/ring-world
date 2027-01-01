@@ -37,7 +37,7 @@ import {
   MODEL_SHADER_WGSL,
 } from './model.wgsl.ts';
 import * as localPassModule from './pass.ts';
-import { MODELS_PASS_ORDER, ModelPass, flag as modelsFlag } from './pass.ts';
+import { MODELS_PASS_ORDER, ModelPass, type ModelPassOptions, flag as modelsFlag } from './pass.ts';
 
 const W = 64;
 const H = 64;
@@ -181,7 +181,7 @@ function halfToFloat(h: number): number {
   return s * 2 ** (e - 15) * (1 + f / 1024);
 }
 
-async function rig() {
+async function rig(material?: ModelPassOptions['material']) {
   const { device, software, errors } = await getSharedRigGpu();
   const ring = debugRing();
   const tex = (format: GPUTextureFormat, extra = 0) =>
@@ -247,7 +247,7 @@ async function rig() {
     height: H,
   };
 
-  const pass = new ModelPass({ getModel: () => cube });
+  const pass = new ModelPass({ getModel: () => cube, material });
   const cube = cubeModel();
   await pass.init(device, ring);
   cleanups.push(() => {
@@ -621,11 +621,13 @@ describe('ModelPass one frame (WebGPU)', () => {
 
     r.pass.setRing({ ...r.ring, condition: 'pristine', seed: 11n });
     r.pass.setMaterial({ province: 'desert' });
+    await r.pass.waitForPendingPipelines();
     r.litFrame();
     const pristine = await r.readColor();
 
     r.pass.setRing({ ...r.ring, condition: 'wrecked', seed: 99n });
     r.pass.setMaterial({ province: 'highland' });
+    await r.pass.waitForPendingPipelines();
     r.litFrame();
     const wrecked = await r.readColor();
 
@@ -644,7 +646,7 @@ describe('ModelPass one frame (WebGPU)', () => {
 describe('ModelPass per-model material names (WebGPU, #2320)', () => {
   it('renders a model whose ids are in another order the same as its base-order twin', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const r = await rig();
+    const r = await rig({ province: 'highland', condition: 'weathered', cultureSeed: 7n });
     // Base model: one base material per face, names in the base order (the identity).
     const faceBase = [0, 1, 2, 3, 5, 6];
     const base = cubeModel(faceBase);
@@ -654,8 +656,6 @@ describe('ModelPass per-model material names (WebGPU, #2320)', () => {
       faceBase.map((b) => twinNames.indexOf(MODEL_MATERIAL_SLOTS[b] as string)),
     );
     r.pass.setModelSource((m) => (m === 0 ? base : m === 1 ? twin : null));
-    r.pass.setMaterial({ province: 'highland' });
-    r.pass.setRing({ ...r.ring, condition: 'weathered', seed: 7n });
 
     async function draw(model: number, x: number, scale: number): Promise<Float32Array> {
       const one = instances([x, 0, GROUND_Z, 0.4, scale, 1]);
@@ -924,7 +924,7 @@ describe('ModelPass PBR material realism polish (WebGPU)', () => {
 
   it('renders horizon sky-bounce on shaded metal, Fresnel + night beacon dimming on glass, micro-cavity AO on stone, and Prepass parity', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
-    const r = await rig();
+    const r = await rig({ province: 'redwold', condition: 'weathered', cultureSeed: 19n });
     const metalCube = cubeWithMasks([3, 3, 3, 3, 3, 3], 255, 64);
     const glassCube = cubeWithMasks([7, 7, 7, 7, 7, 7], 255, 0);
     const stoneExposed = cubeWithMasks([5, 5, 5, 5, 5, 5], 255, 48);
@@ -932,8 +932,6 @@ describe('ModelPass PBR material realism polish (WebGPU)', () => {
     const mixedCube = cubeWithMasks([3, 4, 5, 7, 3, 5], 200, 96);
     const models = [metalCube, glassCube, stoneExposed, stoneCavity, mixedCube];
     r.pass.setModelSource((id) => models[id] ?? null);
-    r.pass.setRing({ ...r.ring, condition: 'weathered', seed: 19n });
-    r.pass.setMaterial({ province: 'redwold' });
 
     const drawModel = async (modelId: number, usePrepass = false): Promise<Float32Array> => {
       const inst = instances([CUBE_X, 0, GROUND_Z, 0.35, 2, 1]);
@@ -1002,11 +1000,12 @@ describe('ModelPass PBR material realism polish (WebGPU)', () => {
 
     const ring = debugRing();
     const mixed = cubeWithMasks([3, 4, 5, 7, 0, 2], 190, 80);
-    const pass = new ModelPass({ getModel: () => mixed });
+    const pass = new ModelPass({
+      getModel: () => mixed,
+      material: { province: 'redwold', condition: 'weathered', cultureSeed: 19n },
+    });
     await pass.init(device, ring);
     cleanups.push(() => pass.destroy());
-    pass.setRing({ ...ring, condition: 'weathered', seed: 19n });
-    pass.setMaterial({ province: 'redwold' });
 
     const count = 64;
     const insts = new Float32Array(count * MODEL_INSTANCE_STRIDE);

@@ -1193,6 +1193,36 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     resources.release();
   });
 
+  it('shares the all-branches set with mask 31 and ignores late completions after a cache hit', async () => {
+    const gpu = makeMockGpu();
+    const labels: string[] = [];
+    vi.spyOn(gpu.device, 'createRenderPipelineAsync').mockImplementation(async (desc) => {
+      labels.push(desc.label ?? '');
+      return { label: desc.label } as GPURenderPipeline;
+    });
+    const pass = new ModelPass({
+      getModel: () => makeUnitTriangleModel(),
+      material: { province: 'amber-hollow' },
+    });
+    const ring = { ...RING, condition: 'wrecked' } as const;
+    await pass.init(gpu.device, ring);
+    expect(labels).toHaveLength(10);
+    expect(labels).toContain('models.lit');
+    expect(labels).toContain('models.lit.macro.31');
+    pass.setRing({ ...ring, condition: 'pristine' });
+    pass.setRing({ ...ring, condition: 'pristine' });
+    pass.setRing(ring);
+    await pass.waitForPendingPipelines();
+    expect(labels).toHaveLength(18);
+    pass.setInstances(packInstances(1), 1);
+    const ctx = gpu.makeCtx({ frameSeq: 1, prepassRan: true, sharedHasDepth: true });
+    if (!ctx.sharedColorPass) throw new Error('missing sharedColorPass');
+    const spy = vi.spyOn(ctx.sharedColorPass.encoder, 'setPipeline');
+    pass.encode(ctx);
+    expect(spy.mock.calls[0]?.[0].label).toBe('models.lit.equal');
+    pass.destroy();
+  });
+
   it('builds the general set only on specialization failure and reuses it', async () => {
     const gpu = makeMockGpu();
     const labels: string[] = [];
