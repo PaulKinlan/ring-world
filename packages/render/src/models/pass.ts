@@ -301,12 +301,13 @@ export class ModelPass implements FrameHookPass {
     this.#mesh.device = device;
     this.#ring = ring;
     const isStale = (): boolean => this.#initGen !== gen || this.#device !== device;
+    const initialMaterial = this.#materialOverride;
     const ready = await initModelPipelines(
       device,
       this.#pipelines,
       this.#rolesState.roles.byteLength,
       ring,
-      this.#materialOverride,
+      initialMaterial,
       isStale,
       () => this.destroy(),
     );
@@ -314,7 +315,7 @@ export class ModelPass implements FrameHookPass {
     try {
       this.#rolesState.rolesBuffer = this.#pipelines.rolesBuffer;
       this.#rolesState.rolesDirty = true;
-      this.#uploadMaterial();
+      if (this.#ring !== ring || this.#materialOverride !== initialMaterial) this.#uploadMaterial();
       rebuildModelStore(this.#mesh);
       registerModelPassCaster(device, this.#pipelines, this.#caster);
     } catch (err) {

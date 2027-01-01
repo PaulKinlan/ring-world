@@ -463,10 +463,12 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(matWrites()).toHaveLength(1);
 
     pass.setRing({ ...RING, condition: 'wrecked', seed: RING.seed + 1n });
+    await pass.waitForPendingPipelines();
     expect(matWrites()).toHaveLength(2);
     expect(matWrites()[1]?.bytes).not.toEqual(matWrites()[0]?.bytes);
 
     pass.setMaterial({ province: 'highland' });
+    await pass.waitForPendingPipelines();
     expect(matWrites()).toHaveLength(3);
 
     pass.destroy();
@@ -1191,6 +1193,48 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(pass.shadowCascadeMask).toBe(0);
     part.destroy();
     resources.release();
+  });
+
+  it('publishes uniforms only with a complete matching set, including changes during init', async () => {
+    const gpu = makeMockGpu();
+    const writes = () => gpu.writes.filter((w) => w.label === 'models.material');
+    const pass = new ModelPass({ material: { condition: 'pristine', province: 'amber-hollow' } });
+    const init = pass.init(gpu.device, RING);
+    pass.setMaterial({ condition: 'weathered', province: 'redwold' });
+    await init;
+    expect(writes()).toHaveLength(1);
+    const weathering = () => {
+      const last = writes().at(-1);
+      if (!last) throw new Error('missing material upload');
+      return new Float32Array(last.bytes.buffer)[40];
+    };
+    expect(weathering()).toBe(0);
+    pass.setMaterial({ condition: 'weathered', province: 'redwold', cultureSeed: 33n });
+    expect(writes()).toHaveLength(1);
+    await pass.waitForPendingPipelines();
+    expect(writes()).toHaveLength(2);
+    expect(weathering()).toBeGreaterThan(0);
+    pass.setMaterial({ condition: 'weathered', province: 'redwold', cultureSeed: 33n });
+    expect(writes()).toHaveLength(3);
+    expect(writes()[2]?.bytes).toEqual(writes()[1]?.bytes);
+    const fail = vi
+      .spyOn(gpu.device, 'createRenderPipelineAsync')
+      .mockRejectedValue(new Error('compile failed'));
+    pass.setMaterial({
+      condition: 'pristine',
+      province: {
+        id: 'bare',
+        dustRgb: [0, 0, 0],
+        dustAmount: 0,
+        cover: 'none',
+        coverRgb: [0, 0, 0],
+        coverRoughness: 1,
+      },
+    });
+    await pass.waitForPendingPipelines();
+    expect(fail).toHaveBeenCalledTimes(2);
+    expect(writes()).toHaveLength(3);
+    pass.destroy();
   });
 
   it('shares the all-branches set with mask 31 and ignores late completions after a cache hit', async () => {

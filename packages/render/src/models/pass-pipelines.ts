@@ -307,6 +307,8 @@ export async function initModelPipelines(
       layout: materialLayout,
       entries: [{ binding: 0, resource: { buffer: materialBuffer } }],
     });
+    state.materialSpecMask = mask;
+    publishMaterial(device, materialBuffer, state, main.active);
     state.shadows = shadows;
     state.ambient = ambient;
     state.usingF16 = main.usingF16;
@@ -314,7 +316,6 @@ export async function initModelPipelines(
     state.rolesBuffer = rolesBuffer;
     state.materialBuffer = materialBuffer;
     state.materialBindGroup = materialBindGroup;
-    state.active = main.active;
     state.specPipes.set(mask, main.active);
     state.compileMask = main.compileMask;
     state.pShadow = pShadow;
@@ -363,6 +364,18 @@ function prepareMaterial(
   );
 }
 
+/** The CPU block stages the latest request; the GPU block always matches the active set. */
+function publishMaterial(
+  device: GPUDevice,
+  buffer: GPUBuffer,
+  state: ModelPipelineState,
+  pipes: ModelSpecPipelines,
+): void {
+  const data = state.materialData;
+  device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
+  state.active = pipes;
+}
+
 export function uploadModelMaterial(
   device: GPUDevice | null,
   state: ModelPipelineState,
@@ -372,28 +385,33 @@ export function uploadModelMaterial(
 ): void {
   const buffer = state.materialBuffer;
   if (!device || !buffer || !state.compileMask) return;
-  const data = state.materialData;
-  const mask = prepareMaterial(data, ring, override);
-  device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
+  const mask = prepareMaterial(state.materialData, ring, override);
   state.materialSpecMask = mask;
   const cached = state.specPipes.get(mask);
   if (cached) {
-    state.active = cached;
+    publishMaterial(device, buffer, state, cached);
     return;
   }
   if (state.specPending.has(mask)) return;
   state.specPending.add(mask);
-  if (state.specPending.size === 1) void drainMasks(state, state.compileMask, isStale);
+  if (state.specPending.size === 1)
+    void drainMasks(device, buffer, state, state.compileMask, isStale);
 }
 
 /** Keep the last complete set drawable until the requested mask is ready. */
-async function drainMasks(state: ModelPipelineState, compile: CompileMask, isStale: () => boolean) {
+async function drainMasks(
+  device: GPUDevice,
+  buffer: GPUBuffer,
+  state: ModelPipelineState,
+  compile: CompileMask,
+  isStale: () => boolean,
+) {
   for (const mask of state.specPending) {
     try {
       const pipes = await compile(mask);
       if (isStale()) return;
       state.specPipes.set(mask, pipes);
-      if (state.materialSpecMask === mask) state.active = pipes;
+      if (state.materialSpecMask === mask) publishMaterial(device, buffer, state, pipes);
     } catch {
       // Both specialization and the general fallback failed. Keep the active set.
       if (isStale()) return;
