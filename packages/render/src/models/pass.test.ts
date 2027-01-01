@@ -272,6 +272,7 @@ function makeMockGpu(opts?: { deferAsyncPipelines?: boolean; failPipeline?: bool
     standaloneDescs,
     makeCtx,
     flushPipelines() {
+      if (opts) opts.deferAsyncPipelines = false;
       while (pendingPipelines.length > 0) pendingPipelines.shift()?.();
     },
     setThrowOnDraw(v: boolean) {
@@ -619,18 +620,23 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
 
   it('specializes MM_HAS_* pipeline overrides per material mask and deduplicates shared VB/IB binds across LODs (#736)', async () => {
     const gpu = makeMockGpu();
+    const labels: string[] = [];
+    let active = 0;
+    let peak = 0;
     const specCalls: Array<{ label: string; constants?: Record<string, number> }> = [];
     const origCreate = gpu.device.createRenderPipelineAsync.bind(gpu.device);
     (gpu.device as { createRenderPipelineAsync: typeof origCreate }).createRenderPipelineAsync = (
       desc: GPURenderPipelineDescriptor,
     ) => {
+      labels.push(desc.label ?? '');
+      peak = Math.max(peak, ++active);
       if (desc.fragment?.constants) {
         specCalls.push({
           label: desc.label ?? '',
           constants: desc.fragment.constants as Record<string, number>,
         });
       }
-      return origCreate(desc);
+      return origCreate(desc).finally(() => { active--; });
     };
 
     const tri = makeUnitTriangleModel();
@@ -639,9 +645,11 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
       material: { condition: 'pristine', province: 'amber-hollow' },
     });
     await pass.init(gpu.device, RING);
-    // Allow microtasks for background prewarm of mask != 31 to settle.
-    await Promise.resolve();
-    await Promise.resolve();
+    expect(labels).toHaveLength(10);
+    expect(labels).toContain('models.shadow');
+    expect(labels).toContain('models.shadow.fade');
+    expect(peak).toBe(1);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
 
     expect(specCalls.length).toBe(8);
     expect(specCalls[0]?.constants).toEqual({
@@ -673,7 +681,7 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
         coverRoughness: 1,
       },
     });
-    await Promise.resolve();
+    await pass.waitForPendingPipelines();
     expect(specCalls.length).toBe(8);
     expect(specCalls[0]?.constants).toEqual({
       MM_HAS_STAIN: 0,
@@ -686,8 +694,7 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     // Switch to weathered + redwold (moss cover=1, heavy=0).
     specCalls.length = 0;
     pass.setMaterial({ condition: 'weathered', province: 'redwold' });
-    await Promise.resolve();
-    await Promise.resolve();
+    await pass.waitForPendingPipelines();
     expect(specCalls.length).toBe(8);
     expect(specCalls[0]?.constants).toEqual({
       MM_HAS_STAIN: 1,
@@ -840,8 +847,17 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
 
     const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
     await pass.init(gpu.device, RING);
-    // Let initial background mask prewarm resolve cleanly before intercepting new compiles.
-    await pass.waitForPendingPipelines();
+    const draw = (frameSeq: number) => {
+      const ctx = gpu.makeCtx({ frameSeq, prepassRan: true, sharedHasDepth: true });
+      if (!ctx.sharedColorPass) throw new Error('missing sharedColorPass');
+      const spy = vi.spyOn(ctx.sharedColorPass.encoder, 'setPipeline');
+      spy.mockClear();
+      pass.encode(ctx);
+      expect(spy).toHaveBeenCalled();
+      return spy.mock.calls[0]?.[0];
+    };
+    pass.setInstances(packInstances(1), 1);
+    const initial = draw(1);
     initDone = true;
     expect(pass.usingF16).toBe(true);
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
@@ -855,8 +871,12 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
       settled = true;
     });
     expect(settled).toBe(false);
+    expect(draw(2)).toBe(initial);
+    initDone = false;
     while (deferred.length > 0) deferred.pop()?.({} as GPURenderPipeline);
     await waitP;
+    expect(draw(3)).not.toBe(initial);
+    initDone = true;
     expect(settled).toBe(true);
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
 
@@ -1169,6 +1189,25 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(pass.shadowCascadeMask).toBe(0);
     part.destroy();
     resources.release();
+  });
+
+  it('builds the general set only on specialization failure and reuses it', async () => {
+    const gpu = makeMockGpu();
+    const labels: string[] = [];
+    vi.spyOn(gpu.device, 'createRenderPipelineAsync').mockImplementation(async (desc) => {
+      labels.push(desc.label ?? '');
+      if (desc.fragment?.constants) throw new Error('override rejected');
+      return {} as GPURenderPipeline;
+    });
+    const pass = new ModelPass({ material: { condition: 'pristine', province: 'amber-hollow' } });
+    await pass.init(gpu.device, RING);
+    expect(labels).toContain('models.prepass.24');
+    expect(labels).toContain('models.lit.equal');
+    expect(labels).toHaveLength(8);
+    pass.setMaterial({ condition: 'weathered', province: 'redwold' });
+    await pass.waitForPendingPipelines();
+    expect(labels).toHaveLength(9);
+    pass.destroy();
   });
 
   it('falls back cleanly from shader-f16 to f32 when f16 pipeline compilation fails (#736)', async () => {
