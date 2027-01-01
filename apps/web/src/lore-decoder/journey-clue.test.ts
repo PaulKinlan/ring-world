@@ -349,14 +349,19 @@ describe('lore-decoder connected discovery journey (#5979)', () => {
     ).toBeNull();
   });
 
+  // Share deterministic terrain and the landing search, not player state or DOM.
+  registerAllWorldGenerators();
+  const amber = ringSpecFromName('amber-hollow', presets.small).spec;
+  const amberCtx = ringContext(amber);
+  const amberStart = openStartForRing(amber, fromAbsS(0, amber.circumferenceM, 0, 0)).pos;
+
   it('connects inscription clue -> idempotent journal log -> waypoint gating -> reload persistence -> Site 2 arrival & Site-2-first protection', () => {
-    registerAllWorldGenerators();
-    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
-    const ctx = ringContext(spec);
+    const spec = amber;
+    const ctx = amberCtx;
     const store = createMemoryLoreStore();
     const dom = makeJourneyDom();
 
-    const farPos: RingPos = openStartForRing(spec, fromAbsS(0, spec.circumferenceM, 0, 0)).pos;
+    const farPos = amberStart;
     const { app, setPos } = makeTestApp(spec, farPos, [
       'first-light',
       'lore-decoder',
@@ -508,11 +513,10 @@ describe('lore-decoder connected discovery journey (#5979)', () => {
   });
 
   it('respects no-waypoints opt-out, suppresses stale ring events across rapid switches, and satisfies accessibility/CSS contracts', () => {
-    registerAllWorldGenerators();
-    const specA = ringSpecFromName('amber-hollow', presets.small).spec;
+    const specA = amber;
     const specB = ringSpecFromName('solace-reach', presets.small).spec;
-    const ctxA = ringContext(specA);
-    const arrivalPos = openStartForRing(specA, fromAbsS(0, specA.circumferenceM, 0, 0)).pos;
+    const ctxA = amberCtx;
+    const arrivalPos = amberStart;
     const dom = makeJourneyDom();
     const { app, emitRingChange } = makeTestApp(specA, arrivalPos, [
       'first-light',
@@ -632,10 +636,9 @@ describe('lore-decoder connected discovery journey (#5979)', () => {
   });
 
   it('skips a site already visited before Site-1 clue resolution (Site-2-first ordering)', () => {
-    registerAllWorldGenerators();
-    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
-    const ctx = ringContext(spec);
-    const arrival = openStartForRing(spec, fromAbsS(0, spec.circumferenceM, 0, 0)).pos;
+    const spec = amber;
+    const ctx = amberCtx;
+    const arrival = amberStart;
     const candidates = listReachableSecondSites(spec, ctx, arrival);
     expect(candidates.length).toBeGreaterThanOrEqual(2);
     const site2 = candidates[0];
@@ -679,10 +682,9 @@ describe('lore-decoder connected discovery journey (#5979)', () => {
   });
 
   it('lazy-mounts Field Journal and replays the recorded clue when Open journal is clicked on default / without ?flags=field-journal (#6415, #5375)', async () => {
-    registerAllWorldGenerators();
-    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
-    const ctx = ringContext(spec);
-    const arrival = openStartForRing(spec, fromAbsS(0, spec.circumferenceM, 0, 0)).pos;
+    const spec = amber;
+    const ctx = amberCtx;
+    const arrival = amberStart;
     const firstLandmark = heroLandmarksNear(ctx, arrival, 4_500, 1)[0];
     if (!firstLandmark) throw new Error('Expected hero landmark on amber-hollow');
 
@@ -743,12 +745,11 @@ describe('lore-decoder connected discovery journey (#5979)', () => {
   });
 
   it('chains multi-hop Builder leads across discovered clues via Next lead button and distinct studied ruins (#6607)', () => {
-    registerAllWorldGenerators();
-    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
-    const ctx = ringContext(spec);
+    const spec = amber;
+    const ctx = amberCtx;
     const store = createMemoryLoreStore();
     const dom = makeJourneyDom();
-    const startPos: RingPos = openStartForRing(spec, fromAbsS(0, spec.circumferenceM, 0, 0)).pos;
+    const startPos = amberStart;
     const { app, setPos } = makeTestApp(spec, startPos, ['first-light', 'lore-decoder']);
     const ctrl = attachLoreDecoder(app, {
       doc: dom.doc,
