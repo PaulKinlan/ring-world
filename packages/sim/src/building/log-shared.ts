@@ -37,12 +37,17 @@ export function clampBuildingScale(scale: unknown): number {
 
 export function normalizeAuthorString(author: unknown): string | null {
   if (typeof author !== 'string') return null;
+  // Keep clean author IDs intact instead of allocating a string per character.
   let cleaned = '';
+  let start = 0;
   for (let i = 0; i < author.length; i++) {
     const code = author.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) cleaned += author[i];
+    if (code >= 0x20 && code !== 0x7f) continue;
+    cleaned += author.slice(start, i);
+    start = i + 1;
   }
-  const trimmed = cleaned.trim().slice(0, BUILDING_MAX_AUTHOR_LEN);
+  const text = start === 0 ? author : cleaned + author.slice(start);
+  const trimmed = text.trim().slice(0, BUILDING_MAX_AUTHOR_LEN);
   if (trimmed.length === 0 || FORBIDDEN_AUTHORS.has(trimmed)) return null;
   return trimmed;
 }
@@ -77,10 +82,11 @@ export function clonePartRecord(p: BuildingPartRecord): BuildingPartRecord {
 }
 
 export function serializePartRecord(p: BuildingPartRecord): BuildingSerializedPart {
-  return {
+  // Populate optional metadata directly, without a temporary object per field.
+  const part: { -readonly [K in keyof BuildingSerializedPart]: BuildingSerializedPart[K] } = {
     id: p.id,
     kind: p.kind,
-    ...(p.mat !== undefined ? { mat: p.mat } : {}),
+    ...(p.mat !== undefined ? { mat: p.mat } : null),
     pos: { ts0: p.pos.ts0, s: p.pos.s, u: p.pos.u, h: p.pos.h },
     yawRad: p.yawRad,
     scaleX: p.scaleX,
@@ -89,10 +95,11 @@ export function serializePartRecord(p: BuildingPartRecord): BuildingSerializedPa
     patina: p.patina,
     seed: p.seed,
     createdTick: p.createdTick,
-    ...(p.author !== undefined ? { author: p.author } : {}),
-    ...(p.authorKind !== undefined ? { authorKind: p.authorKind } : {}),
-    ...(p.seq !== undefined ? { seq: p.seq } : {}),
   };
+  if (p.author !== undefined) part.author = p.author;
+  if (p.authorKind !== undefined) part.authorKind = p.authorKind;
+  if (p.seq !== undefined) part.seq = p.seq;
+  return part;
 }
 
 export function cloneBuildingOp(op: BuildingOp): BuildingOp {
@@ -221,7 +228,7 @@ export function snapBuildingGridPos(
     return { ts0: 0, s: 0, u: 0, h: 0 };
   }
   const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 64;
-  const norm = normaliseBuildingPosSafe({ ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }, safeC);
+  const norm = normaliseBuildingPosSafe(pos, safeC);
   if (!isPosFinite(norm)) {
     if (out) {
       out.ts0 = 0;
@@ -235,8 +242,8 @@ export function snapBuildingGridPos(
   let res: RingPos;
   if (safeC >= TILE_BASE_M && TILE_BASE_M % BUILDING_GRID_M === 0 && safeC % TILE_BASE_M === 0) {
     // Tile-local snap preserves exact Float64 ts0 across arbitrary Great Ring circumferences (#1522).
-    const snappedTileS = Math.round(norm.s / BUILDING_GRID_M) * BUILDING_GRID_M;
-    res = normaliseBuildingPosSafe({ ts0: norm.ts0, s: snappedTileS, u: norm.u, h: norm.h }, safeC);
+    norm.s = Math.round(norm.s / BUILDING_GRID_M) * BUILDING_GRID_M;
+    res = normaliseBuildingPosSafe(norm, safeC);
   } else {
     const totalS = absS(norm);
     const snappedAbsS = floorMod(Math.round(totalS / BUILDING_GRID_M) * BUILDING_GRID_M, safeC);
@@ -254,19 +261,12 @@ export function snapBuildingGridPos(
   }
   const snappedU = Math.round(norm.u / BUILDING_GRID_M) * BUILDING_GRID_M;
   const snappedH = Math.round(norm.h / BUILDING_STEP_H_M) * BUILDING_STEP_H_M;
-  if (out) {
-    out.ts0 = res.ts0;
-    out.s = res.s === 0 ? 0 : res.s;
-    out.u = snappedU === 0 ? 0 : snappedU;
-    out.h = snappedH === 0 ? 0 : snappedH;
-    return out;
-  }
-  return {
-    ts0: res.ts0,
-    s: res.s === 0 ? 0 : res.s,
-    u: snappedU === 0 ? 0 : snappedU,
-    h: snappedH === 0 ? 0 : snappedH,
-  };
+  const target = out ?? res;
+  target.ts0 = res.ts0;
+  target.s = res.s === 0 ? 0 : res.s;
+  target.u = snappedU === 0 ? 0 : snappedU;
+  target.h = snappedH === 0 ? 0 : snappedH;
+  return target;
 }
 
 /** Preallocates a fixed-capacity zero-copy SoA instance buffer for `render-building`. */

@@ -54,6 +54,26 @@ export {
 } from './log-shared.ts';
 export { replayBuildingOps } from './log-snapshot.ts';
 
+function occupied(
+  parts: readonly BuildingPartRecord[],
+  pos: RingPos,
+  circumferenceM: number,
+): boolean {
+  // Reject other layers and rows before computing the wrapped ring distance.
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (
+      part &&
+      Math.abs(part.pos.h - pos.h) < 0.75 &&
+      Math.abs(part.pos.u - pos.u) < 0.75 &&
+      Math.abs(deltaPosS(part.pos, pos, circumferenceM)) < 0.75
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export class RingBuildingLog {
   readonly parts: BuildingPartRecord[] = [];
   readonly #ops: BuildingOp[] = [];
@@ -63,6 +83,8 @@ export class RingBuildingLog {
   maxParts = BUILDING_MAX_PARTS;
   maxOps = BUILDING_DEFAULT_MAX_OPS;
   dirty = true;
+  #lastBuffer: BuildingPartInstanceBuffer | null = null;
+  #lastBufferTick = -1;
 
   get ops(): readonly BuildingOp[] {
     return this.#ops.map(cloneBuildingOp);
@@ -173,17 +195,7 @@ export class RingBuildingLog {
       return { placed: false, reason: 'out-of-reach' };
     }
 
-    // Collision / duplicate cell guard.
-    for (let i = 0; i < this.parts.length; i++) {
-      const ex = this.parts[i];
-      if (!ex) continue;
-      const ds = Math.abs(deltaPosS(ex.pos, snapped, C));
-      const du = Math.abs(ex.pos.u - snapped.u);
-      const dh = Math.abs(ex.pos.h - snapped.h);
-      if (ds < 0.75 && du < 0.75 && dh < 0.75) {
-        return { placed: false, reason: 'occupied' };
-      }
-    }
+    if (occupied(this.parts, snapped, C)) return { placed: false, reason: 'occupied' };
 
     // Structural support & slope validation.
     const finiteGround = ground ? safeGroundHeightAt(ground, snapped.ts0, snapped.s, snapped.u) : 0;
@@ -197,17 +209,17 @@ export class RingBuildingLog {
 
     let hasPartSupport = false;
     if (!onGround) {
-      for (let i = 0; i < this.parts.length; i++) {
+      const radius = BUILDING_GRID_M * 1.45;
+      // Support is existential; recent neighbours usually belong to the current layer.
+      for (let i = this.parts.length - 1; i >= 0; i--) {
         const ex = this.parts[i];
         if (!ex) continue;
-        const ds = Math.abs(deltaPosS(ex.pos, snapped, C));
-        const du = Math.abs(ex.pos.u - snapped.u);
         const dh = snapped.h - ex.pos.h;
-        if (
-          Math.hypot(ds, du) <= BUILDING_GRID_M * 1.45 &&
-          dh >= 0 &&
-          dh <= BUILDING_STEP_H_M + 0.6
-        ) {
+        if (!(dh >= 0 && dh <= BUILDING_STEP_H_M + 0.6)) continue;
+        const du = Math.abs(ex.pos.u - snapped.u);
+        if (du > radius) continue;
+        const ds = Math.abs(deltaPosS(ex.pos, snapped, C));
+        if (Math.hypot(ds, du) <= radius) {
           hasPartSupport = true;
           break;
         }
@@ -249,7 +261,7 @@ export class RingBuildingLog {
     const record: BuildingPartRecord = {
       id: this.nextId++,
       kind: req.kind,
-      ...(req.mat !== undefined ? { mat: req.mat } : {}),
+      ...(req.mat !== undefined ? { mat: req.mat } : null),
       kindId: spec.kindId,
       pos: snapped,
       yawRad,
@@ -402,11 +414,19 @@ export class RingBuildingLog {
     currentTick: number,
     circumferenceM: number,
     shelterOut: BuildingShelterEvaluation,
+    appendedToCleanLog = false,
   ): void {
     const n = Math.min(this.parts.length, buf.capacity);
     const safeTick = Number.isFinite(currentTick) ? currentTick : 0;
+    // A same-tick append leaves transforms and age unchanged. Enclosure can
+    // still change for every earlier part, so always evaluate it below.
+    const appendOnly =
+      appendedToCleanLog &&
+      this.#lastBuffer === buf &&
+      this.#lastBufferTick === safeTick &&
+      buf.count + 1 === n;
     buf.count = n;
-    for (let i = 0; i < n; i++) {
+    for (let i = appendOnly ? n - 1 : 0; i < n; i++) {
       const p = this.parts[i];
       if (!p) continue;
       buf.ts0[i] = p.pos.ts0;
@@ -429,6 +449,8 @@ export class RingBuildingLog {
       buf.seed[i] = p.seed;
     }
     evaluateEnclosedShelterInto(this.parts, circumferenceM, buf, shelterOut);
+    this.#lastBuffer = buf;
+    this.#lastBufferTick = safeTick;
     this.dirty = false;
   }
 

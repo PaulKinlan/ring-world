@@ -134,9 +134,16 @@ export function placeWorldBuildingPart(
     return { placed: false, reason: 'inactive' };
   }
   const ground = rt.customGround ?? getPlayerGround(world, world.ring);
+  const wasClean = !rt.log.dirty;
   const res = rt.log.place(req, world.ring, world.view.pos, ground, world.tick);
   if (res.placed) {
-    rt.log.syncToBuffer(rt.parts, world.tick, world.ring.circumferenceM, rt.state.enclosedShelter);
+    rt.log.syncToBuffer(
+      rt.parts,
+      world.tick,
+      world.ring.circumferenceM,
+      rt.state.enclosedShelter,
+      wasClean,
+    );
     rt.state.count = rt.parts.count;
     obs.event('building.place', { kind: req.kind, count: rt.state.count });
   }
