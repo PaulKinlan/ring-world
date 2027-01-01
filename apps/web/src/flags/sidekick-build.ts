@@ -1,8 +1,6 @@
 // ?flags=sidekick-build (docs/design/77-sidekick-building.md, #7249, #7205):
-// Registers the experimental `sidekick-build` opt-in flag ahead of #7205 so downstream
-// sidekick-build consumers (expanded building catalogue, render build capture, sim/web
-// build features) pass the Flag Hub single-source registry gate with zero runtime cost on
-// bare `/`. Full integration wiring lands in #7205 (`web-sidekick-build-integration`).
+// Hub implications don't run for direct URLs. Boot the drone in the same worker.
+import { obs } from '@arcward/obs';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 export const SIDEKICK_BUILD_FLAG = 'sidekick-build';
@@ -11,6 +9,21 @@ const flag: FeatureFlag = {
   name: SIDEKICK_BUILD_FLAG,
   task: 'web-sidekick-build-integration',
   stage: 'experimental',
+  bootWorkerFlags: ['sidekick'],
+  apply(app) {
+    if (!app.spec || !app.flags.includes('sidekick') || !app.flags.includes('building')) return;
+    let stopped = false;
+    let dispose: (() => void) | undefined;
+    void import('../sidekick/build-integration/panel.ts')
+      .then(({ connect }) => {
+        if (!stopped) dispose = connect(app);
+      })
+      .catch((error: unknown) => obs.error(error, { source: 'sidekick-build' }));
+    return () => {
+      stopped = true;
+      dispose?.();
+    };
+  },
   ownerIssue: 7205,
   hub: {
     label: 'Sidekick Building',
