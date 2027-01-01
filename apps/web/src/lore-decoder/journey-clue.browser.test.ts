@@ -3,6 +3,7 @@
 // - Responsive clamping across mobile (390x844) & desktop (1440x900) without horizontal overflow
 // - Clean View `.aw-clean` hiding, Escape dismissal, CSSOM forced-colors / reduced-motion / 44px rules
 // - Live DOM CustomEvent bridge between `tool-dock` clue prompt/row and `lore-decoder` clue UI
+import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { heroLandmarksNear, ringContext } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -78,12 +79,10 @@ describe('lore-decoder connected discovery journey UI (Chromium, #5979)', () => 
     const posts = vi.spyOn(Worker.prototype, 'postMessage');
     try {
       pos = { ...pos, s: pos.s + 12 };
-      const start = performance.now();
-      ctrl.refreshNow(false);
-      const elapsed = performance.now() - start;
-      console.log(`Inscription approach: ${elapsed} ms`);
+      const elapsed = await measureBudget(() => ctrl.refreshNow(false), { rounds: 1, warmups: 0 });
+      console.log(`Inscription approach: ${elapsed.ms} ms`);
       // 50 ms long-task budget; wall-clock cap at 10x.
-      expect(elapsed).toBeLessThan(500);
+      expect(elapsed.normalisedMs).toBeLessThan(500);
       expect(whisper).toHaveBeenCalledOnce();
       expect(ctrl.getJourneyClue()).toBeNull();
       const worker = posts.mock.contexts.at(-1) as Worker;
