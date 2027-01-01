@@ -22,3 +22,13 @@ export async function searchStudy(request: StudyRequest) {
 }
 
 export type StudyResult = Awaited<ReturnType<typeof searchStudy>>;
+
+export function attachStudySearch(): void {
+  self.onmessage = async ({ data }: MessageEvent<StudyRequest>) => {
+    try {
+      self.postMessage(await searchStudy(data));
+    } catch {
+      self.postMessage(null);
+    }
+  };
+}

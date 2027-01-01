@@ -1,7 +1,7 @@
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
+import studyUrl from '../models/site-worker.ts?worker&url';
 import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import type { StudyRequest, StudyResult } from './study-search.ts';
-import studyUrl from './study-worker.ts?worker&url';
 
 /** Each study owns its cold worldgen context only until the result arrives. */
 export function startStudySearch(
