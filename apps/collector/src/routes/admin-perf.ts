@@ -10,7 +10,7 @@ import {
 } from '../lib/analytics-sql.ts';
 import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 import { telemetryDb, telemetryPreviewDb } from '../lib/d1.ts';
-import { parseTime } from './admin-api.ts';
+import { parseTime, telemetryJson } from './admin-api.ts';
 
 export const ADMIN_PERF_PATH = '/admin/perf';
 export const ADMIN_PERF_CENTER_API_PATH = '/admin/api/perf/center';
@@ -567,7 +567,7 @@ export async function handleAdminPerfApi(
     },
     fetchFn,
   );
-  return json(data);
+  return telemetryJson(data);
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);

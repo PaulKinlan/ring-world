@@ -394,6 +394,7 @@ describe('GET /admin/perf and /admin/api/perf/center access control', () => {
       );
       expect(apiRes.status).toBe(200);
       const data = (await apiRes.json()) as { source: string; builds: unknown[] };
+      expect(data).toMatchObject({ untrusted: expect.stringMatching(/untrusted telemetry/i) });
       expect(data.source).toBe('d1');
       expect(data.builds.length).toBeGreaterThanOrEqual(2);
 
@@ -403,6 +404,7 @@ describe('GET /admin/perf and /admin/api/perf/center access control', () => {
       );
       expect(perfGrouped.status).toBe(200);
       const gpuData = (await perfGrouped.json()) as { groupBy: string; builds: unknown[] };
+      expect(gpuData).toMatchObject({ untrusted: expect.stringMatching(/untrusted telemetry/i) });
       expect(gpuData.groupBy).toBe('gpu');
       expect(gpuData.builds.length).toBeGreaterThanOrEqual(2);
     } finally {

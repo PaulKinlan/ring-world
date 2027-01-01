@@ -7,6 +7,7 @@ import { runEdgeSmokeCli } from './edge-smoke.ts';
 import { appendLines, DEFAULT_LOG_DIR, Follower, tablesFor } from './follow.ts';
 import { RemoteError, runRemote } from './remote.ts';
 import { followLine, runOnce } from './run.ts';
+import { telemetryPrinter, terminalText } from './telemetry-output.ts';
 
 function stripLeadingDashDash(argv: readonly string[]): readonly string[] {
   let i = 0;
@@ -14,7 +15,12 @@ function stripLeadingDashDash(argv: readonly string[]): readonly string[] {
   return argv.slice(i);
 }
 
-async function follow(db: DatabaseSync, a: LogsArgs, file: string): Promise<never> {
+async function follow(
+  db: DatabaseSync,
+  a: LogsArgs,
+  file: string,
+  print: (line: string) => void,
+): Promise<never> {
   const tables = tablesFor(a.command);
   const follower = new Follower(db, tables, a.since ?? Date.now(), a.session);
   console.error(
@@ -24,11 +30,8 @@ async function follow(db: DatabaseSync, a: LogsArgs, file: string): Promise<neve
     const lines = follower.poll();
     appendLines(DEFAULT_LOG_DIR, lines);
     for (const l of lines) {
-      if (a.json) console.log(JSON.stringify(l));
-      else {
-        const s = followLine(l);
-        if (s) console.log(s);
-      }
+      const line = a.json ? JSON.stringify(l) : followLine(l);
+      if (line) print(line);
     }
     await new Promise((r) => setTimeout(r, a.interval));
   }
@@ -49,22 +52,23 @@ try {
     );
     process.exit(0);
   }
+  const print = telemetryPrinter(a.json);
   if (a.remote) {
-    console.log(await runRemote(a, process.env));
+    print(await runRemote(a, process.env));
     process.exit(0);
   }
   const { db, file } = openDatabase(a.db);
   try {
-    if (a.follow) await follow(db, a, file);
-    console.log(runOnce(db, a));
+    if (a.follow) await follow(db, a, file, print);
+    print(runOnce(db, a));
   } finally {
     db.close();
   }
 } catch (e) {
   if (e instanceof ArgError || e instanceof NoDatabase || e instanceof RemoteError) {
-    console.error(e.message);
+    console.error(terminalText(e.message));
     process.exit(2);
   }
-  console.error(e);
+  console.error(terminalText(e instanceof Error ? (e.stack ?? e.message) : String(e)));
   process.exit(1);
 }
