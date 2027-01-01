@@ -13,7 +13,8 @@ import {
   registerAllWorldGenerators,
   ringContext,
 } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { searchStudy, type StudyRequest } from './study-search.ts';
 import type { App, AppRingUpdate } from '../app.ts';
 import { openStartForRing } from '../integration/start-view-search.ts';
 import { attachLoreDecoder } from './boot.ts';
@@ -232,6 +233,42 @@ function makeTestApp(
 }
 
 describe('lore-decoder connected discovery journey (#5979)', () => {
+  it('matches the original study clue and ignores a worker reply after changing rings', async () => {
+    const spec = ringSpecFromName('verdant-halo').spec;
+    const ctx = ringContext(spec);
+    const hero = heroLandmarksNear(ctx, fromAbsS(0, spec.circumferenceM), 8000, 16)[0]!;
+    const harness = makeTestApp(spec, hero.pos);
+    let request: StudyRequest | undefined;
+    let reply: ((event: { data: unknown }) => void) | undefined;
+    const terminate = vi.fn();
+    vi.stubGlobal('Worker', class {
+      terminate = terminate;
+      onmessage?: typeof reply;
+      postMessage(data: StudyRequest) {
+        if (!data.spec) return;
+        request = data;
+        reply = this.onmessage;
+      }
+    });
+    const ctrl = attachLoreDecoder(harness.app, { intervalMs: 0, store: createMemoryLoreStore() });
+    try {
+      harness.setPos({ ...hero.pos, s: hero.pos.s + 12 });
+      ctrl.refreshNow(false);
+      expect(ctrl.getJourneyClue()).toBeNull();
+      if (!request || !reply) throw new Error('Expected an off-main search');
+      const result = await searchStudy(structuredClone(request));
+      expect(result.clue).not.toBeNull();
+      expect(result.clue).toEqual(resolveReachableJourneyClue({ ...request, ctx }));
+      harness.emitRingChange(ringSpecFromName('amber-hollow').spec, hero.pos);
+      expect(terminate).toHaveBeenCalled();
+      reply({ data: result });
+      expect(ctrl.getJourneyClue()).toBeNull();
+    } finally {
+      ctrl.stop();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('resolves reachable real worldgen clues outside Option-B bays across seeded rings and returns null when none are viable', () => {
     registerAllWorldGenerators();
 

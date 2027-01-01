@@ -4,7 +4,10 @@
 // - Clean View `.aw-clean` hiding, Escape dismissal, CSSOM forced-colors / reduced-motion / 44px rules
 // - Live DOM CustomEvent bridge between `tool-dock` clue prompt/row and `lore-decoder` clue UI
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { heroLandmarksNear, ringContext } from '@arcward/worldgen';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { attachLoreDecoder, LORE_WHISPER_EVENT } from './boot.ts';
+import { createMemoryLoreStore } from './store.ts';
 import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachDiscoveryGoals } from '../tool-dock/discovery-goals.ts';
@@ -50,6 +53,35 @@ describe('lore-decoder connected discovery journey UI (Chromium, #5979)', () => 
     document.querySelectorAll('.aw-fl-next, .aw-lore-clue, .aw-lore-whisper').forEach((el) => {
       el.remove();
     });
+  });
+
+  it('whispers on approach before the worker returns the next clue', async () => {
+    const spec = ringSpecFromName('verdant-halo').spec;
+    const ctx = ringContext(spec);
+    let pos = heroLandmarksNear(ctx, { ts0: 0, s: 0, u: 0, h: 0 }, 8000, 16)[0]!.pos;
+    const app = {
+      ...makeBrowserApp().app, spec, flags: ['lore-decoder', 'lore-expedition'],
+      readLiveView: () => ({ pos, tick: 1, look: [0, 0] }),
+      readCurrentView: () => ({ pos, look: [0, 0], mode: 'walk', timeS: 0 }),
+    } as unknown as App;
+    const whisper = vi.fn();
+    document.addEventListener(LORE_WHISPER_EVENT, whisper);
+    const ctrl = attachLoreDecoder(app, { intervalMs: 0, store: createMemoryLoreStore(), getRingContext: () => ctx });
+    try {
+      pos = { ...pos, s: pos.s + 12 };
+      const start = performance.now();
+      ctrl.refreshNow(false);
+      const elapsed = performance.now() - start;
+      console.log(`Inscription approach: ${elapsed} ms`);
+      // 50 ms long-task budget; wall-clock cap at 10x.
+      expect(elapsed).toBeLessThan(500);
+      expect(whisper).toHaveBeenCalledOnce();
+      expect(ctrl.getJourneyClue()).toBeNull();
+      await vi.waitFor(() => expect(ctrl.getJourneyClue()?.status).toBe('active'));
+    } finally {
+      ctrl.stop();
+      document.removeEventListener(LORE_WHISPER_EVENT, whisper);
+    }
   });
 
   it('maintains 0 px overlap above visible .aw-lore-whisper, fits 390x844 & 1440x900, and obeys CSSOM guards', async () => {
