@@ -39,6 +39,7 @@ import {
 import { MAX_COMFORT_ROLL_RAD, REDUCED_MOTION_ROLL_SCALE } from './craft/tuning.ts';
 import { setEcologySimOptions, stepEcologySim } from './ecology/state.ts';
 import { FLY_GROUND_CLEARANCE_M } from './fly/fly.ts';
+import { INTERIOR_CLEARANCE_M } from './fly/interior.ts';
 import { getInventoryPack, grantPackItem, INVENTORY_FLAG } from './inventory/public.ts';
 import { createFlatGround, createHeightFieldGround, EYE_HEIGHT_M } from './player/capsule.ts';
 import { FALLBACK_FLIGHT_CLEARANCE_M } from './player/place.ts';
@@ -347,6 +348,20 @@ describe('sim worker telemetry metrics', () => {
     deliver({ v: 1, type: 'debugHop', kind: 'ground' });
     expect(world.view.mode).toBe('fly');
     expect(world.view.pos.h).toBeGreaterThan(0);
+
+    // On a closed cylinder a hop lands short of the axis and the end caps.
+    const cylinder = ringSpecFromName('debug-hop-cylinder', cylinderPresets.closedCylinder).spec;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: cylinder,
+      spawn: { ts0: 0, s: 16, u: 0, h: 500 },
+      look: [0, 0],
+    });
+    deliver({ v: 1, type: 'debugHop', kind: 'altitude', altM: 50_000 });
+    expect(world.view.pos.h).toBeCloseTo(cylinder.radiusM - INTERIOR_CLEARANCE_M, 6);
+    deliver({ v: 1, type: 'debugHop', kind: 'offset', du: -1_000_000 });
+    expect(world.view.pos.u).toBeCloseTo(INTERIOR_CLEARANCE_M - cylinder.widthM / 2, 6);
   });
 
   it('publishes the unboosted fly speed while hovering through wheel, Shift and preset changes', async () => {

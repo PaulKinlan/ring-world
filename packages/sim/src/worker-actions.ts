@@ -14,6 +14,7 @@ import { setMode, setRing, teleport } from './core/world.ts';
 import { dismountCraft, isCraftMounted } from './craft/state.ts';
 import { loadWorkerPortModule } from './digging/worker-port-lazy.ts';
 import { sampleFlyFloorH } from './fly/fly.ts';
+import { clampInside, interiorBoundsInto } from './fly/interior.ts';
 import {
   defaultGroundForRing,
   getPlayerGround,
@@ -241,6 +242,7 @@ export function applyDebugHopOnRun(
   if (!ring) return false;
   const cur = world.view.pos;
   const look: readonly [number, number] = [world.view.yaw, world.view.pitch];
+  const bounds = interiorBoundsInto(ring, { maxAbsU: 0, maxH: 0 });
   switch (hop.kind) {
     case 'ground':
       if (isCraftMounted(world)) dismountCraft(world);
@@ -272,6 +274,7 @@ export function applyDebugHopOnRun(
         target.h,
       );
       if (Number.isFinite(floorH) && target.h < floorH) target.h = floorH;
+      clampInside(target, bounds);
       setMode(world, 'fly');
       dryWaterState(getWaterState(world));
       teleport(world, target, look);
@@ -290,6 +293,7 @@ export function applyDebugHopOnRun(
         target.h,
       );
       if (Number.isFinite(floorH) && target.h < floorH) target.h = floorH;
+      clampInside(target, bounds);
       setMode(world, 'fly');
       dryWaterState(getWaterState(world));
       teleport(world, target, look);
