@@ -37,6 +37,8 @@ import {
   type LoreProgressRecord,
   MAX_LORE_VISITED_TARGETS,
 } from './store.ts';
+import { startStudySearch } from './study-client.ts';
+import type { StudyResult } from './study-search.ts';
 
 interface LoreJourneyBridgeDeps {
   readonly app: App;
@@ -96,6 +98,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
   const { app, doc, win } = deps;
   let stopped = false;
   let ringGeneration = 0;
+  let cancelStudy: (() => void) | null = null;
   let offeredClue: LoreJourneyClueSummary | null = null;
   let offeredGlyph: UiJournalBuilderGlyph | null = null;
   let offeredTags: readonly UiJournalFieldTag[] = [];
@@ -312,6 +315,7 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     anchorSiteId: string,
     anchorPos: RingPos,
     showCard: boolean,
+    prepared?: StudyResult | null,
   ): LoreJourneyClueSummary | null {
     const gen = ringGeneration;
     const spec = deps.getSpec();
@@ -319,7 +323,14 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     const history = deps.getHistory();
     const currentKey = deps.getCurrentKey();
     if (stopped || !spec || !ctx || !history || gen !== ringGeneration) return null;
-    if (!anchorSiteId.startsWith('first-light:')) expedition.onLoreEngaged(anchorPos);
+    const engaged = !anchorSiteId.startsWith('first-light:');
+    const background =
+      engaged &&
+      anchorSiteId !== 'lore:next-lead' &&
+      prepared === undefined &&
+      typeof Worker !== 'undefined';
+    const planRegion = background && expedition.needsPlan();
+    if (engaged && !background) expedition.onLoreEngaged(anchorPos, prepared?.expedition);
 
     const progress = deps.getProgress();
     const discoveredClue =
@@ -332,7 +343,8 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
           anchorSiteId !== discoveredClue.anchorSiteId &&
           journeyDistanceM(anchorPos, discoveredClue.targetPos, spec.circumferenceM) >
             LORE_CLUE_ARRIVAL_RANGE_M));
-    if (progress.journeyClue && !advancingFromDiscovered) {
+    const findClue = advancingFromDiscovered || !(progress.journeyClue || offeredClue);
+    if (!planRegion && progress.journeyClue && !advancingFromDiscovered) {
       if (showCard && !deps.isCleanView()) {
         deps.hideWhisperPill();
         renderClue(progress.journeyClue, canSetWaypoint());
@@ -340,7 +352,12 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       emitClueState(progress.journeyClue.status);
       return progress.journeyClue;
     }
-    if (offeredClue && offeredClue.ringKey === currentKey && !advancingFromDiscovered) {
+    if (
+      !planRegion &&
+      offeredClue &&
+      offeredClue.ringKey === currentKey &&
+      !advancingFromDiscovered
+    ) {
       if (showCard && !deps.isCleanView()) {
         deps.hideWhisperPill();
         renderClue(offeredClue, canSetWaypoint());
@@ -360,9 +377,8 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
         ? [...(progress.visitedTargets ?? []), discoveredClue.targetPos]
         : progress.visitedTargets;
 
-    const resolved = resolveReachableJourneyClue({
+    const input = {
       spec,
-      ctx,
       history,
       anchorSiteId,
       anchorPos,
@@ -372,7 +388,21 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
       excludeSiteIds,
       addressBase: app.address,
       ringLabel: deps.getCurrentLabel(),
-    });
+    };
+    if (background) {
+      cancelStudy?.();
+      const finish = (result: StudyResult | null) => {
+        cancelStudy = null;
+        if (stopped || gen !== ringGeneration) return;
+        if (progress.journeyClue !== deps.getProgress().journeyClue) return;
+        // Re-read live progress and any offer made while the worker was running.
+        maybeResolveAndOfferClue(anchorSiteId, anchorPos, showCard, result);
+      };
+      cancelStudy = startStudySearch({ ...input, findClue, planRegion }, finish);
+      if (!cancelStudy) finish(null);
+      return null;
+    }
+    const resolved = prepared ? prepared.clue : resolveReachableJourneyClue({ ...input, ctx });
     if (gen !== ringGeneration || stopped) return null;
     if (!resolved) {
       if (advancingFromDiscovered && isNextLeadAction) {
@@ -474,6 +504,8 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
 
   return {
     onHydrateBegin() {
+      cancelStudy?.();
+      cancelStudy = null;
       ringGeneration += 1;
       offeredClue = null;
       offeredGlyph = null;
@@ -547,6 +579,8 @@ export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourne
     stop(emitClearForKey) {
       if (stopped) return;
       stopped = true;
+      cancelStudy?.();
+      cancelStudy = null;
       ringGeneration += 1;
       clueUi.remove();
       expedition.stop();

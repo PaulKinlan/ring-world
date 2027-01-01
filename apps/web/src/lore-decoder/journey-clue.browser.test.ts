@@ -6,17 +6,17 @@
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { heroLandmarksNear, ringContext } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { attachLoreDecoder, LORE_WHISPER_EVENT } from './boot.ts';
-import { createMemoryLoreStore } from './store.ts';
 import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachDiscoveryGoals } from '../tool-dock/discovery-goals.ts';
+import { attachLoreDecoder, LORE_WHISPER_EVENT } from './boot.ts';
 import {
   createLoreWhisperPill,
   LORE_CLUE_HOST_CLASS,
   LORE_CLUE_STYLE_ID,
   mountLoreClueUi,
 } from './clue-ui.ts';
+import { createMemoryLoreStore } from './store.ts';
 import {
   LORE_JOURNEY_CLUE_EVENT,
   LORE_OPEN_CLUE_EVENT,
@@ -58,15 +58,24 @@ describe('lore-decoder connected discovery journey UI (Chromium, #5979)', () => 
   it('whispers on approach before the worker returns the next clue', async () => {
     const spec = ringSpecFromName('verdant-halo').spec;
     const ctx = ringContext(spec);
-    let pos = heroLandmarksNear(ctx, { ts0: 0, s: 0, u: 0, h: 0 }, 8000, 16)[0]!.pos;
+    const hero = heroLandmarksNear(ctx, { ts0: 0, s: 0, u: 0, h: 0 }, 8000, 16)[0];
+    if (!hero) throw new Error('Expected a Builder site');
+    let pos = hero.pos;
     const app = {
-      ...makeBrowserApp().app, spec, flags: ['lore-decoder', 'lore-expedition'],
+      ...makeBrowserApp().app,
+      spec,
+      flags: ['lore-decoder', 'lore-expedition'],
       readLiveView: () => ({ pos, tick: 1, look: [0, 0] }),
       readCurrentView: () => ({ pos, look: [0, 0], mode: 'walk', timeS: 0 }),
     } as unknown as App;
     const whisper = vi.fn();
     document.addEventListener(LORE_WHISPER_EVENT, whisper);
-    const ctrl = attachLoreDecoder(app, { intervalMs: 0, store: createMemoryLoreStore(), getRingContext: () => ctx });
+    const ctrl = attachLoreDecoder(app, {
+      intervalMs: 0,
+      store: createMemoryLoreStore(),
+      getRingContext: () => ctx,
+    });
+    const posts = vi.spyOn(Worker.prototype, 'postMessage');
     try {
       pos = { ...pos, s: pos.s + 12 };
       const start = performance.now();
@@ -77,8 +86,16 @@ describe('lore-decoder connected discovery journey UI (Chromium, #5979)', () => 
       expect(elapsed).toBeLessThan(500);
       expect(whisper).toHaveBeenCalledOnce();
       expect(ctrl.getJourneyClue()).toBeNull();
-      await vi.waitFor(() => expect(ctrl.getJourneyClue()?.status).toBe('active'));
+      const worker = posts.mock.contexts.at(-1) as Worker;
+      const response = await new Promise<MessageEvent>((resolve, reject) => {
+        worker.addEventListener('message', resolve, { once: true });
+        worker.addEventListener('error', reject, { once: true });
+      });
+      expect(response.data.expedition).toBeDefined();
+      expect(response.data.clue.targetSiteId).toBe(ctrl.getJourneyClue()?.targetSiteId);
+      expect(ctrl.getJourneyClue()?.status).toBe('active');
     } finally {
+      posts.mockRestore();
       ctrl.stop();
       document.removeEventListener(LORE_WHISPER_EVENT, whisper);
     }

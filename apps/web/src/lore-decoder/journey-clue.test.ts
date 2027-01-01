@@ -14,7 +14,6 @@ import {
   ringContext,
 } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
-import { searchStudy, type StudyRequest } from './study-search.ts';
 import type { App, AppRingUpdate } from '../app.ts';
 import { openStartForRing } from '../integration/start-view-search.ts';
 import { attachLoreDecoder } from './boot.ts';
@@ -31,6 +30,7 @@ import {
   resolveReachableJourneyClue,
 } from './journey-clue.ts';
 import { createMemoryLoreStore } from './store.ts';
+import { type StudyRequest, searchStudy } from './study-search.ts';
 import {
   LORE_CLUE_DISCOVERED_EVENT,
   LORE_CLUE_RECORDED_EVENT,
@@ -236,20 +236,24 @@ describe('lore-decoder connected discovery journey (#5979)', () => {
   it('matches the original study clue and ignores a worker reply after changing rings', async () => {
     const spec = ringSpecFromName('verdant-halo').spec;
     const ctx = ringContext(spec);
-    const hero = heroLandmarksNear(ctx, fromAbsS(0, spec.circumferenceM), 8000, 16)[0]!;
+    const hero = heroLandmarksNear(ctx, fromAbsS(0, spec.circumferenceM), 8000, 16)[0];
+    if (!hero) throw new Error('Expected a Builder site');
     const harness = makeTestApp(spec, hero.pos);
     let request: StudyRequest | undefined;
     let reply: ((event: { data: unknown }) => void) | undefined;
     const terminate = vi.fn();
-    vi.stubGlobal('Worker', class {
-      terminate = terminate;
-      onmessage?: typeof reply;
-      postMessage(data: StudyRequest) {
-        if (!data.spec) return;
-        request = data;
-        reply = this.onmessage;
-      }
-    });
+    vi.stubGlobal(
+      'Worker',
+      class {
+        terminate = terminate;
+        onmessage?: typeof reply;
+        postMessage(data: StudyRequest) {
+          if (!data.spec) return;
+          request = data;
+          reply = this.onmessage;
+        }
+      },
+    );
     const ctrl = attachLoreDecoder(harness.app, { intervalMs: 0, store: createMemoryLoreStore() });
     try {
       harness.setPos({ ...hero.pos, s: hero.pos.s + 12 });
