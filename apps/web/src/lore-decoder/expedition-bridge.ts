@@ -68,7 +68,8 @@ interface LoreExpeditionBridgeDeps {
 interface LoreExpeditionBridge {
   onHydrate(): void;
   /** The player studied a Builder inscription at `pos`: plan this region if nothing is open. */
-  onLoreEngaged(pos: RingPos): void;
+  needsPlan(): boolean;
+  onLoreEngaged(pos: RingPos, prepared?: ReturnType<typeof planExpedition>): void;
   checkArrival(pos: RingPos): void;
   getPlan(): ExpeditionPlan | null;
   hideCard(): void;
@@ -226,7 +227,11 @@ export function createLoreExpeditionBridge(deps: LoreExpeditionBridgeDeps): Lore
       triedIncident = '';
       card.hide();
     },
-    onLoreEngaged(pos) {
+    needsPlan() {
+      const rec = deps.getProgress().expedition;
+      return enabled() && (!rec || rec.resolved);
+    },
+    onLoreEngaged(pos, prepared) {
       if (stopped || !enabled()) return;
       const rec = deps.getProgress().expedition;
       if (rec && !rec.resolved) {
@@ -237,7 +242,7 @@ export function createLoreExpeditionBridge(deps: LoreExpeditionBridgeDeps): Lore
       const history = deps.getHistory();
       const spec = deps.getSpec();
       if (!ctx || !history || !spec) return;
-      const r = planExpedition(ctx, history, pos);
+      const r = prepared ?? planExpedition(ctx, history, pos);
       if (r.skipped || rec?.incidentId === r.incidentId) return;
       const next = beginExpedition(rec, r, pos);
       plan = r;

@@ -333,8 +333,9 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
       webdriver: 1,
       hardwareConcurrency: 16,
     };
-    const [latestError, latestEvent, events, errors, slow, human, all, invalid] = await Promise.all(
-      [
+    const [frames, latestError, latestEvent, events, errors, slow, human, all, invalid] =
+      await Promise.all([
+        get(w, '/admin/api/frames?highBudget=410'),
         get(w, '/admin/api/errors?automation=agent&limit=1'),
         get(w, '/admin/api/events?automation=agent&limit=1'),
         get(w, '/admin/api/events?automation=agent'),
@@ -343,8 +344,7 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
         get(w, '/admin/api/errors?automation=human'),
         get(w, '/admin/api/errors?automation=all'),
         get(w, '/admin/api/errors?automation=maybe'),
-      ],
-    );
+      ]);
     const software = { session: 'sess-swiftshader', automation: 'agent', webdriver: 0 };
     expect(latestError.body.rows).toMatchObject([software]);
     expect(latestEvent.body.rows).toMatchObject([
@@ -361,6 +361,17 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
     );
     expect(errors.body.rows).toMatchObject([software, agent]);
     expect(slow.body.frames).toMatchObject([agent]);
+    expect(frames.body.rows).toMatchObject([
+      {
+        name: 'frame',
+        platform: 'Linux',
+        hardwareConcurrency: 16,
+        quality: 'high',
+        budget: 410,
+        overBudget: 0,
+      },
+      { name: 'render.interval', quality: 'high' },
+    ]);
     expect(slow.body.hists).toMatchObject([agent]);
     expect(human.body.rows).toMatchObject([{ session: 'sess-player' }]);
     expect(all.body.rows).toHaveLength(3);

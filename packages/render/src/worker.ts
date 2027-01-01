@@ -274,7 +274,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   let lastResizeDpr = Number.NaN;
 
   const emitPacingChange = (change: FramePacingChange): void => {
-    activeResolve?.setGpuBudgetMs(change.gpuBudgetMs);
+    activeResolve?.setGpuBudgetMs(change.gpuBudgetMs, change.targetFps);
     if (!obsReady || stopped) return;
     safeObsEvent(PACING_METRIC_EVENT, {
       mode: change.mode,
@@ -295,6 +295,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   const syncPacingBudget = (): void => {
     activeResolve?.setGpuBudgetMs(
       pacing.gpuBudgetMs(baseGpuBudgetForQuality(activeQuality, activePreset)),
+      pacing.targetFps(),
     );
   };
 

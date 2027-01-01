@@ -4,8 +4,8 @@
 // The overview itself is made from sampleCoarse, which knows only the seas. Inland water
 // needs the networks, which take 2 to 8 ms each in Chromium and number 300 to 47,000 a ring,
 // so they come later: the render worker asks for every province's network at a priority below
-// every tile, a few at a time, streams each packed buffer straight into cover/level grids via
-// `addPackedNetworkToOverview` (avoiding `unpackNetwork` allocations), and uploads only bands
+// every tile, a few at a time, replays compact texel overlaps (or shared nearby full networks)
+// into cover/level grids via `addPackedNetworkToOverview`, and uploads only bands
 // intersecting dirty rows at most every 2 s.
 //
 // A texel turns to water when lakes and river channels cover at least half of it. Rivers are
@@ -16,7 +16,6 @@ import { floorMod, type OverviewData, type RingSpec } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
 import { ringKey } from '@arcward/ringspec';
 import { provincePeriodSOf, type RingContext } from '../context/ring-context.ts';
-import { LAKE_EPHEMERAL } from '../water/network/lakes.ts';
 import {
   PACKED_CROSSING_BYTES,
   PACKED_FEATURE_BYTES,
@@ -26,26 +25,16 @@ import {
   WATER_NETWORK_VERSION,
 } from '../water/network/pack.ts';
 import { PROVINCE_ROW_MAX, PROVINCE_ROW_MIN, provinceIdOf } from '../water/network/province.ts';
-import {
-  CELL_EPHEMERAL,
-  CELL_IN,
-  CELL_LAKE,
-  CELL_RIVER,
-  CELL_SEA,
-  type WaterNetwork,
-} from '../water/network/tree.ts';
-import {
-  accumulateCellOverlap,
-  accumulatePackedNetworkTs,
-  applyInlandWaterBandTs,
-  cellRowBounds,
-} from './preview/wasm/fallback-ts.ts';
+import type { WaterNetwork } from '../water/network/tree.ts';
+import { accumulatePackedNetworkTs, applyInlandWaterBandTs } from './preview/wasm/fallback-ts.ts';
 import {
   accumulatePackedNetworkWasm,
   applyInlandWaterBandWasm,
   markInlandWaterDirtyFromJs,
 } from './preview/wasm/index.ts';
 import { resolveOverviewOptionBBandPairs } from './profiles.ts';
+import { visitWaterOverlaps } from './visit-water-overlaps.ts';
+import { applyWaterOverlaps, OVERLAP_MAGIC } from './water-overlaps.ts';
 
 /** Share of a texel that lakes and rivers must cover for it to show as water. */
 export const OVERVIEW_WATER_COVER = 0.5;
@@ -352,63 +341,9 @@ export function addNetworkToOverview(
   }
   if (w.added.has(net.provinceId)) return null;
   w.added.add(net.provinceId);
-  const W = ctx.spec.widthM;
-  const half = W * 0.5;
-  const invTexelS = 1 / w.texelS;
-  let r0 = w.height;
-  let r1 = -1;
-  for (let j = 0; j < net.ny; j++) {
-    // The cell's extent across u, clipped to the floor.
-    const ua = Math.max(net.originU + j * cellM, -half);
-    const ub = Math.min(net.originU + (j + 1) * cellM, half);
-    if (ub <= ua) continue;
-    const ya = Math.max(0, Math.min(w.height - 1, Math.floor(((ua + half) / W) * w.height)));
-    const yb = Math.min(w.height - 1, Math.floor(((ub + half) / W) * w.height - 1e-9));
-    if (yb < ya) continue;
-    const rowOff = j * net.nx;
-    for (let i = 0; i < net.nx; i++) {
-      const idx = rowOff + i;
-      const f = net.flags[idx] as number;
-      if ((f & CELL_IN) === 0 || (f & CELL_SEA) !== 0) continue;
-      let areaM2 = 0;
-      if ((f & CELL_LAKE) !== 0) {
-        const lake = net.lakes?.[net.lakeIndex[idx] as number];
-        if (!lake || (lake.flags & LAKE_EPHEMERAL) !== 0) continue;
-        areaM2 = cellA;
-      } else if ((f & CELL_RIVER) !== 0 && (f & CELL_EPHEMERAL) === 0) {
-        const riverW = net.widthM[idx] as number;
-        if (!Number.isFinite(riverW) || riverW <= 0) continue;
-        areaM2 = Math.min(riverW, cellM) * cellM;
-      } else {
-        continue;
-      }
-      const sa = net.originS + i * cellM;
-      if (
-        accumulateCellOverlap(
-          w,
-          half,
-          invTexelS,
-          cellA,
-          ua,
-          ub,
-          ya,
-          yb,
-          sa,
-          sa + cellM,
-          areaM2,
-          net.levelM[idx] as number,
-        )
-      ) {
-        if (cellRowBounds[0] < r0) r0 = cellRowBounds[0];
-        if (cellRowBounds[1] > r1) r1 = cellRowBounds[1];
-      }
-    }
-  }
-  if (r1 > r0) {
-    markInlandWaterDirtyFromJs(w);
-    return [r0, r1];
-  }
-  return null;
+  const rows = visitWaterOverlaps(ctx.spec.widthM, w, net);
+  if (rows) markInlandWaterDirtyFromJs(w);
+  return rows;
 }
 
 /**
@@ -426,6 +361,15 @@ export function addPackedNetworkToOverview(
   }
   assertPositiveFinite('addPackedNetworkToOverview', 'widthM', spec.widthM);
   assertValidInlandWater('addPackedNetworkToOverview', w);
+  if (
+    buf instanceof ArrayBuffer &&
+    buf.byteLength >= 4 &&
+    new DataView(buf).getUint32(0) === OVERLAP_MAGIC
+  ) {
+    const rows = applyWaterOverlaps(w, buf);
+    if (rows) markInlandWaterDirtyFromJs(w);
+    return rows;
+  }
   if (!(buf instanceof ArrayBuffer) || buf.byteLength < PACKED_NETWORK_HEADER_BYTES) {
     throw new RangeError('water network: buffer too short');
   }

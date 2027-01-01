@@ -381,6 +381,10 @@ export function querySlow(db: DatabaseSync, f: Filter & { budget: number }): Slo
 // --- frames ---------------------------------------------------------------------------
 
 export interface HistSummary {
+  platform?: string | null;
+  hardwareConcurrency?: number | null;
+  quality?: string | null;
+  budget?: number;
   thread: string;
   name: string;
   /** Histogram windows (one per 5 s per thread) in the range. */
@@ -397,18 +401,33 @@ export interface HistSummary {
   overBudget: number;
 }
 
-/** Frame and timing histograms summarised per thread and name, slowest p95 first. */
-export function queryFrames(db: DatabaseSync, f: Filter & { budget: number }): HistSummary[] {
+/** Keep the local grouping and thresholds aligned with the D1 /frames route. */
+export function queryFrames(
+  db: DatabaseSync,
+  f: Filter & { budget: number; lowBudget?: number | undefined; highBudget?: number | undefined },
+): HistSummary[] {
   const budget = safeBudget(f.budget);
   const limit = safeLimit(f.limit);
   const w = where(f, 'received_at');
+  // Read-only snapshots can predate the nullable batch quality column.
+  const source = db.prepare("SELECT 1 FROM pragma_table_info('hists') WHERE name = 'quality'").get()
+    ? 'hists'
+    : '(SELECT *, NULL AS quality FROM hists)';
   const rows = db
     .prepare(
-      'SELECT thread, name, count(*) AS windows, sum(count) AS samples,' +
+      'SELECT thread, name, platform, hardwareConcurrency, quality, budget, count(*) AS windows, sum(count) AS samples,' +
         ' sum(p50 * count) / max(sum(count), 1) AS p50, max(p95) AS p95, max(p99) AS p99,' +
-        ` max(max) AS max, sum(p95 > ?) AS overBudget FROM hists${w.sql}` +
-        ' GROUP BY thread, name ORDER BY p95 DESC LIMIT ?',
+        ' max(max) AS max, sum(p95 > budget) AS overBudget' +
+        ` FROM (SELECT *, CASE quality WHEN 'low' THEN ? WHEN 'high' THEN ? ELSE ? END AS budget FROM ${source})` +
+        ` LEFT JOIN session_clients USING(session)${w.sql}` +
+        ' GROUP BY thread, name, platform, hardwareConcurrency, quality ORDER BY p95 DESC LIMIT ?',
     )
-    .all(budget, ...w.params, limit) as unknown as HistSummary[];
+    .all(
+      safeBudget(f.lowBudget ?? budget),
+      safeBudget(f.highBudget ?? budget),
+      budget,
+      ...w.params,
+      limit,
+    ) as unknown as HistSummary[];
   return rows;
 }

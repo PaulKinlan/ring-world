@@ -146,14 +146,20 @@ describe('linkWorldgen with worldgen not loaded yet (#6538)', () => {
       setHeightSampler: (fn: WorldgenHeightSampler) => got.push(fn),
     } as unknown as RenderPass;
     link.onPasses?.([grounded], ring);
+    const lateSampler = vi.fn();
+    const late = { name: 'late', setHeightSampler: lateSampler } as unknown as RenderPass;
+    link.onPasses?.([grounded, late], ring);
+    expect(lateSampler).not.toHaveBeenCalled();
     expect(got).toEqual([]);
     expect(d.loads).toBe(1);
     await d.land();
     expect(got.length).toBe(2);
+    expect(lateSampler).toHaveBeenCalledTimes(1);
     for (const fn of got) expect(Number.isFinite(fn(ring, 500, 0))).toBe(true);
     // A later pass list (device recovery) is wired synchronously.
-    link.onPasses?.([grounded], ring);
+    link.onPasses?.([grounded, late], ring);
     expect(got.length).toBe(4);
+    expect(lateSampler).toHaveBeenCalledTimes(2);
   });
 
   it('fetches worldgen a tick after a pass list that needs none, never during it', async () => {

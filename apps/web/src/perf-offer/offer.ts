@@ -20,8 +20,8 @@
 import { FRAME_INTERVAL_METRIC, type ObsRecord } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { parseTierHeavyRecord, type TierHeavySignal } from '../four-tier-quality/runtime.ts';
 import { refreshFromIntervals } from '../mobile/quality/configure.ts';
-import { parseTierHeavyRecord, type TierHeavySignal } from '../quality.ts';
 import { showOfferCard } from './card.ts';
 import {
   browserOfferEnv,
@@ -184,8 +184,8 @@ export function applyOffer(app: App, state: OfferState): () => void {
     if (info.quality === 'low') {
       removeCard?.();
       removeCard = undefined;
-      if (state.memory?.choice !== 'low') remember('low');
-    } else {
+      if (!info.automatic && state.memory?.choice !== 'low') remember('low');
+    } else if (!info.automatic) {
       remember('keep');
     }
     detector.reset();

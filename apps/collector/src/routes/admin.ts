@@ -18,6 +18,12 @@ import {
   handleAdminEmailApi,
   renderAdminEmailPage,
 } from './admin-email.ts';
+import {
+  ADMIN_FABRIC_API_PATH,
+  ADMIN_FABRIC_PATH,
+  handleAdminFabricApi,
+  renderAdminFabricPage,
+} from './admin-fabric.ts';
 import { adminPage } from './admin-page.ts';
 import {
   ADMIN_PERF_CENTER_API_PATH,
@@ -126,6 +132,23 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
       res = await handleAdminEmailApi(request, env, who.email || who.serviceToken);
     } catch (e) {
       res = json({ error: String(e) }, 500);
+    }
+  } else if (pathname === ADMIN_FABRIC_API_PATH) {
+    try {
+      res = await handleAdminFabricApi(request, env, who);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
+  } else if (pathname === ADMIN_FABRIC_PATH || pathname === `${ADMIN_FABRIC_PATH}/`) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      res = methodNotAllowed();
+    } else {
+      res = new Response(
+        request.method === 'HEAD'
+          ? null
+          : renderAdminFabricPage(who.email || who.serviceToken, env.ENV, scriptNonce(request)),
+        { headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+      );
     }
   } else if (pathname === ADMIN_EMAIL_PATH || pathname === `${ADMIN_EMAIL_PATH}/`) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {

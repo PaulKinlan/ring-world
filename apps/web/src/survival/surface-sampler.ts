@@ -2,7 +2,7 @@
 import type { RingPos, RingSpec, Water, WaterKind } from '@arcward/core';
 import { createWater, heightAt, type RingContext } from '@arcward/worldgen';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
-import { isFinitePos, safeDeltaS } from './helpers.ts';
+import { isFinitePos, safeDeltaS } from './ring-pos.ts';
 
 const SAMPLE_HYSTERESIS_M = 1.0;
 

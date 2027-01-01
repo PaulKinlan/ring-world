@@ -30,6 +30,7 @@ import type { InputHandle, InputOptions } from '@arcward/input';
 import { applyTelemetryQuery, gpuClass, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
+import { watchSize } from './four-tier-quality/watch-size.ts';
 import {
   gpuHelpNote,
   gpuHelpPlatform,
@@ -131,6 +132,8 @@ export interface AppOptions {
   obsAddressMs?: number;
   /** Override the render quality tier (default: `?q=low|high` or `'high'`). */
   quality?: Quality;
+  /** Origin of a Low start supplied by the lighter graphics offer. */
+  rememberedLow?: 'legacy' | 'choice';
   /** Override the 4-tier quality preset (`?q=low|medium|high|ultra`, #4603). */
   preset?: QualityPreset;
   /** Gates smart first-load GPU default behind `?flags=four-tier-quality` (#4603). */
@@ -190,7 +193,7 @@ export interface App {
   setServerOffsetMs?(offsetMs: number): void;
   /** The address the page was opened at, corrected; then the latest written one. */
   readonly address: WorldAddress;
-  /** The address the page was opened at, corrected, and never rewritten. */
+  /** The address that opened this ring, corrected: the link, or the latest travel in the page. */
   readonly openedAddress?: WorldAddress | undefined;
   readonly spec: RingSpec | undefined;
   readonly flags: readonly string[];
@@ -198,10 +201,18 @@ export interface App {
   readonly quality: Quality;
   /** Active 4-tier quality preset (`'low' | 'medium' | 'high' | 'ultra'`, #4603). */
   readonly qualityPreset?: QualityPreset;
+  /** Device hint used at startup, distinct from an explicit quality pin. */
+  readonly learnedQuality?: boolean;
+  readonly rememberedLow?: AppOptions['rememberedLow'];
+  /** An explicit preset pick this visit, even if unchanged or storage is unavailable. */
+  readonly playerPickedQuality?: boolean;
+  readonly learnedDpr?: number;
   /** Active resting horizontal camera field of view in degrees (`50..110`, default `80`, #4857). */
   readonly fovDeg?: number;
   /** Active offscreen WebGPU backing dimensions and quality tier (#300). */
   readonly backingSize: BackingResolution;
+  /** Send CSS dimensions and effective DPR to render and publish the resulting backing size. */
+  resizeBacking?(width: number, height: number, dpr: number): void;
   /** True when snapshots are shared memory, false when they are copied over ports. */
   readonly shared: boolean;
   readonly render: Channel<RenderToMain, MainToRender> | undefined;
@@ -450,11 +461,14 @@ export function startApp(opts: AppOptions): App {
   let keptTerrainVersion: 1 | 2 | undefined = explicitTerrainVersion;
   const initialQuality = resolveQualityPresetStart(search, readBrowserSmartQualityEnv(), {
     ...(opts.preset !== undefined ? { override: opts.preset } : {}),
-    ...(opts.quality !== undefined ? { legacyOverride: opts.quality } : {}),
+    ...(opts.quality !== undefined && !opts.rememberedLow ? { legacyOverride: opts.quality } : {}),
+    rememberedLow: opts.rememberedLow !== undefined,
     smartDefaultEnabled: opts.enableSmartQualityDefault === true,
   });
   let keptQuality: QualityPreset | undefined = initialQuality.urlParam;
-  const readDpr = (): number => opts.dpr ?? globalThis.devicePixelRatio;
+  let learnedDpr = opts.dpr === undefined ? initialQuality.learnedDpr : undefined;
+  const readDpr = (): number =>
+    opts.dpr ?? Math.min(learnedDpr ?? Infinity, globalThis.devicePixelRatio);
   const link = (a: WorldAddress): string => {
     const base = appendKeptQueryExtras(addressPath(a), {
       cylinder: keptCylinder,
@@ -545,6 +559,7 @@ export function startApp(opts: AppOptions): App {
     initialScaled.dpr,
     initialQuality.preset,
   );
+  let automaticQuality = false;
   const updateBackingSize = (next: BackingResolution): void => {
     if (
       backingSize.quality === next.quality &&
@@ -555,10 +570,13 @@ export function startApp(opts: AppOptions): App {
     ) {
       return;
     }
-    backingSize = next;
+    const published = automaticQuality ? { ...next, automatic: true } : next;
+    backingSize = published;
     for (const listener of [...qualityListeners]) {
+      // A nested resize already notified the remaining listeners of the newer size.
+      if (backingSize !== published) break;
       try {
-        listener(next);
+        listener(backingSize);
       } catch (e) {
         obs.error(e, { kind: 'app.quality-listener' });
       }
@@ -580,7 +598,19 @@ export function startApp(opts: AppOptions): App {
     flags: [] as string[],
     quality: initialQuality.quality as Quality,
     qualityPreset: initialQuality.preset as QualityPreset,
+    learnedQuality: initialQuality.reason === 'learned',
+    rememberedLow: opts.rememberedLow,
+    playerPickedQuality: false,
+    get learnedDpr() {
+      return learnedDpr;
+    },
     fovDeg: initialFovDeg,
+    resizeBacking(width: number, height: number, dpr: number) {
+      if (stopped || !app.render) return;
+      // A listener may restore the governor's DPR and send a newer size synchronously.
+      app.render.send({ v: 1, type: 'resize', width, height, dpr });
+      updateBackingSize(backingCanvasSizeForPreset(width, height, dpr, app.qualityPreset));
+    },
     get backingSize(): BackingResolution {
       return backingSize;
     },
@@ -594,25 +624,27 @@ export function startApp(opts: AppOptions): App {
     firstFrame: firstFrame.promise,
     setQuality(quality: Quality) {
       if (stopped || (quality !== 'low' && quality !== 'high')) return;
-      const nextPreset = qualityPresetFromLegacy(quality);
-      if (quality === app.quality && nextPreset === app.qualityPreset) return;
-      app.setQualityPreset(nextPreset);
+      app.setQualityPreset(qualityPresetFromLegacy(quality));
     },
     setQualityPreset(preset: QualityPreset, setOpts?: { readonly persist?: boolean }) {
-      if (stopped || !isQualityPreset(preset) || preset === app.qualityPreset) return;
+      if (stopped || !isQualityPreset(preset)) return;
+      if (setOpts?.persist !== false) app.playerPickedQuality = true;
+      if (setOpts?.persist ?? opts.enableSmartQualityDefault === true) {
+        saveQualityPreset(preset);
+      }
+      if (preset === app.qualityPreset) return;
       const quality = QUALITY_PRESET_BASE[preset];
       app.qualityPreset = preset;
       app.quality = quality;
-      keptQuality = nextQualityPresetUrlParam(
-        preset,
-        initialQuality.urlParam,
-        initialQuality.preset,
-      );
-      if (
-        setOpts?.persist === true ||
-        (opts.enableSmartQualityDefault === true && setOpts?.persist !== false)
-      ) {
-        saveQualityPreset(preset);
+      learnedDpr = undefined;
+      automaticQuality = setOpts?.persist === false;
+      // An automatic change must not turn a reload into an explicit URL pin.
+      if (setOpts?.persist !== false) {
+        keptQuality = nextQualityPresetUrlParam(
+          preset,
+          initialQuality.urlParam,
+          initialQuality.preset,
+        );
       }
       hub.setContext({ quality });
       const msg: MainToRender = { v: 1, type: 'setQuality', quality, preset };
@@ -698,6 +730,7 @@ export function startApp(opts: AppOptions): App {
       abortStartView = undefined;
       app.spec = next.spec;
       app.address = next.address;
+      app.openedAddress = next.address;
       const liveTv =
         typeof globalThis.location?.search === 'string'
           ? new URLSearchParams(globalThis.location.search).get('terrainVersion')?.trim()
@@ -1132,7 +1165,6 @@ export function startApp(opts: AppOptions): App {
 
     // (6) input, resize and the address bar.
     step('input', () => {
-      const render = app.render as Channel<RenderToMain, MainToRender>;
       const sim = app.sim as Channel<SimToMain, MainToSim>;
       const activeWiring = wiring as NonNullable<typeof wiring>;
       const writer = new SnapshotWriter(activeWiring.input, {
@@ -1160,11 +1192,7 @@ export function startApp(opts: AppOptions): App {
         readDpr,
         opts.dpr === undefined,
         () => app.qualityPreset,
-        (width, height, dpr) => {
-          if (stopped) return;
-          updateBackingSize(backingCanvasSizeForPreset(width, height, dpr, app.qualityPreset));
-          render.send({ v: 1, type: 'resize', width, height, dpr });
-        },
+        app.resizeBacking,
       );
       emitSize = sizeWatcher.emit;
       stops.push(sizeWatcher.stop);
@@ -1304,66 +1332,4 @@ function deferred<T>(): { promise: Promise<T>; resolve(v: T): void } {
 function withoutPlace(a: WorldAddress): WorldAddress {
   const { sector: _s, x: _x, y: _y, ...rest } = a;
   return rest;
-}
-
-/** Calls `fn` with the capped offscreen canvas size and DPR now and on every resize. */
-function watchSize(
-  canvas: HTMLCanvasElement,
-  readDpr: () => number,
-  useDeviceBox: boolean,
-  getPreset: () => QualityPreset,
-  fn: (width: number, height: number, dpr: number) => void,
-): { stop(): void; emit(): void } {
-  let lastCssWidth = 0;
-  let lastCssHeight = 0;
-  let lastBox: { readonly inlineSize: number; readonly blockSize: number } | undefined;
-  let observed = false;
-
-  const emit = (): void => {
-    const css = observed
-      ? { width: lastCssWidth, height: lastCssHeight }
-      : canvas.getBoundingClientRect();
-    if (css.width <= 0 || css.height <= 0) return;
-    const { width, height, dpr } = scaledCanvasSizeForPreset(
-      css.width,
-      css.height,
-      readDpr(),
-      getPreset(),
-      observed && useDeviceBox ? lastBox : undefined,
-    );
-    fn(width, height, dpr);
-  };
-
-  if (typeof ResizeObserver !== 'function') {
-    return { stop: () => {}, emit };
-  }
-  const ro = new ResizeObserver((entries) => {
-    const e = entries[entries.length - 1];
-    if (!e) return;
-    observed = true;
-    lastCssWidth = e.contentRect.width;
-    lastCssHeight = e.contentRect.height;
-    const box = e.devicePixelContentBoxSize?.[0];
-    lastBox = box ? { inlineSize: box.inlineSize, blockSize: box.blockSize } : undefined;
-    emit();
-  });
-  try {
-    ro.observe(canvas, { box: 'device-pixel-content-box' });
-  } catch {
-    try {
-      ro.observe(canvas);
-    } catch {
-      // Ignore observe errors on synthetic canvas stubs.
-    }
-  }
-  return {
-    stop: () => {
-      try {
-        ro.disconnect();
-      } catch {
-        // Ignore disconnect errors on torn-down observers.
-      }
-    },
-    emit,
-  };
 }

@@ -9,6 +9,7 @@ import { A11Y_SETTINGS_CHANGE_EVENT, A11Y_SETTINGS_STORAGE_KEY } from '@arcward/
 import { expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { defaultBindings, startInput } from '../input-boot.ts';
+import { attachPhotoModeStub } from '../photo-mode/stub.ts';
 import { attachA11ySettings } from './boot.ts';
 
 it('routes saved and live one-handed keys to snapshots before competing shortcuts', async () => {
@@ -106,3 +107,59 @@ it('routes saved and live one-handed keys to snapshots before competing shortcut
     canvas.remove();
   }
 });
+
+it.each([
+  { oneHandedPreset: 'right-hand', run: 'ShiftRight', survey: 'KeyP' },
+  { oneHandedPreset: 'left-hand', run: 'ShiftLeft', survey: 'KeyG' },
+])(
+  'surveys while running in the $oneHandedPreset layout and opens nothing (#7565)',
+  ({ oneHandedPreset, run, survey }) => {
+    const canvas = document.createElement('canvas');
+    document.body.append(canvas);
+    const buffer = new ArrayBuffer(INPUT_SNAPSHOT_BYTES);
+    const surveys = () => {
+      const state = emptyInputState();
+      expect(readInput(snapshotViews(buffer), state)).toBe(true);
+      return state.surveyPresses;
+    };
+    const send = (type: 'keydown' | 'keyup', code: string, shiftKey: boolean) => {
+      const e = new KeyboardEvent(type, { code, shiftKey, bubbles: true, cancelable: true });
+      canvas.dispatchEvent(e);
+      return e;
+    };
+    const opened: string[] = [];
+    const onShortcut = (e: KeyboardEvent) => opened.push(e.code);
+    // The game attaches photo mode before the input code has loaded.
+    const stopPhoto = attachPhotoModeStub({} as App);
+    window.addEventListener('keydown', onShortcut);
+    const prefs = attachA11ySettings({} as App, {
+      storage: { getItem: () => JSON.stringify({ oneHandedPreset }) },
+    });
+    const input = startInput(canvas, buffer, { bindings: defaultBindings, gamepad: false });
+    try {
+      send('keydown', run, true);
+      opened.length = 0;
+      expect(send('keydown', survey, true).defaultPrevented).toBe(true);
+      expect(surveys()).toBe(1);
+      expect(opened).toEqual([]);
+      send('keyup', survey, true);
+      send('keyup', run, false);
+
+      // A Shift that is not the run key still makes a shortcut.
+      if (oneHandedPreset === 'right-hand') {
+        stopPhoto();
+        send('keydown', 'ShiftLeft', true);
+        opened.length = 0;
+        send('keydown', survey, true);
+        expect(surveys()).toBe(1);
+        expect(opened).toEqual([survey]);
+      }
+    } finally {
+      input.stop();
+      prefs.stop();
+      stopPhoto();
+      window.removeEventListener('keydown', onShortcut);
+      canvas.remove();
+    }
+  },
+);

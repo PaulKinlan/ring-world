@@ -9,6 +9,14 @@ import {
   type TileData,
   type TileKey,
 } from '@arcward/core';
+import {
+  buildInlandCacheFileName,
+  buildOverviewCacheFileName,
+  buildTileCacheFileName,
+  hashCacheKey64,
+} from './opfs-worldgen-keys.ts';
+
+export { buildOverviewCacheFileName, buildTileCacheFileName, hashCacheKey64 };
 
 export const OPFS_WORLDGEN_CACHE_DIR = 'arcward-worldgen-cache-v1';
 export const OPFS_WORLDGEN_INDEX_FILE = '_index.json';
@@ -68,6 +76,8 @@ export interface OpfsWorldgenCacheStats {
 }
 
 export interface OpfsWorldgenCache {
+  readInland(key: RingKey, width: number, height: number): Promise<ArrayBuffer | null>;
+  writeInland(key: RingKey, width: number, height: number, bytes: Uint8Array): Promise<boolean>;
   readOverviewBand(
     ringKey: RingKey,
     width: number,
@@ -91,48 +101,6 @@ interface PersistedIndex {
   readonly version: number;
   readonly genVersion: string;
   readonly entries: IndexEntry[];
-}
-
-/** Deterministic 64-bit FNV-1a hex digest producing safe OPFS filenames (`[0-9a-f]{16}`). */
-export function hashCacheKey64(input: string): string {
-  let hi = 0xcbf29ce4;
-  let lo = 0x84222325;
-  for (let i = 0; i < input.length; i++) {
-    const code = input.charCodeAt(i);
-    lo ^= code & 0xff;
-    hi ^= (code >>> 8) & 0xff;
-    // Multiply (hi, lo) by 0x00000100_000001b3 mod 2^64 using 32-bit math.
-    const lo0 = lo & 0xffff;
-    const lo1 = lo >>> 16;
-    const p0 = lo0 * 0x01b3;
-    const p1 = lo1 * 0x01b3 + (p0 >>> 16);
-    const nextLo = ((p1 & 0xffff) << 16) | (p0 & 0xffff);
-    const carry = p1 >>> 16;
-    const nextHi = (Math.imul(hi, 0x01b3) + Math.imul(lo, 0x0100) + carry) >>> 0;
-    lo = nextLo >>> 0;
-    hi = nextHi >>> 0;
-  }
-  return `${hi.toString(16).padStart(8, '0')}${lo.toString(16).padStart(8, '0')}`;
-}
-
-export function buildOverviewCacheFileName(
-  genVersion: string,
-  ringKey: RingKey,
-  width: number,
-  height: number,
-  rows: readonly [number, number],
-): string {
-  const key = `overview|${genVersion}|${ringKey}|${width}x${height}|${rows[0]}..${rows[1]}`;
-  return `ov_${hashCacheKey64(key)}.bin`;
-}
-
-export function buildTileCacheFileName(
-  genVersion: string,
-  ringKey: RingKey,
-  tileKey: TileKey,
-): string {
-  const key = `tile|${genVersion}|${ringKey}|${tileKey.level}/${tileKey.ts}/${tileKey.tu}`;
-  return `tl_${hashCacheKey64(key)}.bin`;
 }
 
 /** Encodes an `OverviewData` band into a compact validated binary buffer. */
@@ -441,7 +409,7 @@ export function createOpfsWorldgenCache(opts: OpfsWorldgenCacheOptions = {}): Op
         const lastAccessMs = Object.hasOwn(item, 'lastAccessMs') ? item.lastAccessMs : undefined;
         if (
           typeof fileName === 'string' &&
-          /^(ov|tl)_[0-9a-f]{16}\.bin$/.test(fileName) &&
+          /^(ov|tl|iw)_[0-9a-f]{16}\.bin$/.test(fileName) &&
           typeof bytes === 'number' &&
           Number.isFinite(bytes) &&
           bytes > 0 &&
@@ -551,7 +519,21 @@ export function createOpfsWorldgenCache(opts: OpfsWorldgenCacheOptions = {}): Op
     }
   };
 
+  // A slow progress write must never close after the finished snapshot.
+  let inlandWrite = Promise.resolve(true);
   return {
+    async readInland(key, width, height) {
+      await inlandWrite;
+      const file = buildInlandCacheFileName(genVersion, key, width, height);
+      const bytes = await readFileBytes(file);
+      if (bytes) hits++;
+      return bytes;
+    },
+    writeInland(key, width, height, bytes) {
+      const file = buildInlandCacheFileName(genVersion, key, width, height);
+      inlandWrite = inlandWrite.then(() => writeFileBytes(file, bytes));
+      return inlandWrite;
+    },
     async readOverviewBand(ringKey, width, height, rows) {
       const fileName = buildOverviewCacheFileName(genVersion, ringKey, width, height, rows);
       const buf = await readFileBytes(fileName);

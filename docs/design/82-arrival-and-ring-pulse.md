@@ -47,11 +47,16 @@ always says by how much.
 | Reduced motion | The whole arch brightens and fades once. Nothing travels. |
 | Sound | A soft swell, one bell when the halves meet, one when it is home. Obeys mute. |
 
-The flag is `ring-pulse`, off by default.
+The flag is `ring-pulse`, on by default (decision `2026-12-24-ring-of-light-is-on`).
+`?flags=no-ring-pulse` switches it off.
+
+A button offers the light while the player looks up at the arch. It is not there otherwise, nor
+during the arrival, and it never comes back once this browser has sent the light. After that,
+Shift+O and the Tools dock send it.
 
 ## Choices
 
 | Id | Choice | Default |
 | --- | --- | --- |
-| AR1 | Is the ring pulse on by default? | Off until Paul has tried it. The list of defaults is full (73), so turning it on also means raising that limit or retiring one. |
+| AR1 | Is the ring pulse on by default? | Yes (Paul, 2026-12-24). |
 | AR2 | Do other players see your pulse? | Not yet. It needs shared worlds and belongs with the moments with friends. |

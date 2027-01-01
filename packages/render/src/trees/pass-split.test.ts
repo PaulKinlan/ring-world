@@ -109,6 +109,15 @@ describe('trees/pass split invariants', () => {
     expect(passModule.default()).toBeInstanceOf(passModule.TreePass);
   });
 
+  it('keeps tree dither coefficients constant through Naga override specialization', () => {
+    for (const shader of [
+      passModule.TREE_IMPOSTOR_SHADER_WGSL,
+      passModule.TREE_IMPOSTOR_SHADER_F16_WGSL,
+    ]) {
+      expect(shader).toMatch(/fn treeDitherNoise[^}]*const magic = vec3<f32>/);
+    }
+  });
+
   it('preserves composed WGSL shaders and f16/invariant/override hooks identically', () => {
     expect(passModule.TREE_CULL_SHADER_WGSL).toBe(passModule.buildTreeCullShaderWgsl(false));
     expect(passModule.TREE_CULL_SHADER_F16_WGSL).toBe(passModule.buildTreeCullShaderWgsl(true));

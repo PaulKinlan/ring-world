@@ -45,6 +45,9 @@
       "/mcp",
       "/mcp/*",
       "/health",
+      "/_fabric",
+      "/_fabric/*",
+      "/llms.txt",
       "/__*",
       "/*.map",
       "/assets/models/*.md"

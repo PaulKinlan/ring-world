@@ -418,6 +418,10 @@ describe('share/panel (#1908)', () => {
     const state = makeTestState();
     const store = new Map<string, string>();
     const toasts: string[] = [];
+    let onToast!: () => void;
+    const toastReceived = new Promise<void>((resolve) => {
+      onToast = resolve;
+    });
     const api: UiApi = {
       presets: [],
       initial: state,
@@ -440,6 +444,7 @@ describe('share/panel (#1908)', () => {
       set() {},
       toast(msg: string) {
         toasts.push(msg);
+        onToast();
       },
     } as unknown as PanelContext);
 
@@ -480,10 +485,11 @@ describe('share/panel (#1908)', () => {
     expect(shareUrl('https://arcward.test', null as never)).toBe('/');
     expect(liveShareUrl('https://arcward.test', [] as never)).toBe('/');
 
-    for (const fn of doc.docListeners.get('keydown') ?? []) {
-      fn(new FakeEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true }));
-    }
-    await vi.waitFor(() => expect(toasts).toHaveLength(1));
+    const keyB = new FakeEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true });
+    for (const fn of doc.docListeners.get('keydown') ?? []) fn(keyB);
+    expect(keyB.defaultPrevented).toBe(true);
+    await toastReceived;
+    expect(toasts).toEqual([expect.stringMatching(/^Saved /)]);
     inst.destroy?.();
   });
 

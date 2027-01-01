@@ -27,6 +27,7 @@ import {
 } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeFabricSource } from './fabric-source.mjs';
 
 const collectorDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = join(collectorDir, '..', '..');
@@ -413,6 +414,12 @@ if (isDirectRun) {
     const { movedMaps, meta, links } = prepareWebAssets(webDist);
     console.log(
       `build-for-deploy: serving the web app build from apps/web/dist (${movedMaps} source maps relocated to /${PRIVATE_SOURCEMAP_DIR}/, ${links.length} early hints, commit=${meta.shortCommit ?? 'unknown'})`,
+    );
+    const source = writeFabricSource(repoRoot, webDist, meta.commit);
+    console.log(
+      source
+        ? `build-for-deploy: published ${source.files} source files at /_fabric/source (${source.withheld.length} withheld: ${source.withheld.join(', ') || 'none'})`
+        : 'build-for-deploy: no git checkout, so /_fabric offers no source',
     );
   } else {
     mkdirSync(webDist, { recursive: true });

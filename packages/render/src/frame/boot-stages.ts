@@ -5,6 +5,7 @@
 // Stage-1B (`resolve`), while deferring secondary passes to Stage 2.
 import type { RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { COMPAT_DEPTH_COPY_ID } from '../compat-level/index.ts';
 import type { PassMeta, PassModule } from './pass-filter.ts';
 
 /** Fallback delay before kicking the next deferred boot stage if no `frame()` arrives first (ms). */
@@ -39,7 +40,7 @@ export const STAGE1_BOOT_PASS_IDS: ReadonlySet<string> = new Set([
 export const STAGE1B_DEFERRED_PASS_IDS: ReadonlySet<string> = new Set(['resolve']);
 
 /** Stage identifier recorded on `render.stage1_init` telemetry events. */
-export type StageInitLabel = 'stage1' | 'stage1a' | 'stage1b';
+export type StageInitLabel = 'stage1' | 'stage1a' | 'stage1b' | 'stage2';
 
 /** Emits a single per-stage `render.stage1_init` event with per-pass compile/init durations (ms). */
 export function emitStageInitTelemetry(
@@ -98,12 +99,20 @@ export function loadPassSlot(slot: PassSlot): Promise<PassModule> {
   return promise;
 }
 
+/** Start nearby scenery first, then the shared inputs for depth and lighting effects. */
+function stage2Priority({ id }: PassSlot): number {
+  if (id === 'trees' || id === 'groundcover') return 0;
+  if (id === 'prepass' || id === COMPAT_DEPTH_COPY_ID) return 1;
+  if (id === 'scene-copy' || id === 'shadows') return 2;
+  return 3;
+}
+
 interface PendingStage2Boot {
   readonly slots: PassSlot[];
   readonly ring: RingSpec;
   readonly setupGen: number;
   readonly reconcileGen: number;
-  readonly stageLabel?: StageInitLabel;
+  readonly stageLabel: 'stage1b' | 'stage2';
   readonly onKick: (entry: PendingStage2Boot) => void;
 }
 
@@ -191,7 +200,8 @@ export class Stage2BootScheduler {
       });
     }
     if (stage2.length > 0) {
-      this.#queue.push({ slots: stage2, ring, setupGen, reconcileGen, onKick });
+      const slots = stage2.slice().sort((a, b) => stage2Priority(a) - stage2Priority(b));
+      this.#queue.push({ slots, ring, setupGen, reconcileGen, stageLabel: 'stage2', onKick });
     }
     if (this.#queue.length === 0) return;
     this.#timer = setTimeout(() => {

@@ -7,6 +7,8 @@ import { collapsibleHeader, h, setText, uid } from '../../dom.ts';
 import { formatDuration, formatGravity, formatLength } from '../../format.ts';
 import type { Panel, UiApi } from '../../types.ts';
 import type { HydratedOrrery } from './orrery-ui.ts';
+import { releaseControlsForOverlay } from './release-controls.ts';
+import { createSpinBox } from './spin-box.ts';
 import type { HydratedTourUi } from './tour-ui.ts';
 import {
   acquireRingPickerStyle,
@@ -71,23 +73,6 @@ function go(api: UiApi, a: WorldAddress, win: Window | null = null): void {
     else (win ?? globalThis).location?.assign(path);
   } catch {
     // ignore host navigation failures
-  }
-}
-
-function releaseControlsForOverlay(api: UiApi, doc: Document): void {
-  try {
-    if (api.exitPointerLock) {
-      api.exitPointerLock();
-    } else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
-      doc.exitPointerLock();
-    }
-  } catch {
-    // ignore pointer lock exit failures
-  }
-  try {
-    api.releaseGameInput?.();
-  } catch {
-    // ignore game input release failures
   }
 }
 
@@ -396,6 +381,7 @@ const panel: Panel = {
       }
     });
     syncCylinder();
+    const spin = createSpinBox(doc, ensureFullStyle);
     const viewsRow = h(
       'div',
       { class: 'aw-row', 'data-role': 'ring-views-row' },
@@ -419,6 +405,7 @@ const panel: Panel = {
       viewsRow,
       habitatRow,
       dl,
+      spin.el,
       orreryBox,
       tourBox,
     );
@@ -701,6 +688,7 @@ const panel: Panel = {
         if (destroyed) return;
         destroyed = true;
         returnTourFocusEl = null;
+        spin.destroy();
         if (typeof doc.removeEventListener === 'function') {
           doc.removeEventListener('arcward:habitat-changed', onHabitatChanged as EventListener);
         }

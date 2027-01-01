@@ -147,6 +147,12 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     );
     expect(mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/skeleton/wire.ts')).toBe(true);
     expect(mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/base-path.ts')).toBe(true);
+    expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/address/src/address.ts')).toBe(true);
+    for (const file of ['daily', 'pool']) {
+      const mod = `/repo/packages/address/src/daily/${file}.ts`;
+      expect(mainOnly.matchesGroup('boot-shell', mod)).toBe(false);
+      expect(mainOnly.matchesGroup('boot-shared', mod)).toBe(true);
+    }
     expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/obs/src/breadcrumbs.ts')).toBe(true);
     expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/obs/src/resource-errors.ts')).toBe(
       true,
@@ -434,6 +440,14 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     expect(
       mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/echo-stones/ring-guards.ts'),
     ).toBe(true);
+    for (const file of [
+      '/repo/apps/web/src/a11y-settings/boot.ts',
+      '/repo/apps/web/src/a11y-settings/keyboard.ts',
+      '/repo/packages/ui/src/panels/a11y-settings/panel.ts',
+    ]) {
+      expect(mainOnly.matchesGroup('a11y-boot', file), file).toBe(true);
+      expect(mainOnly.matchesGroup('world-features', file), file).toBe(false);
+    }
     expect(
       mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/four-tier-quality/boot.ts'),
     ).toBe(false);
@@ -471,6 +485,7 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       'boot-features-',
       'boot-worldgen-',
       'boot-sim-',
+      'input-boot-',
       '_virtual_arcward-default-boot-barrel-',
     ].map((prefix) => {
       const match = files.find((f) => f.startsWith(prefix));
@@ -498,6 +513,58 @@ describe('apps/web/vite.config.ts (#5442)', () => {
         /^(?:world-features|world-worldgen|_virtual_arcward-world-boot-barrel)-/.test(chunk),
         `core boot closure must not statically import ${chunk}`,
       ).toBe(false);
+    }
+  });
+
+  it('keeps the chunks phones load free of lazy-shared and the desktop-only world code (#7569)', () => {
+    const assetsDir = join(import.meta.dirname, 'dist', 'assets');
+    if (!existsSync(assetsDir)) return;
+
+    // Lazy modules every page loads, phones included. Chunk names such as `boot-` repeat, so find
+    // each module's chunk by its source map. Low starts load all of these without `world-*`.
+    const phoneModules = [
+      'src/arch-flight/boot.ts',
+      'src/audio/stings-boot.ts',
+      'src/craft/craft-models.ts',
+      'src/day-thread/boot.ts',
+      'src/exploration-history/shell.ts',
+      'src/immersion/keyboard-lock.ts',
+      'src/options-drawer/life-density.ts',
+      'src/shared-world/entry.ts',
+      'src/survival/surface-sampler.ts',
+    ];
+    const chunkOf = new Map<string, string>();
+    for (const map of readdirSync(assetsDir).filter((f) => f.endsWith('.js.map'))) {
+      const { sources = [] } = JSON.parse(readFileSync(join(assetsDir, map), 'utf8')) as {
+        sources?: string[];
+      };
+      for (const rel of phoneModules) {
+        if (sources.some((source) => source.endsWith(`/${rel}`))) {
+          chunkOf.set(rel, map.slice(0, -'.map'.length));
+        }
+      }
+    }
+
+    for (const rel of phoneModules) {
+      const entry = chunkOf.get(rel);
+      expect(entry, `expected a chunk holding ${rel}`).toBeDefined();
+      const seen = new Set<string>();
+      const queue = [entry as string];
+      while (queue.length > 0) {
+        const file = queue.shift();
+        if (!file || seen.has(file)) continue;
+        seen.add(file);
+        const code = readFileSync(join(assetsDir, file), 'utf8');
+        for (const match of code.matchAll(/(?:\bfrom|\bimport)\s*["']\.\/([^"']+\.js)["']/g)) {
+          if (match[1]) queue.push(match[1]);
+        }
+      }
+      const heavy = [...seen].filter((file) =>
+        /^(?:lazy-shared|world-features|world-worldgen|_virtual_arcward-world-boot-barrel)-/.test(
+          file,
+        ),
+      );
+      expect(heavy, `${rel} must not statically import these`).toEqual([]);
     }
   });
 

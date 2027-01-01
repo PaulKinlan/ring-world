@@ -240,6 +240,20 @@ describe('slow', () => {
 });
 
 describe('frames', () => {
+  it('reads a local snapshot from before histogram quality was recorded', () => {
+    const g = fixture();
+    try {
+      g.db.exec('ALTER TABLE hists DROP COLUMN quality');
+      expect(queryFrames(g.db, { ...all, budget: 16.6, lowBudget: 33 })[1]).toMatchObject({
+        quality: null,
+        budget: 16.6,
+        windows: 2,
+        overBudget: 1,
+      });
+    } finally {
+      g.dispose();
+    }
+  });
   it('summarises histograms per thread and name, slowest p95 first', () => {
     const rows = queryFrames(f.db, { ...all, budget: 16.6 });
     expect(rows.map((h) => h.name)).toEqual(['resource.ms', 'frame.ms']);

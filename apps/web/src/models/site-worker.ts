@@ -163,6 +163,12 @@ const isWorkerGlobal =
 
 if (isWorkerGlobal) {
   bootstrapSeededWorker(async () => {
+    // A short-lived study worker owns the whole clue search, not just its tile queries.
+    if (self.name === 'lore-study') {
+      const { attachStudySearch } = await import('../lore-decoder/study-search.ts');
+      attachStudySearch();
+      return;
+    }
     const {
       ensureGeneratorForSpec,
       loneOutpostSitesFor,

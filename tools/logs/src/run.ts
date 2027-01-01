@@ -42,7 +42,12 @@ export function runOnce(db: DatabaseSync, a: LogsArgs): string {
       return a.json ? JSON.stringify(r) : formatSlow(r);
     }
     case 'frames': {
-      const rows = queryFrames(db, { ...f, budget: a.budget });
+      const rows = queryFrames(db, {
+        ...f,
+        budget: a.budget,
+        lowBudget: a.lowBudget,
+        highBudget: a.highBudget,
+      });
       return a.json ? JSON.stringify(rows) : formatFrames(rows, a.budget);
     }
     case 'phone-report': {

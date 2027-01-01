@@ -49,10 +49,10 @@ function fakeApp(quality: Quality = 'high') {
       addSink: (s: Sink) => void sinks.push(s),
       removeSink: (s: Sink) => void sinks.splice(sinks.indexOf(s), 1),
     },
-    setQuality(q: Quality) {
+    setQuality(q: Quality, automatic = false) {
       if (q === app.quality) return;
       app.quality = q;
-      app.backingSize = { ...app.backingSize, quality: q };
+      app.backingSize = { ...app.backingSize, quality: q, automatic };
       for (const l of listeners) l(app.backingSize);
     },
     /** A resize: the listeners hear the same quality again. */
@@ -128,6 +128,15 @@ describe('configureOffer', () => {
     const c = { ...bootOpts(), quality: 'high' as Quality };
     configureOffer(c, env({ storage: memStore(saved) }));
     expect(c.quality).toBe('high');
+  });
+
+  it('does not report a remembered Low start over a different saved preset', () => {
+    const storage = memStore(JSON.stringify({ choice: 'low', at: Date.now() }));
+    storage.setItem('arcward.quality-preset.v1', 'high');
+    const opts = bootOpts();
+    expect(configureOffer(opts, env({ storage })).startedLow).toBe(false);
+    expect(opts.quality).toBeUndefined();
+    expect(opts.rememberedLow).toBeUndefined();
   });
 
   it('rules the offer out for ?q=, ?scale=fixed and ?bench=', () => {
@@ -246,6 +255,16 @@ describe('applyOffer', () => {
     f.raw.setQuality('low');
     expect(card()).toBeNull();
     expect(JSON.parse(storage.data.get(OFFER_STORAGE_KEY) ?? '{}').choice).toBe('low');
+  });
+
+  it('dismisses the offer without recording an automatic reduction as a player answer', () => {
+    const f = fakeApp();
+    const storage = memStore();
+    stop = applyOffer(f.app, configureOffer(bootOpts(), env({ storage })));
+    f.runSlow();
+    f.raw.setQuality('low', true);
+    expect(card()).toBeNull();
+    expect(storage.data.has(OFFER_STORAGE_KEY)).toBe(false);
   });
 
   it('remembers nothing when only the size changes', () => {

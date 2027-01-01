@@ -199,6 +199,7 @@ export const PLUMBING = [
   ...DOCKED_TOOLS_DEFAULT_FLAGS.map((f) => `no-${f}`),
   // Keep traversal-feel opt-out explicit in plumbing fixture expectations.
   'no-traversal-feel',
+  'no-ring-pulse',
 ];
 
 export async function runWalkingSkeletonInputTest(
