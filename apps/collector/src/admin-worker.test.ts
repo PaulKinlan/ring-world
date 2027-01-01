@@ -59,7 +59,13 @@ describe('dev', () => {
         'sess-a',
       ),
     );
-    await post('/_/obs', batch([{ k: 'event', n: 'boot', th: 'main', t: 1 }], 'sess-b'));
+    await post(
+      '/_/obs',
+      batch(
+        [{ k: 'event', n: 'storage.persist', th: 'main', t: 1, d: { note: 'anonymous text' } }],
+        'sess-b',
+      ),
+    );
     await post('/_/reports', [crash, deprecation], 'application/reports+json');
   });
   afterAll(async () => {
@@ -106,7 +112,8 @@ describe('dev', () => {
       get(dev, '/admin/api/perf'),
       get(dev, '/admin/api/counts'),
     ]);
-    for (const { body } of [errors, reports, events]) expect(body.untrusted).toMatch(notice);
+    for (const { body } of [errors, reports, events, spans, perf, counts])
+      expect(body.untrusted).toMatch(notice);
     expect(errors.body.rows).toMatchObject([{ message: 'boom', count: 1, session: 'sess-a' }]);
     expect(reports.body.rows).toHaveLength(1);
     expect(reports.body.rows[0].body.reason).toBe('unresponsive');
@@ -141,11 +148,21 @@ describe('dev', () => {
     expect(second.next).toBeNull();
   });
 
-  it('summarises frames and slow frames like pnpm logs', async () => {
-    expect((await get(dev, '/admin/api/frames')).body.rows).toMatchObject([
-      { name: 'frame', overBudget: 1 },
+  it.concurrent('marks recent capability event data as untrusted', async () => {
+    const { body } = await get(dev, '/admin/api/capabilities');
+    expect(body.recentEvents).toMatchObject([
+      { name: 'storage.persist', data: { note: 'anonymous text' } },
     ]);
-    const slow = (await get(dev, '/admin/api/slow')).body;
+    expect(body.untrusted).toMatch(notice);
+  });
+
+  it('summarises frames and slow frames like pnpm logs', async () => {
+    const [{ body: frames }, { body: slow }] = await Promise.all([
+      get(dev, '/admin/api/frames'),
+      get(dev, '/admin/api/slow'),
+    ]);
+    expect(frames.untrusted).toMatch(notice);
+    expect(frames.rows).toMatchObject([{ name: 'frame', overBudget: 1 }]);
     expect(slow.untrusted).toMatch(notice);
     expect(slow.frames.map((f: { kind: string }) => f.kind).sort()).toEqual(['loaf', 'span']);
     const loaf = slow.frames.find((f: { kind: string }) => f.kind === 'loaf');
@@ -155,6 +172,7 @@ describe('dev', () => {
 
   it('lists sessions and one session in full', async () => {
     const s = (await get(dev, '/admin/api/sessions')).body;
+    expect(s.untrusted).toMatch(notice);
     expect(s.rows.map((r: { session: string }) => r.session).sort()).toEqual(['sess-a', 'sess-b']);
     expect(s.rows.find((r: { session: string }) => r.session === 'sess-a')).toMatchObject({
       errors: 1,
