@@ -272,6 +272,7 @@ function makeMockGpu(opts?: { deferAsyncPipelines?: boolean; failPipeline?: bool
     standaloneDescs,
     makeCtx,
     flushPipelines() {
+      if (opts) opts.deferAsyncPipelines = false;
       while (pendingPipelines.length > 0) pendingPipelines.shift()?.();
     },
     setThrowOnDraw(v: boolean) {
@@ -462,10 +463,12 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(matWrites()).toHaveLength(1);
 
     pass.setRing({ ...RING, condition: 'wrecked', seed: RING.seed + 1n });
+    await pass.waitForPendingPipelines();
     expect(matWrites()).toHaveLength(2);
     expect(matWrites()[1]?.bytes).not.toEqual(matWrites()[0]?.bytes);
 
     pass.setMaterial({ province: 'highland' });
+    await pass.waitForPendingPipelines();
     expect(matWrites()).toHaveLength(3);
 
     pass.destroy();
@@ -619,18 +622,25 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
 
   it('specializes MM_HAS_* pipeline overrides per material mask and deduplicates shared VB/IB binds across LODs (#736)', async () => {
     const gpu = makeMockGpu();
+    const labels: string[] = [];
+    let active = 0;
+    let peak = 0;
     const specCalls: Array<{ label: string; constants?: Record<string, number> }> = [];
     const origCreate = gpu.device.createRenderPipelineAsync.bind(gpu.device);
     (gpu.device as { createRenderPipelineAsync: typeof origCreate }).createRenderPipelineAsync = (
       desc: GPURenderPipelineDescriptor,
     ) => {
+      labels.push(desc.label ?? '');
+      peak = Math.max(peak, ++active);
       if (desc.fragment?.constants) {
         specCalls.push({
           label: desc.label ?? '',
           constants: desc.fragment.constants as Record<string, number>,
         });
       }
-      return origCreate(desc);
+      return origCreate(desc).finally(() => {
+        active--;
+      });
     };
 
     const tri = makeUnitTriangleModel();
@@ -639,9 +649,11 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
       material: { condition: 'pristine', province: 'amber-hollow' },
     });
     await pass.init(gpu.device, RING);
-    // Allow microtasks for background prewarm of mask != 31 to settle.
-    await Promise.resolve();
-    await Promise.resolve();
+    expect(labels).toHaveLength(10);
+    expect(labels).toContain('models.shadow');
+    expect(labels).toContain('models.shadow.fade');
+    expect(peak).toBe(1);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
 
     expect(specCalls.length).toBe(8);
     expect(specCalls[0]?.constants).toEqual({
@@ -673,7 +685,7 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
         coverRoughness: 1,
       },
     });
-    await Promise.resolve();
+    await pass.waitForPendingPipelines();
     expect(specCalls.length).toBe(8);
     expect(specCalls[0]?.constants).toEqual({
       MM_HAS_STAIN: 0,
@@ -686,8 +698,7 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     // Switch to weathered + redwold (moss cover=1, heavy=0).
     specCalls.length = 0;
     pass.setMaterial({ condition: 'weathered', province: 'redwold' });
-    await Promise.resolve();
-    await Promise.resolve();
+    await pass.waitForPendingPipelines();
     expect(specCalls.length).toBe(8);
     expect(specCalls[0]?.constants).toEqual({
       MM_HAS_STAIN: 1,
@@ -840,8 +851,17 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
 
     const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
     await pass.init(gpu.device, RING);
-    // Let initial background mask prewarm resolve cleanly before intercepting new compiles.
-    await pass.waitForPendingPipelines();
+    const draw = (frameSeq: number) => {
+      const ctx = gpu.makeCtx({ frameSeq, prepassRan: true, sharedHasDepth: true });
+      if (!ctx.sharedColorPass) throw new Error('missing sharedColorPass');
+      const spy = vi.spyOn(ctx.sharedColorPass.encoder, 'setPipeline');
+      spy.mockClear();
+      pass.encode(ctx);
+      expect(spy).toHaveBeenCalled();
+      return spy.mock.calls[0]?.[0];
+    };
+    pass.setInstances(packInstances(1), 1);
+    const initial = draw(1);
     initDone = true;
     expect(pass.usingF16).toBe(true);
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
@@ -855,8 +875,12 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
       settled = true;
     });
     expect(settled).toBe(false);
+    expect(draw(2)).toBe(initial);
+    initDone = false;
     while (deferred.length > 0) deferred.pop()?.({} as GPURenderPipeline);
     await waitP;
+    expect(draw(3)).not.toBe(initial);
+    initDone = true;
     expect(settled).toBe(true);
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
 
@@ -1169,6 +1193,97 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(pass.shadowCascadeMask).toBe(0);
     part.destroy();
     resources.release();
+  });
+
+  it('publishes uniforms only with a complete matching set, including changes during init', async () => {
+    const gpu = makeMockGpu();
+    const writes = () => gpu.writes.filter((w) => w.label === 'models.material');
+    const pass = new ModelPass({ material: { condition: 'pristine', province: 'amber-hollow' } });
+    const init = pass.init(gpu.device, RING);
+    pass.setMaterial({ condition: 'weathered', province: 'redwold' });
+    await init;
+    expect(writes()).toHaveLength(1);
+    const weathering = () => {
+      const last = writes().at(-1);
+      if (!last) throw new Error('missing material upload');
+      return new Float32Array(last.bytes.buffer)[40];
+    };
+    expect(weathering()).toBe(0);
+    pass.setMaterial({ condition: 'weathered', province: 'redwold', cultureSeed: 33n });
+    expect(writes()).toHaveLength(1);
+    await pass.waitForPendingPipelines();
+    expect(writes()).toHaveLength(2);
+    expect(weathering()).toBeGreaterThan(0);
+    pass.setMaterial({ condition: 'weathered', province: 'redwold', cultureSeed: 33n });
+    expect(writes()).toHaveLength(3);
+    expect(writes()[2]?.bytes).toEqual(writes()[1]?.bytes);
+    const fail = vi
+      .spyOn(gpu.device, 'createRenderPipelineAsync')
+      .mockRejectedValue(new Error('compile failed'));
+    pass.setMaterial({
+      condition: 'pristine',
+      province: {
+        id: 'bare',
+        dustRgb: [0, 0, 0],
+        dustAmount: 0,
+        cover: 'none',
+        coverRgb: [0, 0, 0],
+        coverRoughness: 1,
+      },
+    });
+    await pass.waitForPendingPipelines();
+    expect(fail).toHaveBeenCalledTimes(2);
+    expect(writes()).toHaveLength(3);
+    pass.destroy();
+  });
+
+  it('shares the all-branches set with mask 31 and ignores late completions after a cache hit', async () => {
+    const gpu = makeMockGpu();
+    const labels: string[] = [];
+    vi.spyOn(gpu.device, 'createRenderPipelineAsync').mockImplementation(async (desc) => {
+      labels.push(desc.label ?? '');
+      return { label: desc.label } as GPURenderPipeline;
+    });
+    const pass = new ModelPass({
+      getModel: () => makeUnitTriangleModel(),
+      material: { province: 'amber-hollow' },
+    });
+    const ring = { ...RING, condition: 'wrecked' } as const;
+    await pass.init(gpu.device, ring);
+    expect(labels).toHaveLength(10);
+    expect(labels).toContain('models.lit');
+    expect(labels).toContain('models.lit.macro.31');
+    pass.setRing({ ...ring, condition: 'pristine' });
+    pass.setRing({ ...ring, condition: 'pristine' });
+    pass.setRing(ring);
+    await pass.waitForPendingPipelines();
+    expect(labels).toHaveLength(18);
+    pass.setInstances(packInstances(1), 1);
+    const ctx = gpu.makeCtx({ frameSeq: 1, prepassRan: true, sharedHasDepth: true });
+    if (!ctx.sharedColorPass) throw new Error('missing sharedColorPass');
+    const spy = vi.spyOn(ctx.sharedColorPass.encoder, 'setPipeline');
+    pass.encode(ctx);
+    expect(spy.mock.calls[0]?.[0].label).toBe('models.lit.equal');
+    pass.destroy();
+  });
+
+  it('builds the general set only on specialization failure and reuses it', async () => {
+    const gpu = makeMockGpu();
+    const labels: string[] = [];
+    vi.spyOn(gpu.device, 'createRenderPipelineAsync').mockImplementation(async (desc) => {
+      labels.push(desc.label ?? '');
+      if (desc.fragment?.constants) throw new Error('override rejected');
+      return {} as GPURenderPipeline;
+    });
+    const pass = new ModelPass({ material: { condition: 'pristine', province: 'amber-hollow' } });
+    await pass.init(gpu.device, RING);
+    expect(labels).toContain('models.prepass.24');
+    expect(labels).toContain('models.lit.equal');
+    expect(labels).toHaveLength(8);
+    pass.setMaterial({ condition: 'weathered', province: 'redwold' });
+    await pass.waitForPendingPipelines();
+    expect(labels).toHaveLength(9);
+    pass.destroy();
   });
 
   it('falls back cleanly from shader-f16 to f32 when f16 pipeline compilation fails (#736)', async () => {

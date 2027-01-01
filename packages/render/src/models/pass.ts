@@ -301,10 +301,13 @@ export class ModelPass implements FrameHookPass {
     this.#mesh.device = device;
     this.#ring = ring;
     const isStale = (): boolean => this.#initGen !== gen || this.#device !== device;
+    const initialMaterial = this.#materialOverride;
     const ready = await initModelPipelines(
       device,
       this.#pipelines,
       this.#rolesState.roles.byteLength,
+      ring,
+      initialMaterial,
       isStale,
       () => this.destroy(),
     );
@@ -312,7 +315,7 @@ export class ModelPass implements FrameHookPass {
     try {
       this.#rolesState.rolesBuffer = this.#pipelines.rolesBuffer;
       this.#rolesState.rolesDirty = true;
-      this.#uploadMaterial();
+      if (this.#ring !== ring || this.#materialOverride !== initialMaterial) this.#uploadMaterial();
       rebuildModelStore(this.#mesh);
       registerModelPassCaster(device, this.#pipelines, this.#caster);
     } catch (err) {
@@ -349,10 +352,8 @@ export class ModelPass implements FrameHookPass {
   prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
     this.#prepare(ctx);
     const pipes = this.#pipelines;
-    const spec = pipes.specPipes.get(pipes.materialSpecMask);
-    const pPrepass = spec?.pPrepass ?? pipes.pPrepass;
-    const pPrepassFade = spec?.pPrepassFade ?? pipes.pPrepassFade;
-    if (this.#cull.visibleEntries === 0 || !pPrepass || !pPrepassFade) return;
+    if (this.#cull.visibleEntries === 0 || !pipes.active) return;
+    const { pPrepass, pPrepassFade } = pipes.active;
     const shadows = pipes.shadows;
     const ambient = pipes.ambient;
     const materialBindGroup = pipes.materialBindGroup;
@@ -390,15 +391,13 @@ export class ModelPass implements FrameHookPass {
     const bindGroup = this.#cull.bindGroup;
     const materialBindGroup = pipes.materialBindGroup;
     if (!shadows || !ambient || !bindGroup || !materialBindGroup) return;
-    const spec = pipes.specPipes.get(pipes.materialSpecMask);
-    const solid = useEqual ? (spec?.pLitEqual ?? pipes.pLitEqual) : (spec?.pLit ?? pipes.pLit);
+    const spec = pipes.active;
+    if (!spec) return;
+    const solid = useEqual ? spec.pLitEqual : spec.pLit;
     // After the prepass dithered the depth, 'equal' keeps exactly its pixels: no discard.
-    const fade = useEqual
-      ? (spec?.pLitEqual ?? pipes.pLitEqual)
-      : (spec?.pLitFade ?? pipes.pLitFade);
-    if (!solid || !fade) return;
-    const solidMacro = useEqual ? (spec?.pLitMacroEqual ?? null) : (spec?.pLitMacro ?? null);
-    const fadeMacro = useEqual ? (spec?.pLitMacroEqual ?? null) : (spec?.pLitMacroFade ?? null);
+    const fade = useEqual ? spec.pLitEqual : spec.pLitFade;
+    const solidMacro = useEqual ? spec.pLitMacroEqual : spec.pLitMacro;
+    const fadeMacro = useEqual ? spec.pLitMacroEqual : spec.pLitMacroFade;
 
     if (!canCoalesce && !canStandalone) return;
 
