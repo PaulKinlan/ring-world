@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseArgs } from './args.ts';
 import { formatEvents, formatFrames, time } from './format.ts';
 import { followLine, runOnce } from './run.ts';
+import { telemetryPrinter } from './telemetry-output.ts';
 import { type Fixture, fixture, T } from './test/fixture.ts';
 
 let f: Fixture;
@@ -15,7 +16,7 @@ afterAll(() => f.dispose());
 const run = (...argv: string[]) => runOnce(f.db, parseArgs(argv, {}, T));
 
 it('warns before CLI telemetry, strips terminal controls and preserves JSON data', () => {
-  const message = 'before\x1b[2J\r\x07\u009b\u202eafter';
+  const message = 'before\x1b[2J\r\x07\u009b\u202e\u2028\u2029after';
   const db = fixture();
   try {
     db.db.prepare('UPDATE errors SET message = ?').run(message);
@@ -39,6 +40,19 @@ it('warns before CLI telemetry, strips terminal controls and preserves JSON data
   } finally {
     db.dispose();
   }
+});
+
+it('preserves JSON formatting outside telemetry strings', () => {
+  const output: string[] = [];
+  const print = telemetryPrinter(
+    true,
+    (line) => output.push(line),
+    () => {},
+  );
+  const row = { message: 'a\u009bb' };
+  print(JSON.stringify(row, null, '\t'));
+  expect(JSON.parse(output.join(''))).toEqual(row);
+  expect(output[0]).not.toContain('\u009b');
 });
 
 describe('runOnce', () => {
