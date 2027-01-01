@@ -385,18 +385,26 @@ const SIM_OPTIN_SHARED_GROUP = {
   includeDependenciesRecursively: false,
 } as const;
 
+// Both landing and inscription searches read model sites and hero landmarks.
+const WORKER_SITE_SEARCH_GROUP = {
+  name: 'site-search-shared',
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:landmarks|models)[\\/]/,
+  minShareCount: 2,
+  minSize: MIN_SHARED_CHUNK_BYTES,
+  priority: 10,
+  includeDependenciesRecursively: false,
+} as const;
+
 /**
  * Core `@arcward/worldgen` modules shared across the ES worker graph (`#6545`).
- * Replaces the broad `worldgen-shared` and `worldgen-optin-shared` catch-alls in the worker
- * target so `sim-boot` and `worldgen-boot` share a single core worldgen chunk (below `layers`
- * at priority 20) without pooling opt-in `ecology`/`features`/`life`/`volume`/`transit`/`weather`
- * modules into their cold closures; Rolldown splits any remaining opt-in overlap by exact importer.
+ * The default ring generator is already a static dependency of the core chunk.
+ * Keep opt-in generators, ecology, features, life, volume, transit and weather out of it.
  */
 const WORKER_WORLDGEN_CORE_SHARED_GROUP = {
   name: 'worldgen-core-shared',
   // The arch flight's landing search uses these page helpers. Render and generation
   // workers share the inland overlap math and codec, not the render-side Wasm bytes.
-  test: /(?:apps[\\/]web[\\/]src[\\/](?:quick-jump[\\/]geometry|world)\.ts$|packages[\\/]worldgen[\\/]src[\\/](?:(?:climate|context|terrain)[\\/]|water[\\/]water-at\.ts$|overview[\\/](?:(?:overview|overview-water-job|visit-water-overlaps|water-overlaps|preview[\\/]wasm[\\/]fallback-ts)\.ts$|wasm[\\/])|generators[\\/](?:(?:dispatch|lazy|lineage|oneill-banded-math|store)\.ts$|(?:overview-wasm|wasm)[\\/])))/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:quick-jump[\\/]geometry|world)\.ts$|packages[\\/]worldgen[\\/]src[\\/](?:(?:climate|context|terrain)[\\/]|water[\\/]water-at\.ts$|overview[\\/](?:(?:overview|overview-water-job|visit-water-overlaps|water-overlaps|preview[\\/]wasm[\\/]fallback-ts)\.ts$|wasm[\\/])|generators[\\/](?:(?:dispatch|lazy|lineage|oneill-banded-math|ring-v1|store)\.ts$|(?:overview-wasm|wasm)[\\/])))/,
   minShareCount: 2,
   minSize: MIN_SHARED_CHUNK_BYTES,
   maxSize: 1_200_000,
@@ -464,6 +472,7 @@ export function createRolldownChunkConfig(
           RENDER_SHARED_GROUP,
           SIM_OPTIN_SHARED_GROUP,
           SIM_SHARED_GROUP,
+          WORKER_SITE_SEARCH_GROUP,
           WORKER_WORLDGEN_CORE_SHARED_GROUP,
           WORKER_AUDIO_LIGHT_SHARED_GROUP,
         ]
