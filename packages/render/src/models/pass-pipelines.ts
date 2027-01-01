@@ -28,6 +28,8 @@ import {
   SPEC_ALL_MASK,
 } from './pass-shared.ts';
 
+type CompileMask = (mask: number) => Promise<ModelSpecPipelines>;
+
 export interface ModelPipelineState {
   shadows: ShadowResources | null;
   ambient: AmbientResources | null;
@@ -37,17 +39,10 @@ export interface ModelPipelineState {
   materialBuffer: GPUBuffer | null;
   materialBindGroup: GPUBindGroup | null;
   readonly materialData: Float32Array;
-  pPrepass: GPURenderPipeline | null;
-  pPrepassFade: GPURenderPipeline | null;
-  pLit: GPURenderPipeline | null;
-  pLitFade: GPURenderPipeline | null;
-  pLitEqual: GPURenderPipeline | null;
+  active: ModelSpecPipelines | null;
   pShadow: GPURenderPipeline | null;
   pShadowFade: GPURenderPipeline | null;
-  shaderModule: GPUShaderModule | null;
-  pipelineLayout: GPUPipelineLayout | null;
-  specVertex: GPUVertexState | null;
-  specPrimitive: GPUPrimitiveState | null;
+  compileMask: CompileMask | null;
   readonly specPipes: Map<number, ModelSpecPipelines>;
   readonly specPending: Set<number>;
   readonly specWaiters: Set<() => void>;
@@ -55,7 +50,6 @@ export interface ModelPipelineState {
   usingF16: boolean;
 }
 
-/** Creates the empty pipeline/material/resource container for a ModelPass instance. */
 export function createModelPipelineState(): ModelPipelineState {
   return {
     shadows: null,
@@ -66,33 +60,23 @@ export function createModelPipelineState(): ModelPipelineState {
     materialBuffer: null,
     materialBindGroup: null,
     materialData: new Float32Array(MODEL_MATERIAL_UNIFORM_FLOATS),
-    pPrepass: null,
-    pPrepassFade: null,
-    pLit: null,
-    pLitFade: null,
-    pLitEqual: null,
+    active: null,
     pShadow: null,
     pShadowFade: null,
-    shaderModule: null,
-    pipelineLayout: null,
-    specVertex: null,
-    specPrimitive: null,
-    specPipes: new Map<number, ModelSpecPipelines>(),
-    specPending: new Set<number>(),
-    specWaiters: new Set<() => void>(),
+    compileMask: null,
+    specPipes: new Map(),
+    specPending: new Set(),
+    specWaiters: new Set(),
     materialSpecMask: SPEC_ALL_MASK,
     usingF16: false,
   };
 }
 
-/** Wakes callers awaiting `waitForPendingPipelines` when all pending compiles have settled. */
-export function notifySpecWaiters(state: ModelPipelineState): void {
-  if (state.specPending.size !== 0) return;
+function notifySpecWaiters(state: ModelPipelineState): void {
   for (const resolve of state.specWaiters) resolve();
   state.specWaiters.clear();
 }
 
-/** Releases GPU resources owned by `state` and resolves pending pipeline waiters. */
 export function releaseModelPipelines(state: ModelPipelineState): void {
   state.unregisterCaster?.();
   state.unregisterCaster = null;
@@ -106,17 +90,10 @@ export function releaseModelPipelines(state: ModelPipelineState): void {
   state.shadows = null;
   state.ambient?.release();
   state.ambient = null;
-  state.pPrepass = null;
-  state.pPrepassFade = null;
-  state.pLit = null;
-  state.pLitFade = null;
-  state.pLitEqual = null;
+  state.active = null;
   state.pShadow = null;
   state.pShadowFade = null;
-  state.shaderModule = null;
-  state.pipelineLayout = null;
-  state.specVertex = null;
-  state.specPrimitive = null;
+  state.compileMask = null;
   state.specPipes.clear();
   state.specPending.clear();
   state.usingF16 = false;
@@ -124,11 +101,115 @@ export function releaseModelPipelines(state: ModelPipelineState): void {
   state.materialSpecMask = SPEC_ALL_MASK;
 }
 
-/** Initializes layouts, base + shadow pipelines (with shader-f16 fallback), and uniform buffers. */
+const cancelled = Symbol('model init superseded');
+
+/** One compiler per shader precision and init generation. Submit one pipeline at a time. */
+function materialCompiler(
+  compile: (desc: GPURenderPipelineDescriptor) => Promise<GPURenderPipeline>,
+  layout: GPUPipelineLayout,
+  vertex: GPUVertexState,
+  isStale: () => boolean,
+): CompileMask {
+  const primitive: GPUPrimitiveState = {
+    topology: 'triangle-list',
+    frontFace: 'cw',
+    cullMode: 'back',
+  };
+  const writeDepth: GPUDepthStencilState = {
+    format: 'depth32float',
+    depthWriteEnabled: true,
+    depthCompare: 'greater',
+  };
+  const equalDepth: GPUDepthStencilState = {
+    format: 'depth32float',
+    depthWriteEnabled: false,
+    depthCompare: 'equal',
+  };
+  const prepassTargets: GPUColorTargetState[] = [
+    { format: RENDER_TARGETS.normalRoughness.format },
+    { format: RENDER_TARGETS.motion.format },
+  ];
+  const litTargets: GPUColorTargetState[] = [{ format: 'rgba16float' }];
+  const pipeline = (
+    label: string,
+    entryPoint: string,
+    constants?: Record<string, number>,
+    depthStencil = writeDepth,
+    targets = litTargets,
+  ) =>
+    compile({
+      label: `models.${label}`,
+      layout,
+      vertex,
+      primitive,
+      depthStencil,
+      fragment: { module: vertex.module, entryPoint, constants, targets },
+    });
+
+  const base = async (suffix: string, constants?: Record<string, number>) => ({
+    pPrepass: await pipeline(
+      `prepass${suffix}`,
+      'fsPrepass',
+      constants,
+      writeDepth,
+      prepassTargets,
+    ),
+    pPrepassFade: await pipeline(
+      `prepass.fade${suffix}`,
+      'fsPrepassFade',
+      constants,
+      writeDepth,
+      prepassTargets,
+    ),
+    pLit: await pipeline(`lit${suffix}`, 'fs', constants),
+    pLitFade: await pipeline(`lit.fade${suffix}`, 'fsFade', constants),
+    pLitEqual: await pipeline(`lit.equal${suffix}`, 'fs', constants, equalDepth),
+  });
+  let general: ModelSpecPipelines | undefined;
+  const fallback = async () => {
+    if (!general) {
+      const full = await base('');
+      general = {
+        ...full,
+        pLitMacro: full.pLit,
+        pLitMacroFade: full.pLitFade,
+        pLitMacroEqual: full.pLitEqual,
+      };
+    }
+    return general;
+  };
+  return async (mask) => {
+    const constants = {
+      MM_HAS_STAIN: mask & 1 ? 1 : 0,
+      MM_HAS_RUST: mask & 2 ? 1 : 0,
+      MM_HAS_HEAVY: mask & 4 ? 1 : 0,
+      MM_HAS_DUST: mask & 8 ? 1 : 0,
+      MM_HAS_COVER: mask & 16 ? 1 : 0,
+    };
+    const macro = { ...constants, MODEL_MACRO_ONLY: 1 };
+    // The shader defaults enable all branches, so mask 31 shares its five full pipelines.
+    const all = mask === SPEC_ALL_MASK ? await fallback() : null;
+    try {
+      const full = all ?? (await base(`.${mask}`, constants));
+      return {
+        ...full,
+        pLitMacro: await pipeline(`lit.macro.${mask}`, 'fs', macro),
+        pLitMacroFade: await pipeline(`lit.macro.fade.${mask}`, 'fsFade', macro),
+        pLitMacroEqual: await pipeline(`lit.macro.equal.${mask}`, 'fs', macro, equalDepth),
+      };
+    } catch (err) {
+      if (isStale()) throw err;
+      return fallback();
+    }
+  };
+}
+
 export async function initModelPipelines(
   device: GPUDevice,
   state: ModelPipelineState,
   rolesByteLength: number,
+  ring: RingSpec,
+  override: Partial<ModelMaterialParams> | null,
   isStale: () => boolean,
   onErrorCurrent: () => void,
 ): Promise<boolean> {
@@ -137,9 +218,9 @@ export async function initModelPipelines(
   let materialBuffer: GPUBuffer | null = null;
   let rolesBuffer: GPUBuffer | null = null;
   try {
+    const mask = prepareMaterial(state.materialData, ring, override);
     shadows = ShadowResources.acquire(device);
     ambient = AmbientResources.acquire(device);
-
     const groupLayout = device.createBindGroupLayout({
       label: 'models',
       entries: [
@@ -148,16 +229,8 @@ export async function initModelPipelines(
           visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
-        {
-          binding: 1,
-          visibility: GPU_STAGE_VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
-        {
-          binding: 2,
-          visibility: GPU_STAGE_VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
+        { binding: 1, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
       ],
     });
     const materialLayout = createModelMaterialBindGroupLayout(device, 0);
@@ -185,117 +258,39 @@ export async function initModelPipelines(
         })),
       },
     ];
-    const primitive: GPUPrimitiveState = {
-      topology: 'triangle-list',
-      frontFace: 'cw',
-      cullMode: 'back',
-    };
-    const writeDepth: GPUDepthStencilState = {
-      format: 'depth32float',
-      depthWriteEnabled: true,
-      depthCompare: 'greater',
-    };
-    const prepassTargets: GPUColorTargetState[] = [
-      { format: RENDER_TARGETS.normalRoughness.format },
-      { format: RENDER_TARGETS.motion.format },
-    ];
-    const litTargets: GPUColorTargetState[] = [{ format: 'rgba16float' }];
-    const compilePipeline = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
-      typeof device.createRenderPipelineAsync === 'function'
+    const compilePipeline = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
+      if (isStale()) throw cancelled;
+      return typeof device.createRenderPipelineAsync === 'function'
         ? device.createRenderPipelineAsync(desc)
         : Promise.resolve(device.createRenderPipeline(desc));
-
-    const compileMain = async (useF16: boolean) => {
+    };
+    const compileMain = async (usingF16: boolean) => {
       const module = device.createShaderModule({
-        label: useF16 ? 'models.f16' : 'models',
-        code: buildModelShaderWgsl(undefined, useF16),
+        label: usingF16 ? 'models.f16' : 'models',
+        code: buildModelShaderWgsl(undefined, usingF16),
       });
       const vertex: GPUVertexState = { module, entryPoint: 'vs', buffers: vertexBuffers };
-      const lit = (label: string, entryPoint: string, depthStencil: GPUDepthStencilState) =>
-        compilePipeline({
-          label,
-          layout,
-          vertex,
-          fragment: { module, entryPoint, targets: litTargets },
-          primitive,
-          depthStencil,
-        });
-      const pre = (label: string, entryPoint: string) =>
-        compilePipeline({
-          label,
-          layout,
-          vertex,
-          fragment: { module, entryPoint, targets: prepassTargets },
-          primitive,
-          depthStencil: writeDepth,
-        });
-      const [pPrepass, pPrepassFade, pLit, pLitFade, pLitEqual] = await Promise.all([
-        pre('models.prepass', 'fsPrepass'),
-        pre('models.prepass.fade', 'fsPrepassFade'),
-        lit('models.lit', 'fs', writeDepth),
-        lit('models.lit.fade', 'fsFade', writeDepth),
-        lit('models.lit.equal', 'fs', {
-          format: 'depth32float',
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        }),
-      ]);
-      return {
-        module,
-        vertex,
-        pPrepass,
-        pPrepassFade,
-        pLit,
-        pLitFade,
-        pLitEqual,
-        usingF16: useF16,
-      };
+      const compileMask = materialCompiler(compilePipeline, layout, vertex, isStale);
+      return { compileMask, usingF16, active: await compileMask(mask) };
     };
-
-    const compileMainWithFallback = async () => {
-      try {
-        return await compileMain(hasF16);
-      } catch (err) {
-        if (!hasF16 || isStale()) throw err;
-        return await compileMain(false);
-      }
+    const main = await compileMain(hasF16).catch((err) => {
+      if (!hasF16 || isStale()) throw err;
+      return compileMain(false);
+    });
+    const caster: GPURenderPipelineDescriptor = {
+      label: 'models.shadow',
+      layout: casterLayout,
+      vertex: { module: casterModule, entryPoint: 'vsShadow', buffers: vertexBuffers },
+      primitive: { topology: 'triangle-list', frontFace: SHADOW_FRONT_FACE, cullMode: 'back' },
+      depthStencil: SHADOW_DEPTH_STENCIL,
     };
-
-    const casterVertex: GPUVertexState = {
-      module: casterModule,
-      entryPoint: 'vsShadow',
-      buffers: vertexBuffers,
-    };
-    const casterPrimitive: GPUPrimitiveState = {
-      topology: 'triangle-list',
-      frontFace: SHADOW_FRONT_FACE,
-      cullMode: 'back',
-    };
-
-    const [main, pShadow, pShadowFade] = await Promise.all([
-      compileMainWithFallback(),
-      compilePipeline({
-        label: 'models.shadow',
-        layout: casterLayout,
-        vertex: casterVertex,
-        primitive: casterPrimitive,
-        depthStencil: SHADOW_DEPTH_STENCIL,
-      }),
-      compilePipeline({
-        label: 'models.shadow.fade',
-        layout: casterLayout,
-        vertex: casterVertex,
-        fragment: { module: casterModule, entryPoint: 'fsShadowFade', targets: [] },
-        primitive: casterPrimitive,
-        depthStencil: SHADOW_DEPTH_STENCIL,
-      }),
-    ]);
-
-    if (isStale()) {
-      shadows.release();
-      ambient.release();
-      return false;
-    }
+    const pShadow = await compilePipeline(caster);
+    const pShadowFade = await compilePipeline({
+      ...caster,
+      label: 'models.shadow.fade',
+      fragment: { module: casterModule, entryPoint: 'fsShadowFade', targets: [] },
+    });
+    if (isStale()) throw cancelled;
 
     rolesBuffer = device.createBuffer({
       label: 'models.roles',
@@ -312,7 +307,6 @@ export async function initModelPipelines(
       layout: materialLayout,
       entries: [{ binding: 0, resource: { buffer: materialBuffer } }],
     });
-
     state.shadows = shadows;
     state.ambient = ambient;
     state.usingF16 = main.usingF16;
@@ -320,29 +314,23 @@ export async function initModelPipelines(
     state.rolesBuffer = rolesBuffer;
     state.materialBuffer = materialBuffer;
     state.materialBindGroup = materialBindGroup;
-    state.pPrepass = main.pPrepass;
-    state.pPrepassFade = main.pPrepassFade;
-    state.pLit = main.pLit;
-    state.pLitFade = main.pLitFade;
-    state.pLitEqual = main.pLitEqual;
+    state.active = main.active;
+    state.specPipes.set(mask, main.active);
+    state.compileMask = main.compileMask;
     state.pShadow = pShadow;
     state.pShadowFade = pShadowFade;
-    state.shaderModule = main.module;
-    state.pipelineLayout = layout;
-    state.specVertex = main.vertex;
-    state.specPrimitive = primitive;
     return true;
   } catch (err) {
-    if (state.materialBuffer !== materialBuffer) materialBuffer?.destroy();
-    if (state.rolesBuffer !== rolesBuffer) rolesBuffer?.destroy();
-    if (state.shadows !== shadows) shadows?.release();
-    if (state.ambient !== ambient) ambient?.release();
+    materialBuffer?.destroy();
+    rolesBuffer?.destroy();
+    shadows?.release();
+    ambient?.release();
+    if (err === cancelled) return false;
     if (!isStale()) onErrorCurrent();
     throw err;
   }
 }
 
-/** Registers the model shadow caster hook with `device` using the active ShadowResources. */
 export function registerModelPassCaster(
   device: GPUDevice,
   state: ModelPipelineState,
@@ -351,7 +339,30 @@ export function registerModelPassCaster(
   state.unregisterCaster = registerShadowCaster(device, caster);
 }
 
-/** Writes the material uniform block and updates/requests the specialized pipeline mask. */
+function prepareMaterial(
+  data: Float32Array,
+  ring: RingSpec | null,
+  override: Partial<ModelMaterialParams> | null,
+): number {
+  writeModelMaterialUniforms(data, {
+    cultureSeed: override?.cultureSeed ?? ring?.seed ?? 0,
+    palette: override?.palette,
+    condition: override?.condition ?? ring?.condition ?? 'pristine',
+    province: override?.province,
+  });
+  const wx = data[40] as number;
+  const dustW = data[47] as number;
+  const coverPeak = data[54] as number;
+  const hasWeather = wx >= 0.001;
+  return (
+    (hasWeather ? 1 : 0) |
+    (hasWeather && wx + 0.08 > 0.25 ? 2 : 0) |
+    (hasWeather && wx + 0.08 > 0.7 ? 4 : 0) |
+    (dustW !== 0 ? 8 : 0) |
+    (coverPeak > 0 ? 16 : 0)
+  );
+}
+
 export function uploadModelMaterial(
   device: GPUDevice | null,
   state: ModelPipelineState,
@@ -360,203 +371,34 @@ export function uploadModelMaterial(
   isStale: () => boolean,
 ): void {
   const buffer = state.materialBuffer;
-  if (!device || !buffer) return;
-  writeModelMaterialUniforms(state.materialData, {
-    cultureSeed: override?.cultureSeed ?? ring?.seed ?? 0,
-    palette: override?.palette,
-    condition: override?.condition ?? ring?.condition ?? 'pristine',
-    province: override?.province,
-  });
-  device.queue.writeBuffer(
-    buffer,
-    0,
-    state.materialData.buffer,
-    state.materialData.byteOffset,
-    state.materialData.byteLength,
-  );
-  const wx = state.materialData[40] as number;
-  const dustW = state.materialData[47] as number;
-  const coverPeak = state.materialData[54] as number;
-  const hasWeather = wx >= 0.001;
-  const mask =
-    (hasWeather ? 1 : 0) |
-    (hasWeather && wx + 0.08 > 0.25 ? 2 : 0) |
-    (hasWeather && wx + 0.08 > 0.7 ? 4 : 0) |
-    (dustW !== 0 ? 8 : 0) |
-    (coverPeak > 0 ? 16 : 0);
+  if (!device || !buffer || !state.compileMask) return;
+  const data = state.materialData;
+  const mask = prepareMaterial(data, ring, override);
+  device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength);
   state.materialSpecMask = mask;
-  ensureSpecializedModelPipelines(device, state, mask, isStale);
-}
-
-function ensureSpecializedModelPipelines(
-  device: GPUDevice,
-  state: ModelPipelineState,
-  mask: number,
-  isStale: () => boolean,
-): void {
-  if (state.specPipes.has(mask) || state.specPending.has(mask)) return;
-  const module = state.shaderModule;
-  const layout = state.pipelineLayout;
-  const vertex = state.specVertex;
-  const primitive = state.specPrimitive;
-  if (
-    !module ||
-    !layout ||
-    !vertex ||
-    !primitive ||
-    typeof device.createRenderPipelineAsync !== 'function'
-  ) {
+  const cached = state.specPipes.get(mask);
+  if (cached) {
+    state.active = cached;
     return;
   }
+  if (state.specPending.has(mask)) return;
   state.specPending.add(mask);
-  const constants: Record<string, number> = {
-    MM_HAS_STAIN: mask & 1 ? 1 : 0,
-    MM_HAS_RUST: mask & 2 ? 1 : 0,
-    MM_HAS_HEAVY: mask & 4 ? 1 : 0,
-    MM_HAS_DUST: mask & 8 ? 1 : 0,
-    MM_HAS_COVER: mask & 16 ? 1 : 0,
-  };
-  const macroConstants: Record<string, number> = {
-    ...constants,
-    MODEL_MACRO_ONLY: 1,
-  };
-  const writeDepth: GPUDepthStencilState = {
-    format: 'depth32float',
-    depthWriteEnabled: true,
-    depthCompare: 'greater',
-  };
-  const equalDepth: GPUDepthStencilState = {
-    format: 'depth32float',
-    depthWriteEnabled: false,
-    depthCompare: 'equal',
-  };
-  const prepassTargets: GPUColorTargetState[] = [
-    { format: RENDER_TARGETS.normalRoughness.format },
-    { format: RENDER_TARGETS.motion.format },
-  ];
-  const litTargets: GPUColorTargetState[] = [{ format: 'rgba16float' }];
-  const reuseBase = mask === SPEC_ALL_MASK;
-  try {
-    void Promise.all([
-      reuseBase && state.pPrepass
-        ? Promise.resolve(state.pPrepass)
-        : device.createRenderPipelineAsync({
-            label: `models.prepass.${mask}`,
-            layout,
-            vertex,
-            fragment: { module, entryPoint: 'fsPrepass', constants, targets: prepassTargets },
-            primitive,
-            depthStencil: writeDepth,
-          }),
-      reuseBase && state.pPrepassFade
-        ? Promise.resolve(state.pPrepassFade)
-        : device.createRenderPipelineAsync({
-            label: `models.prepass.fade.${mask}`,
-            layout,
-            vertex,
-            fragment: {
-              module,
-              entryPoint: 'fsPrepassFade',
-              constants,
-              targets: prepassTargets,
-            },
-            primitive,
-            depthStencil: writeDepth,
-          }),
-      reuseBase && state.pLit
-        ? Promise.resolve(state.pLit)
-        : device.createRenderPipelineAsync({
-            label: `models.lit.${mask}`,
-            layout,
-            vertex,
-            fragment: { module, entryPoint: 'fs', constants, targets: litTargets },
-            primitive,
-            depthStencil: writeDepth,
-          }),
-      reuseBase && state.pLitFade
-        ? Promise.resolve(state.pLitFade)
-        : device.createRenderPipelineAsync({
-            label: `models.lit.fade.${mask}`,
-            layout,
-            vertex,
-            fragment: { module, entryPoint: 'fsFade', constants, targets: litTargets },
-            primitive,
-            depthStencil: writeDepth,
-          }),
-      reuseBase && state.pLitEqual
-        ? Promise.resolve(state.pLitEqual)
-        : device.createRenderPipelineAsync({
-            label: `models.lit.equal.${mask}`,
-            layout,
-            vertex,
-            fragment: { module, entryPoint: 'fs', constants, targets: litTargets },
-            primitive,
-            depthStencil: equalDepth,
-          }),
-      device.createRenderPipelineAsync({
-        label: `models.lit.macro.${mask}`,
-        layout,
-        vertex,
-        fragment: { module, entryPoint: 'fs', constants: macroConstants, targets: litTargets },
-        primitive,
-        depthStencil: writeDepth,
-      }),
-      device.createRenderPipelineAsync({
-        label: `models.lit.macro.fade.${mask}`,
-        layout,
-        vertex,
-        fragment: {
-          module,
-          entryPoint: 'fsFade',
-          constants: macroConstants,
-          targets: litTargets,
-        },
-        primitive,
-        depthStencil: writeDepth,
-      }),
-      device.createRenderPipelineAsync({
-        label: `models.lit.macro.equal.${mask}`,
-        layout,
-        vertex,
-        fragment: { module, entryPoint: 'fs', constants: macroConstants, targets: litTargets },
-        primitive,
-        depthStencil: equalDepth,
-      }),
-    ]).then(
-      ([
-        pPrepass,
-        pPrepassFade,
-        pLit,
-        pLitFade,
-        pLitEqual,
-        pLitMacro,
-        pLitMacroFade,
-        pLitMacroEqual,
-      ]) => {
-        state.specPending.delete(mask);
-        if (isStale()) {
-          notifySpecWaiters(state);
-          return;
-        }
-        state.specPipes.set(mask, {
-          pPrepass,
-          pPrepassFade,
-          pLit,
-          pLitFade,
-          pLitEqual,
-          pLitMacro,
-          pLitMacroFade,
-          pLitMacroEqual,
-        });
-        notifySpecWaiters(state);
-      },
-      () => {
-        state.specPending.delete(mask);
-        notifySpecWaiters(state);
-      },
-    );
-  } catch {
+  if (state.specPending.size === 1) void drainMasks(state, state.compileMask, isStale);
+}
+
+/** Keep the last complete set drawable until the requested mask is ready. */
+async function drainMasks(state: ModelPipelineState, compile: CompileMask, isStale: () => boolean) {
+  for (const mask of state.specPending) {
+    try {
+      const pipes = await compile(mask);
+      if (isStale()) return;
+      state.specPipes.set(mask, pipes);
+      if (state.materialSpecMask === mask) state.active = pipes;
+    } catch {
+      // Both specialization and the general fallback failed. Keep the active set.
+      if (isStale()) return;
+    }
     state.specPending.delete(mask);
-    notifySpecWaiters(state);
   }
+  notifySpecWaiters(state);
 }

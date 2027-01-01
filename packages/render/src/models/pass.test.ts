@@ -636,7 +636,9 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
           constants: desc.fragment.constants as Record<string, number>,
         });
       }
-      return origCreate(desc).finally(() => { active--; });
+      return origCreate(desc).finally(() => {
+        active--;
+      });
     };
 
     const tri = makeUnitTriangleModel();
